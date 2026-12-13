@@ -17,6 +17,15 @@
  * coupling actually produces, as a z-scored local correlation across
  * channels, not an arbitrary formula.
  *
+ * Glob stability is measured, not assumed: after detection, both
+ * systems keep running for PERSISTENCE_CHECK_STEPS more steps, and
+ * stability is the fraction of a glob's cells still high-friction
+ * afterward. A region that was high-friction for one instant but
+ * dissolves isn't treated as a stable structure just because it was
+ * detected — this treats a glob the way Whitehead treats an "object":
+ * a recurring process, verified by whether it recurs, not a label
+ * applied to a single snapshot.
+ *
  * Open design questions not yet addressed here (see docs/ARCHITECTURE.md):
  * - deriving environmental pressure properties (fertility, scarcity,
  *   accessibility, predictability) from this simulation's real behavior
@@ -70,6 +79,17 @@ const FRICTION_STD_MULTIPLIER = 1.0;
  * cell's value. Caught here and treated as zero individuation for that
  * world, not a nonsensical whole-grid glob. */
 const MIN_FRICTION_STD = 1e-6;
+
+/** How many additional timesteps run *after* globs are detected, purely
+ * to test whether they persist. A glob is only a genuinely stable
+ * structure (Whitehead's point that an "object" is really a recurring
+ * process, not a snapshot) if it's still there later -- a region that
+ * happened to be high-friction for one instant but dissolves on
+ * continued simulation was a passing fluctuation, not real structure.
+ * This replaces the previous stability metric (intra-region friction
+ * variance), which saturated near 1.0 for nearly every glob and
+ * therefore discriminated nothing. */
+const PERSISTENCE_CHECK_STEPS = 500;
 
 export interface GenerateOriginFieldOptions {
   readonly world: WorldId;
@@ -148,7 +168,32 @@ export function generateOriginField(
     volatility: systemB.v,
   };
 
-  const globs = individuateGlobs(channels, resolution);
+  const early = computeFrictionField(channels, resolution);
+  const regions = early.threshold === null ? [] : findGlobRegions(early.friction, early.threshold, resolution);
+
+  // Keep simulating past the detection point purely to test whether
+  // each region persists. Note this does NOT mutate `channels`: step()
+  // replaces state.u/state.v with new arrays rather than writing into
+  // the existing ones, so the references captured above stay frozen at
+  // the detection-time snapshot while systemA/systemB move on.
+  for (let t = 0; t < PERSISTENCE_CHECK_STEPS; t++) {
+    step(systemA, paramsA);
+    step(systemB, paramsB, {
+      feedModulation: systemA.v,
+      couplingStrength: COUPLING_STRENGTH,
+    });
+  }
+  const laterChannels: Record<FieldChannelName, Float64Array> = {
+    density: systemA.u,
+    energy: systemA.v,
+    cohesion: systemB.u,
+    volatility: systemB.v,
+  };
+  const later = computeFrictionField(laterChannels, resolution);
+
+  const globs = regions.map((cells, index) =>
+    summarizeGlob(index, cells, channels, early.stats, resolution, later),
+  );
 
   return { world: options.world, resolution, channels, globs };
 }
@@ -197,6 +242,14 @@ const CROSS_SYSTEM_PAIRS: ReadonlyArray<readonly [FieldChannelName, FieldChannel
   ["energy", "volatility"],
 ];
 
+interface FrictionField {
+  readonly friction: Float64Array;
+  readonly stats: Record<FieldChannelName, ChannelStats>;
+  /** null when the field has no real spatial variation (degenerate —
+   * see MIN_FRICTION_STD) and no threshold can meaningfully apply. */
+  readonly threshold: number | null;
+}
+
 /**
  * Friction is the average z-scored correlation across the four
  * cross-system channel pairs: where System A's channels and System B's
@@ -208,10 +261,10 @@ const CROSS_SYSTEM_PAIRS: ReadonlyArray<readonly [FieldChannelName, FieldChannel
  * correlation strength this particular world's coupling produced,
  * rather than assuming one fixed magnitude applies to every world.
  */
-function individuateGlobs(
+function computeFrictionField(
   channels: Record<FieldChannelName, Float64Array>,
   resolution: number,
-): IndividuatedGlob[] {
+): FrictionField {
   const size = resolution * resolution;
   const stats = {} as Record<FieldChannelName, ChannelStats>;
   for (const channel of CHANNELS) {
@@ -230,29 +283,32 @@ function individuateGlobs(
   const frictionStats = computeStats(friction);
   if (frictionStats.std < MIN_FRICTION_STD) {
     // The friction field has no real spatial variation -- one or both
-    // systems decayed to flat rather than sustaining a pattern (see
-    // the module-level jitter comment). No individuation happened in
-    // this world; returning an empty list is the honest result, not a
-    // single glob covering the whole, meaningless grid.
-    return [];
+    // systems decayed to flat rather than sustaining a pattern. No
+    // threshold can meaningfully separate "glob" from "not glob" here.
+    return { friction, stats, threshold: null };
   }
   const threshold = frictionStats.mean + FRICTION_STD_MULTIPLIER * frictionStats.std;
+  return { friction, stats, threshold };
+}
 
+function findGlobRegions(
+  friction: Float64Array,
+  threshold: number,
+  resolution: number,
+): number[][] {
+  const size = resolution * resolution;
   const visited = new Uint8Array(size);
-  const globs: IndividuatedGlob[] = [];
-  let nextId = 0;
+  const regions: number[][] = [];
 
   for (let start = 0; start < size; start++) {
     if (visited[start] === 1) continue;
     if ((friction[start] ?? 0) < threshold) continue;
 
     const cells = floodFillRegion(friction, visited, resolution, start, threshold);
-    if (cells.length === 0) continue;
-
-    globs.push(summarizeGlob(nextId++, cells, channels, stats, friction, resolution));
+    if (cells.length > 0) regions.push(cells);
   }
 
-  return globs;
+  return regions;
 }
 
 function floodFillRegion(
@@ -293,18 +349,35 @@ function floodFillRegion(
   return cells;
 }
 
+/**
+ * Stability = persistence: the fraction of this glob's cells that are
+ * STILL above a (freshly re-adaptive) friction threshold after
+ * PERSISTENCE_CHECK_STEPS more timesteps. 1.0 means the entire region
+ * survived unchanged; 0.0 means it fully dissolved (or the whole field
+ * degenerated by then -- see MIN_FRICTION_STD). This is a dynamical
+ * property of the simulation, not a statistic computed from a single
+ * snapshot.
+ */
+function computePersistence(cells: readonly number[], later: FrictionField): number {
+  if (later.threshold === null) return 0;
+  const threshold = later.threshold;
+  let survived = 0;
+  for (const cell of cells) {
+    if ((later.friction[cell] ?? 0) >= threshold) survived++;
+  }
+  return survived / cells.length;
+}
+
 function summarizeGlob(
   id: number,
   cells: readonly number[],
   channels: Record<FieldChannelName, Float64Array>,
   stats: Record<FieldChannelName, ChannelStats>,
-  friction: Float64Array,
   resolution: number,
+  later: FrictionField,
 ): IndividuatedGlob {
   let sumX = 0;
   let sumY = 0;
-  let sumFriction = 0;
-  let sumSquaredFriction = 0;
   const channelZMagnitudeTotals: Record<FieldChannelName, number> = {
     density: 0,
     energy: 0,
@@ -317,18 +390,12 @@ function summarizeGlob(
     const y = Math.floor(cell / resolution);
     sumX += x;
     sumY += y;
-    const f = friction[cell] ?? 0;
-    sumFriction += f;
-    sumSquaredFriction += f * f;
     for (const channel of CHANNELS) {
       channelZMagnitudeTotals[channel] += Math.abs(zScore(channels, stats, channel, cell));
     }
   }
 
   const n = cells.length;
-  const meanFriction = sumFriction / n;
-  const variance = Math.max(0, sumSquaredFriction / n - meanFriction * meanFriction);
-  const stability = 1 / (1 + variance);
 
   let dominantChannel: FieldChannelName = CHANNELS[0] ?? "density";
   let dominantMagnitude = -Infinity;
@@ -346,6 +413,6 @@ function summarizeGlob(
     centroidY: sumY / n,
     size: n,
     dominantChannel,
-    stability,
+    stability: computePersistence(cells, later),
   };
 }

@@ -111,11 +111,30 @@ describe("generateOriginField", () => {
         expect(glob.centroidY).toBeLessThan(field.resolution);
         expect(glob.size).toBeGreaterThan(0);
         expect(glob.size).toBeLessThanOrEqual(field.resolution * field.resolution);
-        expect(glob.stability).toBeGreaterThan(0);
+        // 0 is a legitimate value here -- it means the glob fully
+        // dissolved under the persistence check (see computePersistence),
+        // not that something went wrong.
+        expect(glob.stability).toBeGreaterThanOrEqual(0);
         expect(glob.stability).toBeLessThanOrEqual(1);
         checked++;
       }
     }
     expect(checked).toBeGreaterThan(0);
+  });
+
+  it("stability actually discriminates (persistence check, not a saturated snapshot statistic)", () => {
+    // The previous stability metric (intra-region friction variance)
+    // saturated near 1.0 for nearly every glob regardless of whether it
+    // was real structure. The persistence-based replacement should
+    // produce a real spread of values across a seed sample -- not
+    // every glob surviving, and not every glob dissolving.
+    const stabilities: number[] = [];
+    for (let seed = 0; seed < 20; seed++) {
+      const field = generateOriginField(makeOptions(seed));
+      for (const glob of field.globs) stabilities.push(glob.stability);
+    }
+    expect(stabilities.length).toBeGreaterThan(0);
+    const distinctValues = new Set(stabilities.map((s) => s.toFixed(2)));
+    expect(distinctValues.size).toBeGreaterThan(1);
   });
 });
