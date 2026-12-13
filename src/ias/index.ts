@@ -1,21 +1,27 @@
 /**
  * IAS — origin-field generation ("big bang" layer).
  *
- * Produces the pre-physical substrate every other layer individuates
- * out of. The method ("Lala", for the lava-lamp process-ontology
- * design): generate several continuous tendency channels across a
- * grid, then compute where those channels mutually reinforce each
- * other ("friction"). Where friction is high and spatially connected,
- * that region individuates into a discrete glob — a node that biology,
- * CAF domains, etc. get posited against. Nothing is placed by fixed
- * category; everything discrete comes out of where the continuous
- * fields agree with each other.
+ * Grounded in an actual reaction-diffusion simulation (Gray-Scott model)
+ * rather than static noise: two chemical systems evolve over real
+ * timesteps and self-organize into discrete, recurring structures. This
+ * is a concrete instance of the "Lala" process-ontology design —
+ * continuous processes individuating into stable patterns through their
+ * own dynamics, not objects assigned from the start and not a heuristic
+ * layered on top of noise after the fact.
  *
- * Open design questions not yet addressed here (see project notes):
- * - overlaying additional "coloured cloud" systems (hydraulic,
- *   chemical, dark-matter-analogue) on top of this base field
- * - how a telos ("any world with competing theories") should bias
- *   underdetermined features without hard-scripting toward sapience
+ * System A produces the density/energy channels; System B produces
+ * cohesion/volatility, with B's feed rate locally modulated by A's
+ * energy field each step — a real coupling between the two systems,
+ * not an independent pair merely compared afterward. "Friction" (where
+ * globs individuate) is computed from the correlated structure this
+ * coupling actually produces, as a z-scored local correlation across
+ * channels, not an arbitrary formula.
+ *
+ * Open design questions not yet addressed here (see docs/ARCHITECTURE.md):
+ * - deriving environmental pressure properties (fertility, scarcity,
+ *   accessibility, predictability) from this simulation's real behavior
+ * - how a telos should bias underdetermined features without
+ *   hard-scripting toward sapience
  */
 
 import type { RngStream } from "@core/rng";
@@ -25,7 +31,11 @@ import type {
   OriginField,
   WorldId,
 } from "@core/types";
-import { createValueNoise2D, sampleFractal } from "./noise";
+import {
+  createGrayScottState,
+  step,
+  type GrayScottParams,
+} from "./reaction-diffusion";
 
 const CHANNELS: readonly FieldChannelName[] = [
   "density",
@@ -34,81 +44,199 @@ const CHANNELS: readonly FieldChannelName[] = [
   "volatility",
 ];
 
-/** Friction above this threshold is considered part of a glob. Chosen
- * empirically (see ias/index.test.ts) to produce a handful of globs
- * per world at the default resolution, not zero and not "everything". */
-const FRICTION_THRESHOLD = 0.08;
+/** How many timesteps System A/B run before their state is read off as
+ * the origin field. Empirically checked (see ias/index.test.ts and the
+ * preset table below): at 32x32 resolution, the presets below are still
+ * developing at t=500 and essentially stable by t=2000-3000. 2500 is a
+ * practical default; dropping it much lower reads patterns mid-formation. */
+const DEFAULT_SIMULATION_STEPS = 2500;
+
+/** How strongly System A's energy field perturbs System B's feed rate. */
+const COUPLING_STRENGTH = 0.1;
+
+/** How many standard deviations above the friction field's own mean a
+ * cell must be to count as part of a glob. An *adaptive* threshold
+ * rather than a fixed magic number: each world's coupling produces its
+ * own friction distribution, so the threshold is computed relative to
+ * that world's own statistics, not tuned once against one simulation
+ * and assumed to generalize. Empirically checked (see index.test.ts)
+ * at 1.0 standard deviations above the mean. */
+const FRICTION_STD_MULTIPLIER = 1.0;
+
+/** Below this, the friction field has no real variation (a channel
+ * decayed to flat rather than sustaining a pattern) — without this
+ * guard, a near-zero-variance friction field spuriously selects the
+ * *entire* grid as a single "glob", since mean + k*std ≈ mean ≈ every
+ * cell's value. Caught here and treated as zero individuation for that
+ * world, not a nonsensical whole-grid glob. */
+const MIN_FRICTION_STD = 1e-6;
 
 export interface GenerateOriginFieldOptions {
   readonly world: WorldId;
   readonly rng: RngStream;
   /** Channel grids are resolution x resolution cells. */
   readonly resolution?: number;
+  /** Override for faster tests; production code should use the default
+   * so patterns have time to actually stabilize. */
+  readonly steps?: number;
+}
+
+// Diffusion constants fixed at the standard values: with a plain
+// 4-neighbor Laplacian stencil and dt=1, the explicit scheme is only
+// stable for diffusionU below roughly dx^2/(4*dt) = 0.25. 0.16/0.08 is
+// the standard Gray-Scott parameterization (Pearson 1993) and is
+// comfortably inside the stable range. (1.0/0.5, tried first, blew
+// past that bound and clamp-oscillated into a frozen checkerboard
+// within ~10 steps — a numerical artifact, not a real pattern.)
+//
+// Feed/kill pairs are curated presets, not sampled from the full
+// [0,1]^2 space: empirically (see the diagnostic run in the project's
+// history), most of that space just decays to a flat steady state —
+// only narrow bands actually sustain a Turing pattern at this grid
+// size. These five were checked out to t=3000 and confirmed to still
+// hold non-trivial structure, not decay to uniform:
+const PATTERN_PRESETS: ReadonlyArray<Pick<GrayScottParams, "feedRate" | "killRate">> = [
+  { feedRate: 0.0545, killRate: 0.062 }, // "coral"
+  { feedRate: 0.0367, killRate: 0.0649 }, // "mitosis"
+  { feedRate: 0.035, killRate: 0.065 }, // "spots"
+  { feedRate: 0.058, killRate: 0.065 }, // "worms"
+  { feedRate: 0.039, killRate: 0.058 }, // "holes"
+];
+
+function deriveParams(rng: RngStream): GrayScottParams {
+  const preset = rng.pick(PATTERN_PRESETS);
+  // Small jitter so the seed still shapes the specific dynamics, not
+  // just which of the five presets gets picked.
+  const jitter = () => (rng.next() - 0.5) * 0.003;
+  return {
+    feedRate: preset.feedRate + jitter(),
+    killRate: preset.killRate + jitter(),
+    diffusionU: 0.16,
+    diffusionV: 0.08,
+  };
 }
 
 export function generateOriginField(
   options: GenerateOriginFieldOptions,
 ): OriginField {
   const resolution = options.resolution ?? 32;
-  const channels = {} as Record<FieldChannelName, Float64Array>;
+  const steps = options.steps ?? DEFAULT_SIMULATION_STEPS;
 
-  for (const channel of CHANNELS) {
-    const channelRng = options.rng.child(`ias:channel:${channel}`);
-    const noise = createValueNoise2D(channelRng);
-    const grid = new Float64Array(resolution * resolution);
-    for (let y = 0; y < resolution; y++) {
-      for (let x = 0; x < resolution; x++) {
-        grid[y * resolution + x] = sampleFractal(noise, x, y);
-      }
-    }
-    channels[channel] = grid;
+  const rngA = options.rng.child("ias:system-a");
+  const rngB = options.rng.child("ias:system-b");
+  const paramsA = deriveParams(rngA.child("params"));
+  const paramsB = deriveParams(rngB.child("params"));
+
+  const systemA = createGrayScottState(resolution, rngA.child("init"));
+  const systemB = createGrayScottState(resolution, rngB.child("init"));
+
+  for (let t = 0; t < steps; t++) {
+    step(systemA, paramsA);
+    // System B reacts to A's just-updated energy field -- real coupling
+    // computed fresh each step, not an independent system compared
+    // after the fact.
+    step(systemB, paramsB, {
+      feedModulation: systemA.v,
+      couplingStrength: COUPLING_STRENGTH,
+    });
   }
+
+  const channels: Record<FieldChannelName, Float64Array> = {
+    density: systemA.u,
+    energy: systemA.v,
+    cohesion: systemB.u,
+    volatility: systemB.v,
+  };
 
   const globs = individuateGlobs(channels, resolution);
 
   return { world: options.world, resolution, channels, globs };
 }
 
-function channelAt(
-  channels: Record<FieldChannelName, Float64Array>,
-  channel: FieldChannelName,
-  index: number,
-): number {
-  return channels[channel][index] ?? 0;
+interface ChannelStats {
+  readonly mean: number;
+  readonly std: number;
 }
 
+function computeStats(field: Float64Array): ChannelStats {
+  const n = field.length;
+  let sum = 0;
+  for (let i = 0; i < n; i++) sum += field[i] ?? 0;
+  const mean = sum / n;
+
+  let squaredDiffSum = 0;
+  for (let i = 0; i < n; i++) {
+    const diff = (field[i] ?? 0) - mean;
+    squaredDiffSum += diff * diff;
+  }
+  const std = Math.sqrt(squaredDiffSum / n);
+
+  return { mean, std };
+}
+
+function zScore(channels: Record<FieldChannelName, Float64Array>, stats: Record<FieldChannelName, ChannelStats>, channel: FieldChannelName, i: number): number {
+  const { mean, std } = stats[channel];
+  if (std < 1e-9) return 0;
+  const value = channels[channel][i] ?? 0;
+  return (value - mean) / std;
+}
+
+/** Only the four *cross-system* channel pairs: (density,cohesion),
+ * (density,volatility), (energy,cohesion), (energy,volatility).
+ * Deliberately excludes (density,energy) and (cohesion,volatility) --
+ * those are the U/V pair *within* one Gray-Scott system, which are
+ * always strongly anti-correlated simply because U is depleted where
+ * V is produced. That's a trivial property of one reaction, not
+ * friction *between* the two systems, and including it would drown
+ * out the real cross-system signal with a large, uninteresting
+ * same-system anti-correlation. */
+const CROSS_SYSTEM_PAIRS: ReadonlyArray<readonly [FieldChannelName, FieldChannelName]> = [
+  ["density", "cohesion"],
+  ["density", "volatility"],
+  ["energy", "cohesion"],
+  ["energy", "volatility"],
+];
+
 /**
- * Computes a per-cell friction scalar from how strongly every pair of
- * channels agrees in sign and magnitude at that cell, then flood-fills
- * connected above-threshold regions into IndividuatedGlob records.
+ * Friction is the average z-scored correlation across the four
+ * cross-system channel pairs: where System A's channels and System B's
+ * channels deviate from their grid-wide means in a consistent way,
+ * that's friction -- a real effect of B's feed rate being modulated by
+ * A's energy field each step, not an invented comparison between
+ * independently-generated fields. The threshold is adaptive (mean + k
+ * std of the friction field itself) so it self-calibrates to whatever
+ * correlation strength this particular world's coupling produced,
+ * rather than assuming one fixed magnitude applies to every world.
  */
 function individuateGlobs(
   channels: Record<FieldChannelName, Float64Array>,
   resolution: number,
 ): IndividuatedGlob[] {
   const size = resolution * resolution;
-  const friction = new Float64Array(size);
-  let pairCount = 0;
-  for (let a = 0; a < CHANNELS.length; a++) {
-    for (let b = a + 1; b < CHANNELS.length; b++) {
-      pairCount++;
-    }
+  const stats = {} as Record<FieldChannelName, ChannelStats>;
+  for (const channel of CHANNELS) {
+    stats[channel] = computeStats(channels[channel]);
   }
 
+  const friction = new Float64Array(size);
   for (let i = 0; i < size; i++) {
     let reinforcement = 0;
-    for (let a = 0; a < CHANNELS.length; a++) {
-      for (let b = a + 1; b < CHANNELS.length; b++) {
-        const channelA = CHANNELS[a];
-        const channelB = CHANNELS[b];
-        if (channelA === undefined || channelB === undefined) continue;
-        const va = channelAt(channels, channelA, i);
-        const vb = channelAt(channels, channelB, i);
-        reinforcement += va * vb; // agreeing sign -> positive contribution
-      }
+    for (const [channelA, channelB] of CROSS_SYSTEM_PAIRS) {
+      reinforcement += zScore(channels, stats, channelA, i) * zScore(channels, stats, channelB, i);
     }
-    friction[i] = pairCount === 0 ? 0 : reinforcement / pairCount;
+    friction[i] = reinforcement / CROSS_SYSTEM_PAIRS.length;
   }
+
+  const frictionStats = computeStats(friction);
+  if (frictionStats.std < MIN_FRICTION_STD) {
+    // The friction field has no real spatial variation -- one or both
+    // systems decayed to flat rather than sustaining a pattern (see
+    // the module-level jitter comment). No individuation happened in
+    // this world; returning an empty list is the honest result, not a
+    // single glob covering the whole, meaningless grid.
+    return [];
+  }
+  const threshold = frictionStats.mean + FRICTION_STD_MULTIPLIER * frictionStats.std;
 
   const visited = new Uint8Array(size);
   const globs: IndividuatedGlob[] = [];
@@ -116,12 +244,12 @@ function individuateGlobs(
 
   for (let start = 0; start < size; start++) {
     if (visited[start] === 1) continue;
-    if ((friction[start] ?? 0) < FRICTION_THRESHOLD) continue;
+    if ((friction[start] ?? 0) < threshold) continue;
 
-    const cells = floodFillRegion(friction, visited, resolution, start);
+    const cells = floodFillRegion(friction, visited, resolution, start, threshold);
     if (cells.length === 0) continue;
 
-    globs.push(summarizeGlob(nextId++, cells, channels, friction, resolution));
+    globs.push(summarizeGlob(nextId++, cells, channels, stats, friction, resolution));
   }
 
   return globs;
@@ -132,6 +260,7 @@ function floodFillRegion(
   visited: Uint8Array,
   resolution: number,
   start: number,
+  threshold: number,
 ): number[] {
   const stack: number[] = [start];
   visited[start] = 1;
@@ -155,7 +284,7 @@ function floodFillRegion(
       if (nx < 0 || ny < 0 || nx >= resolution || ny >= resolution) continue;
       const ni = ny * resolution + nx;
       if (visited[ni] === 1) continue;
-      if ((friction[ni] ?? 0) < FRICTION_THRESHOLD) continue;
+      if ((friction[ni] ?? 0) < threshold) continue;
       visited[ni] = 1;
       stack.push(ni);
     }
@@ -168,6 +297,7 @@ function summarizeGlob(
   id: number,
   cells: readonly number[],
   channels: Record<FieldChannelName, Float64Array>,
+  stats: Record<FieldChannelName, ChannelStats>,
   friction: Float64Array,
   resolution: number,
 ): IndividuatedGlob {
@@ -175,7 +305,7 @@ function summarizeGlob(
   let sumY = 0;
   let sumFriction = 0;
   let sumSquaredFriction = 0;
-  const channelTotals: Record<FieldChannelName, number> = {
+  const channelZMagnitudeTotals: Record<FieldChannelName, number> = {
     density: 0,
     energy: 0,
     cohesion: 0,
@@ -191,7 +321,7 @@ function summarizeGlob(
     sumFriction += f;
     sumSquaredFriction += f * f;
     for (const channel of CHANNELS) {
-      channelTotals[channel] += channelAt(channels, channel, cell);
+      channelZMagnitudeTotals[channel] += Math.abs(zScore(channels, stats, channel, cell));
     }
   }
 
@@ -203,7 +333,7 @@ function summarizeGlob(
   let dominantChannel: FieldChannelName = CHANNELS[0] ?? "density";
   let dominantMagnitude = -Infinity;
   for (const channel of CHANNELS) {
-    const magnitude = Math.abs(channelTotals[channel]);
+    const magnitude = channelZMagnitudeTotals[channel];
     if (magnitude > dominantMagnitude) {
       dominantMagnitude = magnitude;
       dominantChannel = channel;

@@ -20,10 +20,15 @@ has reached a scored social-complexity threshold on its own.
 ## Status
 
 This is a from-scratch rewrite, replacing an earlier Lovable-generated
-prototype. Right now it is a **bare skeleton only**: typed module
-boundaries and a wired-together pipeline with no real generation logic
-yet. Each module under `src/` documents its own design intent and open
-questions at the top of its `index.ts`.
+prototype. The pipeline skeleton is wired together end to end, and
+`src/ias/` has real generation logic: two coupled Gray-Scott reaction-
+diffusion simulations (not static noise) that self-organize into
+discrete "globs" through actual timestepped dynamics. Every other
+module (`biology`, `caf`, `language`, `knot`, `npc`, `world`) is still
+a typed stub — each documents its own design intent and open questions
+at the top of its `index.ts`. See `docs/ARCHITECTURE.md` for the
+higher-level design decisions (population scope, two-tier simulation,
+emergent combat).
 
 ## Project structure
 
