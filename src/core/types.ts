@@ -13,6 +13,34 @@ export interface WorldId {
 }
 
 /**
+ * The tendency channels an origin field tracks. Deliberately abstract
+ * rather than Earth-physics-named (no "temperature", no "pressure") —
+ * these are pre-physical gradients that later individuate into
+ * whatever physical substrate a given world ends up with, not a
+ * simulation of our own universe's specific forces.
+ */
+export type FieldChannelName = "density" | "energy" | "cohesion" | "volatility";
+
+/**
+ * A discrete, individuated region of the origin field: where several
+ * channels mutually reinforce (the "friction" that resolves continuous
+ * gradients into distinct properties) strongly and consistently enough
+ * to form a stable, connected region. This is the first "node" in the
+ * posit → plot → revise process — everything downstream (biology, CAF
+ * domains, etc.) is posited against globs like these, not invented
+ * independently of the field.
+ */
+export interface IndividuatedGlob {
+  readonly id: number;
+  readonly centroidX: number;
+  readonly centroidY: number;
+  readonly size: number; // connected cell count
+  readonly dominantChannel: FieldChannelName;
+  /** 0..1 — higher means more internally consistent / less noisy. */
+  readonly stability: number;
+}
+
+/**
  * IAS — the origin field a world is generated from: the pre-physical
  * "big bang" layer of interacting gradient/tendency fields that
  * individuate into the physical and biological substrate through
@@ -21,10 +49,9 @@ export interface WorldId {
  */
 export interface OriginField {
   readonly world: WorldId;
-  // Populated by the ias module. Left opaque here on purpose — the
-  // origin-field representation is still being designed, so other
-  // modules should depend only on what ias/index.ts exports, not on
-  // the shape of this interface.
+  readonly resolution: number; // channel grids are resolution x resolution
+  readonly channels: Readonly<Record<FieldChannelName, Float64Array>>;
+  readonly globs: readonly IndividuatedGlob[];
 }
 
 /**
