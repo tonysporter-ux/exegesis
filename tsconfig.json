@@ -1,0 +1,34 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noImplicitOverride": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "isolatedModules": true,
+    "resolveJsonModule": true,
+    "declaration": false,
+    "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "@ias/*": ["src/ias/*"],
+      "@biology/*": ["src/biology/*"],
+      "@caf/*": ["src/caf/*"],
+      "@language/*": ["src/language/*"],
+      "@npc/*": ["src/npc/*"],
+      "@knot/*": ["src/knot/*"],
+      "@world/*": ["src/world/*"],
+      "@sim/*": ["src/sim/*"],
+      "@core/*": ["src/core/*"]
+    }
+  },
+  "include": ["src"]
+}

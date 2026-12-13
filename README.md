@@ -1,0 +1,57 @@
+# EXEGESIS
+
+An offline, non-AI, fully deterministic narrative RPG and world
+generator. Every world is produced from a single root seed, through a
+pipeline of layers that each individuate out of the one before:
+
+```
+IAS (origin field)
+  → biology (LUCA → LECA → sapience)
+    → CAF domains (phoneme, sign, architecture, clothing, tool, pathway)
+      → language (native tongue emergence)
+        → world / NPC (knot, braid, lens, testimony)
+```
+
+Nothing is hand-authored or assigned from a fixed list. Everything is
+posited, plotted against the IAS and the world's emergent teleology,
+then revised — and a world is only ready to play once its civilization
+has reached a scored social-complexity threshold on its own.
+
+## Status
+
+This is a from-scratch rewrite, replacing an earlier Lovable-generated
+prototype. Right now it is a **bare skeleton only**: typed module
+boundaries and a wired-together pipeline with no real generation logic
+yet. Each module under `src/` documents its own design intent and open
+questions at the top of its `index.ts`.
+
+## Project structure
+
+| Path             | Responsibility                                          |
+| ---------------- | -------------------------------------------------------- |
+| `src/core/`      | Deterministic RNG, shared vocabulary/types                |
+| `src/ias/`       | Origin-field ("big bang") generation                       |
+| `src/biology/`   | LUCA → LECA → sapience evolutionary ladder                 |
+| `src/caf/`       | Cultural Atomic Framework domains                          |
+| `src/language/`  | Native-tongue phoneme/lexicon emergence                    |
+| `src/knot/`      | Knot (objective log) / braid (concepts) / lens (narration) |
+| `src/npc/`       | NPC disposition, daily behavior, testimony                 |
+| `src/world/`     | World state, terrain, factions, readiness gate             |
+| `src/sim/`       | Orchestrates the layers in sequence                        |
+
+## Commands
+
+```bash
+npm install       # first time only
+npm run dev       # dev server (Vite)
+npm test          # run the test suite (Vitest)
+npm run typecheck # strict TypeScript check, no emit
+npm run build     # typecheck + production build
+```
+
+## Determinism rule
+
+No module may call `Math.random()` or any other non-seeded source.
+All randomness flows through `createRng()` in `src/core/rng.ts`, with
+child streams derived per subsystem (`rng.child("language")`, etc.) so
+re-running one layer in isolation reproduces identical output.
