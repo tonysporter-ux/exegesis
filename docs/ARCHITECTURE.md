@@ -96,3 +96,45 @@ Open gap, not yet designed: how a fight actually resolves mechanically
 once two or more agents (of whatever derived competence) engage —
 whether it's played out directly, resolved statistically, or both
 depending on scale.
+
+## Environment layer: strictly downstream of the IAS, simulated not sampled
+
+- **One-way dependency.** The IAS runs once and is then frozen. A new
+  `src/environment/` layer reads the IAS channels (density, energy,
+  cohesion, volatility) and globs. Nothing in the environment, biology,
+  or any later layer writes back into the IAS: no feed/kill/diffusion
+  modulation of the IAS from outside.
+- **Environment is its own deterministic simulation.** Fields such as
+  heat, nutrient/resource, and terrain permeability evolve as coupled
+  diffusion/reaction PDEs on a fixed `dt` and fixed grid. The IAS fields
+  set sources, sinks, and diffusion coefficients directly (e.g. high
+  energy = heat source, high cohesion = low permeability). The seeded RNG
+  may only be used for initial conditions, never during stepping.
+- **Reaction to the environment lives in `biology`.** Anything that
+  grows, splits, moves, or dies in response to environment fields is
+  driven by those fields through simulated rules (uptake, consumption,
+  diffusion), and may feed consumption back into *environment* fields
+  (co-evolution), but never into the IAS.
+- **Glob identity over time.** Globs are tracked as processes: regions
+  are re-detected at fixed intervals and matched across ticks by cell
+  overlap, giving persistent identity with birth, merge, split, and
+  death events.
+
+### Determinism rule: no statistical actions
+
+No layer may decide outcomes by sampling a distribution, rolling against
+a probability, or applying a statistical threshold. All behavior must be
+the result of stepping explicit dynamics from a seed.
+
+Known violation to fix in the IAS (not yet changed): glob detection
+currently uses z-scored cross-channel correlation and a
+`mean + k * std` threshold (`FRICTION_STD_MULTIPLIER`). It should be
+replaced with a fixed, physically-derived criterion (for example a
+concentration threshold on V derived from the Gray-Scott reaction's own
+fixed points) plus connected-component labeling. The 500-step
+persistence check is already a real simulation and stays.
+
+Open gaps, not yet designed: the exact environment field set and
+coupling constants; how stability of the Gray-Scott bands interacts with
+a longer-running IAS if it is ever unfrozen; per-tick cost at larger grid
+sizes and how it fits the two-tier simulation.
