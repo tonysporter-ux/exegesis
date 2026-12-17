@@ -7,6 +7,8 @@
 
 * { box-sizing: border-box; }
 body { margin: 0; }
+.experiments { max-width: 1500px; margin: auto; padding: 1rem 1.25rem 0; display: flex; gap: 1.2rem; }
+.experiments a { color: #a7d8ff; }
 main { max-width: 1500px; margin: auto; padding: 1.25rem; }
 h1 { margin: 0; font-size: 1.6rem; }
 header p, .hint, .disclaimer { color: #aab9ce; }
@@ -19,7 +21,7 @@ aside { display: grid; align-content: start; gap: 0.8rem; }
 aside section { padding: 1rem; background: #1b2638; border-radius: 8px; }
 h2 { font-size: 1rem; margin: 0 0 0.8rem; }
 label { display: block; font-size: 0.85rem; margin: 0.8rem 0 0.35rem; }
-button, input { font: inherit; }
+button, input, select { font: inherit; }
 button { cursor: pointer; padding: 0.45rem 0.7rem; border: 1px solid #667b99; border-radius: 4px; background: #30425a; }
 button:hover { background: #425977; }
 button:focus-visible, input:focus-visible { outline: 2px solid #79c8ff; outline-offset: 2px; }
