@@ -30,12 +30,30 @@ at the top of its `index.ts`. See `docs/ARCHITECTURE.md` for the
 higher-level design decisions (population scope, two-tier simulation,
 emergent combat).
 
+The browser entry point now opens a separate **physical lab**: two
+initially separated seeded 3D particle clouds move toward each other,
+shown in a 2D projection. Pause/play, single-step, reset with an integer
+seed, zoom, and click a particle to inspect its mass, position, and
+velocity. The system panel displays mass, momentum, energies, and
+relative energy drift from the initial state.
+
+This is a dimensionless prototype, not an astrophysically accurate
+simulation. It uses fixed-step velocity Verlet, symmetric softened
+Newtonian gravity, and a conservative short-range repulsion. The total
+energy includes the repulsive contact potential; drift is
+`(energy - initial energy) / |initial energy|` (absolute difference if
+the initial energy is zero). Randomness is used only for the initial
+clouds, never during stepping. It is not real SPH, chemistry, stars,
+planets, or adaptive micro/macro physics. It is independent of the IAS
+reaction-diffusion implementation; `createWorld` remains unchanged.
+
 ## Project structure
 
 | Path             | Responsibility                                          |
 | ---------------- | -------------------------------------------------------- |
 | `src/core/`      | Deterministic RNG, shared vocabulary/types                |
 | `src/ias/`       | Origin-field ("big bang") generation                       |
+| `src/physics/`   | Independent dimensionless particle experiment             |
 | `src/biology/`   | LUCA → LECA → sapience evolutionary ladder                 |
 | `src/caf/`       | Cultural Atomic Framework domains                          |
 | `src/language/`  | Native-tongue phoneme/lexicon emergence                    |
