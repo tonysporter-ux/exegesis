@@ -47,6 +47,46 @@ clouds, never during stepping. It is not real SPH, chemistry, stars,
 planets, or adaptive micro/macro physics. It is independent of the IAS
 reaction-diffusion implementation; `createWorld` remains unchanged.
 
+## Gravitational Well
+
+Select **Gravitational Well** in the browser to run a separate, planar
+Newtonian disk experiment. A seed initializes 80 irregularly distributed
+particles in an annulus around a moving massive star. Initial velocities
+are tangential circular-orbit estimates for the softened star potential;
+disk self-gravity and contacts subsequently perturb those orbits. Changing
+between A (gravity only) and B (gravity plus elastic contact) restarts
+the same applied seed. Enter a new seed and press Restart to apply it.
+Pause, single-step, zoom, speed, and body inspection are available. The
+simulation pauses if values become non-finite or energy drift exceeds 5%.
+
+The model uses dimensionless units with G = 1, star mass 10, total disk
+mass 0.1, and fixed timestep 0.01. Every pair exerts equal and opposite
+forces, including the star; the system starts in its center-of-mass rest
+frame. Gravity uses Plummer softening ε = 0.08:
+`U = -G m₁ m₂ / sqrt(r² + ε²)`. In B, overlapping circular bodies also
+experience a conservative linear spring contact force with stiffness
+`100 m₁ m₂ / (m₁ + m₂)` and corresponding potential energy. These are
+finite-size elastic contacts, not merging, fragmentation or friction.
+Velocity Verlet uses no per-step randomness. Energy drift is relative to
+the initial total including contact energy; angular momentum is measured
+about the fixed coordinate origin. Bound counts use instantaneous
+star-relative two-body specific energy, ignoring other disk particles;
+orbiting is the bound subset whose tangential speed exceeds 10% of its
+total relative speed. Escaping means unbound and moving outward. These
+are diagnostics, not permanent classifications, and unbound inward
+particles belong to neither category.
+
+The long-run circular-orbit and conservation tests check this fixed-step
+approximation, not astrophysical fidelity. Close encounters, high density,
+and large contact overlaps can require a smaller timestep; the displayed
+drift warning is not a proof of accuracy. There is no gas, radiation,
+accretion sink, or relativistic spacetime metric. Mode C is disabled until
+a validated conservative gas solver and explicit dust–gas drag can track
+equal-and-opposite momentum exchange and kinetic-to-thermal energy transfer.
+A realistic accretion study would additionally require convergence tests,
+appropriate physical scales, thermodynamics, and resolved collision and
+boundary treatments.
+
 ## Project structure
 
 | Path             | Responsibility                                          |
@@ -54,6 +94,7 @@ reaction-diffusion implementation; `createWorld` remains unchanged.
 | `src/core/`      | Deterministic RNG, shared vocabulary/types                |
 | `src/ias/`       | Origin-field ("big bang") generation                       |
 | `src/physics/`   | Independent dimensionless particle experiment             |
+| `src/gravity/`   | Independent Newtonian disk experiment                    |
 | `src/biology/`   | LUCA → LECA → sapience evolutionary ladder                 |
 | `src/caf/`       | Cultural Atomic Framework domains                          |
 | `src/language/`  | Native-tongue phoneme/lexicon emergence                    |
