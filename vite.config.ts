@@ -2,6 +2,8 @@ import { defineConfig } from "vite";
 import path from "node:path";
 
 export default defineConfig({
+  // GitHub Pages serves this project under /exegesis/ rather than domain root.
+  base: "/exegesis/",
   resolve: {
     alias: {
       "@ias": path.resolve(__dirname, "src/ias"),
