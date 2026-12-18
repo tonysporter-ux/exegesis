@@ -49,10 +49,11 @@ export function runCollision(input: CollisionInput) {
     throw new RangeError("Inputs must be within the displayed bounds.");
   }
 
-  // Two 1 kg specimens; carbon moves along x, nitrogen is initially stationary.
+  // Two 1 kg specimens; x is the contact normal and nitrogen is initially stationary.
   const relativeEnergy = 0.25 * input.velocity ** 2;
   const centerOfMassEnergy = 0.25 * input.velocity ** 2;
-  const momentum = input.velocity;
+  const radians = input.angle * Math.PI / 180;
+  const momentum = [input.velocity * Math.cos(radians), input.velocity * Math.sin(radians), 0];
   const heat = relativeEnergy * 0.5;
   const deformation = relativeEnergy * 0.3;
   const ejecta = relativeEnergy - heat - deformation;
@@ -88,7 +89,7 @@ export function runCollision(input: CollisionInput) {
       partition: "Illustrative, uncalibrated fractions of relative kinetic energy: 50% heat, 30% deformation, 20% ejecta reservoir.",
       mixing: "Pooled elemental inventory only; specimens remain distinct and no heat exchange, diffusion, ejecta mass or trajectories are solved.",
       heatModel: "Equal heat shares; independent constant-pressure enthalpy increments, not an equilibrated mixture. Above 400 K phase and temperature are unresolved.",
-      momentum: "Total momentum and center-of-mass motion are retained as a bookkeeping constraint; individual final velocities are not solved.",
+      momentum: "The x axis is the contact normal; total momentum and center-of-mass motion are retained as a bookkeeping constraint. Individual final velocities are not solved.",
     },
     initial: {
       carbon: { massKg: 1, phase: "solid (graphite)", temperatureK: 298.15, densityKgM3: 2260, heatCapacityJPerKgK: C_CP },
@@ -124,8 +125,8 @@ export function runCollision(input: CollisionInput) {
       deformationReservoirJ: deformation,
       ejectaReservoirJ: ejecta,
       accountedJ: centerOfMassEnergy + heat + deformation + ejecta,
-      momentumBeforeKgMPerS: [momentum, 0, 0],
-      momentumAfterKgMPerS: [momentum, 0, 0],
+      momentumBeforeKgMPerS: [...momentum],
+      momentumAfterKgMPerS: [...momentum],
     },
   };
 }

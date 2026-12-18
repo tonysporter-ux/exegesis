@@ -54,4 +54,11 @@ describe("bounded collision experiment", () => {
       expect(() => runCollision(invalid)).toThrow(RangeError);
     }
   });
+
+  it("reports momentum in normal and tangential coordinates", () => {
+    const result = runCollision({ ...presetInput("ambient"), velocity: 100, angle: 90 });
+    expect(result.ledger.momentumBeforeKgMPerS[0]).toBeCloseTo(0, 10);
+    expect(result.ledger.momentumBeforeKgMPerS[1]).toBeCloseTo(100, 10);
+    expect(result.ledger.momentumAfterKgMPerS).toEqual(result.ledger.momentumBeforeKgMPerS);
+  });
 });

@@ -116,7 +116,9 @@ ejecta-energy reservoir. The heat is divided equally between specimens.
 These fractions are assumptions, not measurements or predictions.
 The reservoirs do not model deformation, ejecta mass or trajectories.
 Momentum and center-of-mass kinetic energy are retained in the ledger;
-individual post-impact velocities are not solved. There is no automatic
+the x axis is the contact normal, and carbon initially moves at the
+selected angle while nitrogen is stationary. Individual post-impact
+velocities are not solved. There is no automatic
 merger. The pooled elemental inventory is accounting, not simulated
 diffusion or thermal equilibration; the two specimens do not exchange heat.
 
