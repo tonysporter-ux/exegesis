@@ -4203,3 +4203,118 @@ surface, visible as real layers) -- this entry's composition tracking
 is the necessary prerequisite for that, not the differentiation itself.
 Also not yet done: named cross-material reactions (water meeting lava,
 etc.) -- explicitly agreed to come after differentiation, not before.
+
+## Real density-based interior differentiation (core -> surface layers)
+
+Follow-on to the materials stage above, per the user's explicit
+direction ("Both, differentiation first"): bodies now differentiate on
+merge, with denser material sinking toward the core and lighter
+material rising toward the surface, derived as real layer geometry
+rather than asserted.
+
+**Key design realization: no new simulation state was needed.**
+`combineCompositions`'s mass-weighted-average math is associative, so
+after any number of merges, in any order, a body's existing
+`composition` + `mass` fields already encode true cumulative mass
+provenance for every material it ever absorbed. Differentiation is
+therefore a pure *derivation* from data already being tracked, not a
+new field to simulate forward: `materialLayers(composition, mass)`
+sorts the composition by each material's real reference density
+(densest first = core), then lays out contiguous concentric shells via
+the same real `volumeForMass`/`radiusFromVolume` math already used for
+single-material body radii. This is stated as a static
+full-differentiation assumption -- no settling timescale or partial-
+differentiation state is modeled; a body is always shown fully settled.
+
+**New real derivations in `src/gravity/materials.ts`:**
+- `MaterialLayer` / `materialLayers`: core-to-surface concentric shells,
+  each with a real inner/outer radius and mass fraction.
+- `surfaceMaterial(composition)`: the least-dense material present --
+  "what an outside observer would actually see" -- explicitly distinct
+  from the existing `dominantMaterial` (by-mass bulk material). A body
+  can show a different material at its surface than its bulk-dominant
+  one once differentiated (e.g. a thin water-ice crust over a mostly
+  iron-nickel core).
+- `isMolten`/`materialLabel` generalized into shared `isMaterialMolten`/
+  `labelFor` helpers, so the same real melting-point-vs-temperature
+  comparison now backs both `materialLabel` (bulk) and the new
+  `surfaceLabel` (surface). The two can show genuinely different
+  molten/solid states, since both are checked against the same shared
+  body temperature but against each material's own distinct real
+  melting point.
+
+**Inspector UI (`src/gravity/view.ts`):** restructured to show Bulk
+composition (by mass), Surface (what you'd see) -- with an explanatory
+note when it differs from the bulk-dominant material -- and a new "Real
+differentiated layers (core -> surface)" row rendered by a new
+`layerCutawayHtml` function: a real SVG of concentric circles (radii
+normalized to a fixed display size while preserving true layer RATIOS)
+plus a text legend giving the real radius numbers per layer. The
+deep-dive handoff's `sourceLabel` now uses `surfaceLabel` instead of
+`materialLabel`, since surface material is what the dedicated planet
+view should actually be depicting.
+
+**Real finding during live verification, and the honest fix it
+required:** a live-verified mixed body (33% water ice, 33% carbon, 17%
+hydrogen-helium gas, 17% silicate rock by mass) showed real layer radii
+of 0.0010, 0.0016, 0.0022, and 0.0252 (sim units) for rock, carbon, ice,
+and gas respectively -- the gas shell's real radius is ~25x the rock
+core's, because gas's reference density is several thousand times lower
+than rock's, so a small mass fraction of gas occupies vastly more real
+volume. Drawn at strictly real-radius-proportional scale, this made the
+three inner (denser) layers collapse to sub-pixel and vanish --
+correct physics, but an invisible layer teaches nothing. Fixed with a
+stated, explicit display convention: each layer is drawn with the
+larger of its real proportional radius or a minimum ring width needed
+to stay distinguishable from the layer inside it (so floored layers
+still nest visibly rather than one floored circle hiding under the
+next). The real radii are never altered, only the circle sizes; a note
+("Some inner layers are drawn enlarged to stay visible...") appears in
+the UI only when this floor actually changed what's drawn, so a body
+whose real ratios are already legible shows no such caveat.
+
+**Verification done:**
+- `src/gravity/materials.ts`: 24 tests passing total, including a new
+  5-test block covering layer ordering (core = densest first), layer
+  contiguity (each inner radius = previous outer radius, starting at
+  0), the single-material case matching direct
+  `radiusFromVolume(volumeForMass(...))` math, `surfaceMaterial`
+  correctly picking the least-dense material even as a small minority
+  by mass, and `surfaceLabel` showing both a different material and a
+  different molten/solid state than `materialLabel` for a real
+  differentiated body.
+- `accretion.test.ts`: 23 tests passing total, including a new test
+  forcing a known iron-nickel + water-ice merge and checking
+  `dominantMaterial` (iron-nickel), `surfaceMaterial` (water ice), and
+  `materialLayers` ordering (core to surface) all agree.
+- One real test-premise mistake caught and fixed during this stage: a
+  first draft of the `surfaceLabel` differentiation test used a test
+  temperature chosen to melt iron-nickel but not water ice -- but that
+  temperature was also far above water ice's own (much lower) real
+  melting point, so ice was obviously *also* molten there. Fixed by
+  flipping the scenario to the physically sensible one (just above
+  ice's real melting point, far below iron-nickel's), with an explicit
+  assertion stating that relationship rather than assuming it.
+- Full project suite: **377/377 passing across 24 files** (up from
+  371) -- zero regressions.
+- `npx tsc --noEmit` and `npx vite build` both clean.
+- **Live-browser confirmation** (puppeteer-core, temporary dev
+  dependency, removed afterward): ran the real accretion lab for 50s of
+  real time with 150 particles, scanned for merged bodies, and found
+  and inspected a real 6-particle-accreted, 4-material mixed body
+  (silicate rock, carbon, water ice, hydrogen-helium gas). Its Bulk
+  composition, Surface, and Real differentiated layers rows all
+  rendered with real computed numbers (not asserted), and the cutaway
+  SVG correctly showed four distinct concentric rings in the real
+  core-to-surface order, with the "drawn enlarged" note correctly
+  appearing (since this body's real density ratio made that necessary).
+  A same-material (100% silicate rock) merge was also inspected
+  earlier in the same verification pass, confirming the single-layer
+  case renders as one solid circle with no spurious note.
+
+**Not yet done (explicitly agreed as the next stage, not started
+here):** named cross-material reactions (water meeting lava, etc.).
+Also still outstanding from the original three-stage plan: rings and
+moons emergent from real orbital mechanics (a moon stabilizing into
+orbit instead of merging; a ring as a band of small bodies that never
+merge).

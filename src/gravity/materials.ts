@@ -74,17 +74,23 @@ export interface MaterialDef {
    * real melting point, 14K, is far below it), so for it this is
    * simply its normal state, not a dramatic transition. */
   readonly hotStateLabel: string;
+  /** A stated legend color for this module's own real layer-cutaway
+   * diagram -- chosen for intuitive recognizability (icy pale blue,
+   * rocky tan, iron-grey, etc.), NOT a claim about the material's
+   * precise real-world visual color or the sphere renderer's own
+   * channel-driven surface tinting (unrelated, untouched by this). */
+  readonly displayColor: string;
   readonly presetA: PatternPresetName;
   readonly presetB: PatternPresetName;
 }
 
 export const MATERIAL_PALETTE: readonly MaterialDef[] = [
-  { name: "hydrogen-helium gas", density: 0.2, meltingPointK: 14, hotStateLabel: "gaseous", presetA: "worms", presetB: "mitosis" },
-  { name: "water ice", density: 920, meltingPointK: 273, hotStateLabel: "liquid water", presetA: "holes", presetB: "worms" },
-  { name: "carbon", density: 2260, meltingPointK: 3800, hotStateLabel: "molten", presetA: "mitosis", presetB: "coral" },
-  { name: "silicate rock", density: 3000, meltingPointK: 1473, hotStateLabel: "molten (lava)", presetA: "spots", presetB: "coral" },
-  { name: "iron-nickel", density: 7870, meltingPointK: 1811, hotStateLabel: "molten", presetA: "coral", presetB: "spots" },
-  { name: "mercury", density: 13534, meltingPointK: 234, hotStateLabel: "liquid", presetA: "holes", presetB: "spots" },
+  { name: "hydrogen-helium gas", density: 0.2, meltingPointK: 14, hotStateLabel: "gaseous", displayColor: "#fde9b8", presetA: "worms", presetB: "mitosis" },
+  { name: "water ice", density: 920, meltingPointK: 273, hotStateLabel: "liquid water", displayColor: "#bfe3f0", presetA: "holes", presetB: "worms" },
+  { name: "carbon", density: 2260, meltingPointK: 3800, hotStateLabel: "molten", displayColor: "#3a3a3a", presetA: "mitosis", presetB: "coral" },
+  { name: "silicate rock", density: 3000, meltingPointK: 1473, hotStateLabel: "molten (lava)", displayColor: "#a9815f", presetA: "spots", presetB: "coral" },
+  { name: "iron-nickel", density: 7870, meltingPointK: 1811, hotStateLabel: "molten", displayColor: "#9aa0a8", presetA: "coral", presetB: "spots" },
+  { name: "mercury", density: 13534, meltingPointK: 234, hotStateLabel: "liquid", displayColor: "#d8d9db", presetA: "holes", presetB: "spots" },
 ];
 
 export function materialDef(name: MaterialName): MaterialDef {
@@ -183,6 +189,59 @@ export function dominantMaterial(composition: readonly MaterialFraction[]): Mate
   return composition.reduce((best, f) => (f.massFraction > best.massFraction ? f : best)).material;
 }
 
+/** Stage 2 of the user's "materials, then see how they interact on
+ * merge/collide" request: real density-based interior differentiation.
+ * Real planets differentiate by density -- denser material (iron, rock)
+ * sinks toward the core, lighter material (ice, gas) rises toward the
+ * surface. This is a genuine physical process (gravitational settling
+ * by buoyancy), not decoration, and it is derived here, not separately
+ * simulated: a body's `composition` (see combineCompositions) already
+ * records the real, mass-weighted provenance of every material it ever
+ * accreted, and mass-weighted averaging is associative, so those
+ * fractions are exactly correct regardless of merge order or how many
+ * mergers happened. Differentiation therefore needs no new simulation
+ * state at all -- just sorting the existing composition by each
+ * material's own real density and laying out concentric shells whose
+ * volumes come from the same real volumeForMass this module already
+ * uses for a body's overall radius (and which, by the same volume-
+ * additivity argument documented in accretion.ts's own merge-radius
+ * comment, sums back to exactly that body's own total volume). */
+export interface MaterialLayer {
+  readonly material: MaterialName;
+  readonly massFraction: number;
+  readonly innerRadius: number;
+  readonly outerRadius: number;
+}
+
+/** Ordered core (densest) to surface (least dense) -- a real, reasoned
+ * STATIC assumption, stated plainly: this assumes a body has had time
+ * to fully gravitationally differentiate, not that differentiation is
+ * itself being simulated tick-by-tick (no settling timescale or
+ * partial-differentiation state is modeled). */
+export function materialLayers(composition: readonly MaterialFraction[], mass: number): readonly MaterialLayer[] {
+  const sorted = [...composition].sort((a, b) => materialDef(b.material).density - materialDef(a.material).density);
+  const layers: MaterialLayer[] = [];
+  let cumulativeVolume = 0;
+  for (const { material, massFraction } of sorted) {
+    const innerRadius = radiusFromVolume(cumulativeVolume);
+    cumulativeVolume += volumeForMass(massFraction * mass, materialDef(material).density);
+    layers.push({ material, massFraction, innerRadius, outerRadius: radiusFromVolume(cumulativeVolume) });
+  }
+  return layers;
+}
+
+/** The outermost, least-dense material with nonzero mass -- what an
+ * outside observer would actually SEE (ice floating on/around a rocky
+ * interior, say), as distinct from `dominantMaterial` (the single
+ * biggest mass fraction, which can be a completely different, buried
+ * material once a body has differentiated). */
+export function surfaceMaterial(composition: readonly MaterialFraction[]): MaterialName {
+  if (composition.length === 0) throw new Error("surfaceMaterial: empty composition");
+  return composition.reduce((lightest, f) =>
+    materialDef(f.material).density < materialDef(lightest.material).density ? f : lightest,
+  ).material;
+}
+
 /** Real volume from mass and a material's reference density (ratio-only
  * use of the SI constant, see MaterialDef.density's own doc comment),
  * scaled by VOLUME_SCALE purely so this sim's existing dimensionless
@@ -267,20 +326,42 @@ export function temperatureAfterImpact(
   return baseline + deltaT;
 }
 
-/** Whether the dominant material in this composition is currently
- * molten -- a real comparison against that material's own reference
- * melting point, not a separate flag tracked by hand. */
+/** Whether a SPECIFIC material is currently above its own real melting
+ * point at this body's (single, whole-body) temperature -- the real
+ * comparison every molten/state check in this module is built from.
+ * A body has one shared temperatureK (no per-layer thermal model is
+ * tracked), so a buried, denser material can in principle be molten
+ * while a lighter surface material is not, or vice versa -- both are
+ * checked against the same real number, not assumed uniform by label. */
+export function isMaterialMolten(material: MaterialName, temperatureK: number): boolean {
+  return temperatureK > materialDef(material).meltingPointK;
+}
+
+/** Whether the dominant (by mass) material in this composition is
+ * currently molten. */
 export function isMolten(composition: readonly MaterialFraction[], temperatureK: number): boolean {
-  return temperatureK > materialDef(dominantMaterial(composition)).meltingPointK;
+  return isMaterialMolten(dominantMaterial(composition), temperatureK);
+}
+
+function labelFor(material: MaterialName, temperatureK: number): string {
+  return isMaterialMolten(material, temperatureK) ? `${material} (${materialDef(material).hotStateLabel})` : material;
 }
 
 /** Human-facing label for the inspector/handoff: e.g. "silicate rock
- * (molten (lava))" once impact heat has pushed it past its own melting
- * point, "water ice" otherwise. Uses each material's own real
- * hotStateLabel (gas reads "gaseous", not "molten") rather than one
- * blanket word for every material. Real derived state, not decoration. */
+ * (molten (lava))" once impact heat has pushed the BULK (by-mass-
+ * dominant) material past its own melting point, "water ice" otherwise.
+ * Uses each material's own real hotStateLabel (gas reads "gaseous", not
+ * "molten") rather than one blanket word for every material. Real
+ * derived state, not decoration. */
 export function materialLabel(composition: readonly MaterialFraction[], temperatureK: number): string {
-  const dominant = dominantMaterial(composition);
-  if (!isMolten(composition, temperatureK)) return dominant;
-  return `${dominant} (${materialDef(dominant).hotStateLabel})`;
+  return labelFor(dominantMaterial(composition), temperatureK);
+}
+
+/** Same real state-labeling, but for the SURFACE material (see
+ * surfaceMaterial) -- what an outside observer would actually see this
+ * body as, once it has differentiated, which is not necessarily the
+ * same material OR the same molten/solid state as the bulk label
+ * above. */
+export function surfaceLabel(composition: readonly MaterialFraction[], temperatureK: number): string {
+  return labelFor(surfaceMaterial(composition), temperatureK);
 }

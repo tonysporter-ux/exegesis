@@ -12,7 +12,7 @@ import {
 } from "./accretion";
 import { convexHull, ringPointsForShape, type Point } from "./hull";
 import { writePlanetHandoff } from "@planet/index";
-import { materialLabel } from "./materials";
+import { materialLabel, surfaceLabel, surfaceMaterial, dominantMaterial, materialLayers, materialDef, type MaterialFraction } from "./materials";
 
 type ExtendedMode = Mode | "accretion";
 
@@ -121,6 +121,58 @@ function meanOf(arr: Float64Array | undefined): number {
   for (const v of arr) sum += v;
   return sum / arr.length;
 }
+
+/** A real cutaway diagram of this body's own real differentiated
+ * layers (materialLayers) -- concentric circles, each one's real radius
+ * normalized to a fixed display size (the real RATIO between layers is
+ * what's being shown, not their absolute size at this sim's own tiny
+ * scale), drawn outermost-first so each inner circle paints over it and
+ * a visible ring remains for every outer layer. Real derived geometry,
+ * not an illustration: the normalized radii come directly from
+ * materialLayers' own real volumeForMass/radiusFromVolume math. */
+function layerCutawayHtml(composition: readonly MaterialFraction[], mass: number): string {
+  const layers = materialLayers(composition, mass);
+  const maxRadius = layers[layers.length - 1]!.outerRadius || 1;
+  const DISPLAY_RADIUS = 45;
+  // Real radius ratios can span orders of magnitude -- a trace of
+  // low-density gas occupies vastly more real volume than a dense rocky
+  // core of the same mass, so a strictly real-radius-proportional circle
+  // can shrink an inner layer below one visible pixel. That's correct
+  // physics, not a bug, but an invisible layer teaches nothing. So: every
+  // layer gets a stated minimum display radius (a simplifying display
+  // convention, not a claim about real size); the real numbers are never
+  // altered and always shown in the text legend. A note appears only
+  // when this floor actually changed what's drawn.
+  // Each successive layer (core outward) must get a strictly larger display
+  // radius than the one before it, or a floored inner layer of the same
+  // forced-minimum size would sit exactly under the next floored layer and
+  // vanish completely when drawn over. MIN_RING_WIDTH scales down for many
+  // layers so they still all fit inside DISPLAY_RADIUS.
+  const MIN_RING_WIDTH = Math.max(3, Math.min(8, DISPLAY_RADIUS / (layers.length * 1.5)));
+  let anyFloored = false;
+  let prevDisplayR = 0;
+  const displayRadii = layers.map((layer) => {
+    const realR = (layer.outerRadius / maxRadius) * DISPLAY_RADIUS;
+    const r = Math.max(realR, prevDisplayR + MIN_RING_WIDTH);
+    if (r > realR + 0.01) anyFloored = true;
+    prevDisplayR = r;
+    return r;
+  });
+  const circles = displayRadii
+    .map((r, i) => `<circle cx="50" cy="50" r="${r.toFixed(2)}" fill="${materialDef(layers[i]!.material).displayColor}" />`)
+    .reverse() // surface (largest) first, core (smallest) last, so each paints over the one before it
+    .join("");
+  const legend = layers
+    .map(
+      (layer) =>
+        `<li><span style="display:inline-block;width:0.8em;height:0.8em;background:${materialDef(layer.material).displayColor};border-radius:50%;margin-right:0.4em;"></span>${layer.material} -- ${(layer.massFraction * 100).toFixed(0)}% of mass, real radius ${layer.innerRadius.toFixed(4)} to ${layer.outerRadius.toFixed(4)} (sim units)</li>`,
+    )
+    .join("");
+  const note = anyFloored
+    ? `<p style="margin:0.4em 0 0;font-size:0.85em;opacity:0.7;">Some inner layers are drawn enlarged to stay visible -- their real radii (far smaller in proportion) are given above, not the circle sizes.</p>`
+    : "";
+  return `<svg viewBox="0 0 100 100" width="90" height="90" style="vertical-align:middle">${circles}</svg><ul style="display:inline-block;vertical-align:middle;margin:0;padding-left:0.5em;list-style:none;">${legend}</ul>${note}`;
+}
 function chemistryColor(body: AccretionBody): string {
   const r = Math.round(Math.min(1, meanOf(body.chemistry.channels.density)) * 255);
   const g = Math.round(Math.min(1, meanOf(body.chemistry.channels.cohesion)) * 255);
@@ -136,7 +188,7 @@ function updateModeUi(): void {
   countInput.min = isAccretion ? String(MIN_ACCRETION_PARTICLES) : "1";
   countInput.max = isAccretion ? String(MAX_ACCRETION_PARTICLES) : "150";
   hint.textContent = isAccretion
-    ? "Gold: stationary star · colored clusters: accreted planets, tinted by their own real chemistry, shaped by their real accretion history · faint blue ring: gas giant (real atmosphere simulating) · white ring: selected body. Each body starts as a real named material (rock, iron-nickel, carbon, water ice, mercury, or hydrogen-helium gas), picked by real distance-from-star condensation; merges combine materials by mass, and violent-enough impacts can melt rock into real lava. Click to inspect."
+    ? "Gold: stationary star · colored clusters: accreted planets, tinted by their own real chemistry, shaped by their real accretion history · faint blue ring: gas giant (real atmosphere simulating) · white ring: selected body. Each body starts as a real named material (rock, iron-nickel, carbon, water ice, mercury, or hydrogen-helium gas), picked by real distance-from-star condensation; merges combine materials by mass, violent-enough impacts can melt rock into real lava, and the inspector's own cutaway diagram shows real density-based differentiation -- heavier material sinking to the core, lighter material floating to the surface. Click to inspect."
     : "Gold: moving star · blue: disk particles · white ring: selected body. Click to inspect.";
   element<HTMLParagraphElement>("#disclaimer").textContent = isAccretion
     ? "Star is pinned stationary by deliberate choice, not a real two-body result. Chemistry resolution is 12x12 and mass/radius/orbit conventions are invented, stated choices -- see src/gravity/accretion.ts's own doc comment."
@@ -274,7 +326,8 @@ function drawAccretion(simulation: AccretionSimulation): void {
   inspection.innerHTML = body
     ? `<dl>
         <dt>ID</dt><dd>${body.id}${body.id === 0 ? " (star)" : ""}</dd>
-        <dt>Composition</dt><dd>${materialLabel(body.composition, body.temperatureK)}${body.composition.length > 1 ? ` (mixed: ${body.composition.map((f) => `${(f.massFraction * 100).toFixed(0)}% ${f.material}`).join(", ")})` : ""}</dd>
+        <dt>Bulk composition (by mass)</dt><dd>${materialLabel(body.composition, body.temperatureK)}${body.composition.length > 1 ? ` (mixed: ${body.composition.map((f) => `${(f.massFraction * 100).toFixed(0)}% ${f.material}`).join(", ")})` : ""}</dd>
+        <dt>Surface (what you'd see)</dt><dd>${surfaceLabel(body.composition, body.temperatureK)}${surfaceMaterial(body.composition) === dominantMaterial(body.composition) ? "" : " -- real density differentiation: lighter than the bulk-dominant material, so it floats to the surface"}</dd>
         <dt>Temperature (sim units)</dt><dd>${format(body.temperatureK)}</dd>
         <dt>Mass</dt><dd>${format(body.mass)}</dd>
         <dt>Accreted particle count</dt><dd>${body.shape.length}</dd>
@@ -282,6 +335,7 @@ function drawAccretion(simulation: AccretionSimulation): void {
         <dt>Velocity (x, y)</dt><dd>${vector({ x: body.vx, y: body.vy })}</dd>
         <dt>Mean density / energy</dt><dd>${format(meanOf(body.chemistry.channels.density))} / ${format(meanOf(body.chemistry.channels.energy))}</dd>
         <dt>Mean cohesion / volatility</dt><dd>${format(meanOf(body.chemistry.channels.cohesion))} / ${format(meanOf(body.chemistry.channels.volatility))}</dd>
+        <dt>Real differentiated layers (core &#8594; surface)</dt><dd>${layerCutawayHtml(body.composition, body.mass)}</dd>
       </dl>`
     : "Select a body in the view.";
 
@@ -391,7 +445,7 @@ canvas.addEventListener("click", (event) => {
         mass: body.mass,
         sourceLabel: body.id === 0
           ? "star"
-          : `${materialLabel(body.composition, body.temperatureK)} ${gasGiant ? "gas giant" : "accreted planet"} (${body.shape.length} particle${body.shape.length === 1 ? "" : "s"})`,
+          : `${surfaceLabel(body.composition, body.temperatureK)} ${gasGiant ? "gas giant" : "accreted planet"} (${body.shape.length} particle${body.shape.length === 1 ? "" : "s"})`,
         ...(body.atmosphere ? { atmosphere: body.atmosphere } : {}),
       });
       window.open(`?experiment=planet&id=${id}`, "_blank");

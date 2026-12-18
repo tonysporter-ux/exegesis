@@ -15,6 +15,9 @@ import {
   isMolten,
   materialLabel,
   AMBIENT_TEMPERATURE_K,
+  materialLayers,
+  surfaceMaterial,
+  surfaceLabel,
 } from "./materials";
 
 describe("pickStartingMaterial", () => {
@@ -167,5 +170,61 @@ describe("temperatureAfterImpact (real reduced-mass KE -> heat)", () => {
     expect(materialDef("hydrogen-helium gas").meltingPointK).toBeLessThan(AMBIENT_TEMPERATURE_K);
     expect(isMolten(pureComposition("hydrogen-helium gas"), AMBIENT_TEMPERATURE_K)).toBe(true);
     expect(materialLabel(pureComposition("hydrogen-helium gas"), AMBIENT_TEMPERATURE_K)).toBe("hydrogen-helium gas (gaseous)");
+  });
+});
+
+describe("real density-based differentiation (materialLayers / surfaceMaterial)", () => {
+  it("orders layers from core (densest) to surface (least dense)", () => {
+    const mixed = [
+      { material: "iron-nickel" as const, massFraction: 0.5 },
+      { material: "water ice" as const, massFraction: 0.3 },
+      { material: "hydrogen-helium gas" as const, massFraction: 0.2 },
+    ];
+    const layers = materialLayers(mixed, 1);
+    expect(layers.map((l) => l.material)).toEqual(["iron-nickel", "water ice", "hydrogen-helium gas"]);
+  });
+
+  it("layers are contiguous (each layer's inner radius is the previous layer's outer radius), starting at 0", () => {
+    const mixed = [
+      { material: "silicate rock" as const, massFraction: 0.6 },
+      { material: "water ice" as const, massFraction: 0.4 },
+    ];
+    const layers = materialLayers(mixed, 1);
+    expect(layers[0]!.innerRadius).toBe(0);
+    expect(layers[0]!.outerRadius).toBeCloseTo(layers[1]!.innerRadius, 10);
+    expect(layers[1]!.outerRadius).toBeGreaterThan(layers[0]!.outerRadius);
+  });
+
+  it("a single-material composition is one layer spanning the body's whole real volume (matches radiusFromVolume/volumeForMass directly)", () => {
+    const rock = pureComposition("silicate rock");
+    const layers = materialLayers(rock, 2);
+    expect(layers).toHaveLength(1);
+    expect(layers[0]!.innerRadius).toBe(0);
+    expect(layers[0]!.outerRadius).toBeCloseTo(radiusFromVolume(volumeForMass(2, materialDef("silicate rock").density)), 10);
+  });
+
+  it("surfaceMaterial is the least-dense material present, even when it's a small minority by mass (a thin ice crust over a rocky core)", () => {
+    const mostlyRockThinIce = [
+      { material: "iron-nickel" as const, massFraction: 0.9 },
+      { material: "water ice" as const, massFraction: 0.1 },
+    ];
+    expect(surfaceMaterial(mostlyRockThinIce)).toBe("water ice");
+    expect(dominantMaterial(mostlyRockThinIce)).toBe("iron-nickel"); // genuinely different from surfaceMaterial here
+  });
+
+  it("surfaceLabel can show a different material AND a different molten state than materialLabel once a body has differentiated", () => {
+    // Mostly solid iron-nickel core (its real 1811K melting point is far
+    // above this temperature) with a thin water-ice surface crust that,
+    // at this SAME shared body temperature, genuinely has melted (its
+    // real 273K melting point sits well below it) -- a real icy-crust-
+    // over-a-solid-interior scenario, not an invented one.
+    const differentiated = [
+      { material: "iron-nickel" as const, massFraction: 0.85 },
+      { material: "water ice" as const, massFraction: 0.15 },
+    ];
+    const hotEnoughForIceNotIron = materialDef("water ice").meltingPointK + 50;
+    expect(hotEnoughForIceNotIron).toBeLessThan(materialDef("iron-nickel").meltingPointK);
+    expect(materialLabel(differentiated, hotEnoughForIceNotIron)).toBe("iron-nickel"); // bulk/dominant: still solid
+    expect(surfaceLabel(differentiated, hotEnoughForIceNotIron)).toBe("water ice (liquid water)"); // surface: melted
   });
 });

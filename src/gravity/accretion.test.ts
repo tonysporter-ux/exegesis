@@ -11,7 +11,7 @@ import {
   singleParticleMass,
   isGasGiant,
 } from "./accretion";
-import { materialDef, isMolten, dominantMaterial, AMBIENT_TEMPERATURE_K } from "./materials";
+import { materialDef, isMolten, dominantMaterial, surfaceMaterial, materialLayers, AMBIENT_TEMPERATURE_K } from "./materials";
 
 describe("createAccretionSimulation", () => {
   it("creates a star plus the requested number of particles", () => {
@@ -145,6 +145,29 @@ describe("stepAccretionSimulation", () => {
     } else {
       expect(merged.composition.length).toBe(1);
     }
+  });
+
+  it("after a real merge of two different materials, the lighter one is the real differentiated surface material, not necessarily the by-mass-dominant one", () => {
+    const sim = createAccretionSimulation(11, MIN_ACCRETION_PARTICLES);
+    const [p1, p2, ...rest] = sim.bodies.slice(1) as (typeof sim.bodies)[number][];
+    // Force a real, known composition pairing so this test doesn't
+    // depend on which materials this seed happened to assign: a tiny
+    // trace of water ice merging into a much heavier iron-nickel body.
+    const iron = { ...p1!, mass: p1!.mass * 20, composition: [{ material: "iron-nickel" as const, massFraction: 1 }] };
+    const ice = { ...p2!, composition: [{ material: "water ice" as const, massFraction: 1 }] };
+    sim.bodies = [
+      sim.bodies[0]!,
+      { ...iron, x: 1000, y: 0, vx: 0, vy: 0 },
+      { ...ice, x: 1000.001, y: 0, vx: 0, vy: 0 },
+      ...rest.map((p, i) => ({ ...p, x: 2000 + i * 10, y: 0, vx: 0, vy: 0 })),
+    ];
+    stepAccretionSimulation(sim, { chemistryMergeSteps: 50 });
+    const merged = sim.bodies.find((b) => Math.abs(b.x - 1000) < 1)!;
+    expect(dominantMaterial(merged.composition)).toBe("iron-nickel"); // by mass, iron overwhelmingly dominates
+    expect(surfaceMaterial(merged.composition)).toBe("water ice"); // but ice is the real, less-dense surface material
+    const layers = materialLayers(merged.composition, merged.mass);
+    expect(layers[0]!.material).toBe("iron-nickel"); // core
+    expect(layers[layers.length - 1]!.material).toBe("water ice"); // surface
   });
 
   it("a real head-on merge raises temperature via genuine impact heating (not a fixed/ambient reset)", () => {
