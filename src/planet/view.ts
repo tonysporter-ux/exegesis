@@ -55,8 +55,9 @@ function runDeepDive(payloadData: NonNullable<typeof payload>): void {
               <div class="channel-cell"><canvas id="c-energy" width="${payloadData.resolution}" height="${payloadData.resolution}"></canvas><span>Energy</span></div>
               <div class="channel-cell"><canvas id="c-cohesion" width="${payloadData.resolution}" height="${payloadData.resolution}"></canvas><span>Cohesion</span></div>
               <div class="channel-cell"><canvas id="c-volatility" width="${payloadData.resolution}" height="${payloadData.resolution}"></canvas><span>Volatility</span></div>
+              ${payloadData.atmosphere ? `<div class="channel-cell"><canvas id="c-atmosphere" width="${payloadData.atmosphere.resolution}" height="${payloadData.atmosphere.resolution}"></canvas><span>Atmosphere (clouds)</span></div>` : ""}
             </div>
-            <p class="hint">Each pixel is one real simulated grid cell; rendered crisp/blocky on purpose, not smoothed.</p>
+            <p class="hint">Each pixel is one real simulated grid cell; rendered crisp/blocky on purpose, not smoothed.${payloadData.atmosphere ? ` Atmosphere is a separate ${payloadData.atmosphere.resolution}×${payloadData.atmosphere.resolution} field -- a different grid than the four above, not a fifth channel of the same one.` : ""}</p>
           </details>
         </section>
         <aside>
@@ -115,10 +116,8 @@ function runDeepDive(payloadData: NonNullable<typeof payload>): void {
     volatility: canvases.volatility.getContext("2d")!,
   };
 
-  function renderChannel(channel: FieldChannelName, data: Float64Array): void {
-    const ctx = contexts[channel];
-    const res = sim.resolution;
-    const image = ctx.createImageData(res, res);
+  function renderGrid(ctx: CanvasRenderingContext2D, resolution: number, data: Float64Array): void {
+    const image = ctx.createImageData(resolution, resolution);
     for (let i = 0; i < data.length; i++) {
       const value = Math.max(0, Math.min(1, data[i] ?? 0));
       const gray = Math.round(value * 255);
@@ -130,6 +129,13 @@ function runDeepDive(payloadData: NonNullable<typeof payload>): void {
     ctx.putImageData(image, 0, 0);
   }
 
+  function renderChannel(channel: FieldChannelName, data: Float64Array): void {
+    renderGrid(contexts[channel], sim.resolution, data);
+  }
+
+  const atmosphereCanvas = payloadData.atmosphere ? document.querySelector<HTMLCanvasElement>("#c-atmosphere") : null;
+  const atmosphereCtx = atmosphereCanvas?.getContext("2d") ?? null;
+
   const sphereRenderer = createSphereRenderer(element<HTMLDivElement>("#sphere-container"));
 
   function format(value: number): string { return value.toPrecision(5); }
@@ -140,14 +146,19 @@ function runDeepDive(payloadData: NonNullable<typeof payload>): void {
     renderChannel("energy", channels.energy);
     renderChannel("cohesion", channels.cohesion);
     renderChannel("volatility", channels.volatility);
-    sphereRenderer.update(channels, sim.resolution);
+    if (sim.atmosphere && atmosphereCtx) renderGrid(atmosphereCtx, sim.atmosphere.resolution, sim.atmosphere.field.v);
+    sphereRenderer.update(channels, sim.resolution, sim.atmosphere?.field);
 
     output.innerHTML = `
       <dt>Tick</dt><dd>${sim.tick}</dd>
       <dt>Mass (inherited from source planet)</dt><dd>${format(payloadData.mass)}</dd>
       <dt>Resolution</dt><dd>${sim.resolution}×${sim.resolution}</dd>
       <dt>Params A (feed/kill)</dt><dd>${format(sim.paramsA.feedRate)} / ${format(sim.paramsA.killRate)}</dd>
-      <dt>Params B (feed/kill)</dt><dd>${format(sim.paramsB.feedRate)} / ${format(sim.paramsB.killRate)}</dd>`;
+      <dt>Params B (feed/kill)</dt><dd>${format(sim.paramsB.feedRate)} / ${format(sim.paramsB.killRate)}</dd>${
+        sim.atmosphere
+          ? `<dt>Atmosphere</dt><dd>${sim.atmosphere.resolution}×${sim.atmosphere.resolution}, tick ${sim.atmosphere.tick}, feed/kill ${format(sim.atmosphere.params.feedRate)} / ${format(sim.atmosphere.params.killRate)}</dd>`
+          : ""
+      }`;
 
     if (sim.lastSystems) {
       const { atTick, globs } = sim.lastSystems;

@@ -32,8 +32,22 @@
  * local density reads as raised terrain, lower as a basin -- an
  * honest, if simple, read of the one channel most analogous to mass
  * concentration).
+ *
+ * An optional atmosphere layer (gas giants only -- see
+ * @atmosphere/index and gravity/accretion.ts's isGasGiant) is
+ * composited on top of the interior-chemistry surface as real,
+ * data-driven clouds: its own V channel (where Gray-Scott's "spots"
+ * pattern actually concentrates -- see atmosphere/index.ts's own
+ * doc comment for why this preset and resolution were chosen) is read
+ * as cloud opacity and alpha-blended over the surface color with a
+ * pale, cloud-like tint, sampled independently at the atmosphere's own
+ * resolution (not the interior chemistry's -- the two fields are
+ * unrelated grids of different sizes). This is a real reaction-
+ * diffusion field's own spot structure read as clouds, not a
+ * decorative overlay.
  */
 import type { FieldChannelName } from "@core/types";
+import type { GrayScottState } from "@ias/reaction-diffusion";
 
 export interface SphereTexture {
   readonly width: number;
@@ -77,6 +91,7 @@ export function buildSphereTexture(
   resolution: number,
   width: number,
   height: number,
+  atmosphere?: GrayScottState,
 ): SphereTexture {
   const color = new Uint8ClampedArray(width * height * 4);
   const bump = new Float32Array(width * height);
@@ -93,9 +108,23 @@ export function buildSphereTexture(
       const volatility = sampleBilinearWrapped(channels.volatility, resolution, fx, fy);
 
       const heat = Math.min(1, energy * 4); // energy channels run small; a real, stated scale-up so it's visible at all
-      const r = Math.min(1, density + heat * 0.5);
-      const g = Math.min(1, cohesion);
-      const b = Math.min(1, volatility * 2);
+      let r = Math.min(1, density + heat * 0.5);
+      let g = Math.min(1, cohesion);
+      let b = Math.min(1, volatility * 2);
+
+      if (atmosphere) {
+        // Sampled independently at the atmosphere's own resolution --
+        // same longitude/latitude angle, unrelated grid size.
+        const afx = ((px + 0.5) / width) * atmosphere.resolution;
+        const afy = ((py + 0.5) / height) * atmosphere.resolution;
+        const cloudV = sampleBilinearWrapped(atmosphere.v, atmosphere.resolution, afx, afy);
+        const cloudAlpha = Math.min(1, cloudV * 2.5);
+        // Pale, cloud-like tint (slightly blue-white), alpha-blended
+        // over whatever the surface already was.
+        r = r * (1 - cloudAlpha) + 0.92 * cloudAlpha;
+        g = g * (1 - cloudAlpha) + 0.94 * cloudAlpha;
+        b = b * (1 - cloudAlpha) + 0.98 * cloudAlpha;
+      }
 
       const i = (py * width + px) * 4;
       color[i] = Math.round(r * 255);

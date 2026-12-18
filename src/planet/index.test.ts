@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createRng } from "@core/rng";
 import { generateOriginField, deriveWorldParams, PERSISTENCE_CHECK_STEPS } from "@ias/index";
+import { createAtmosphere, stepAtmosphere } from "@atmosphere/index";
 import {
   writePlanetHandoff,
   readPlanetHandoff,
@@ -102,5 +103,42 @@ describe("stepDeepDiveSimulation", () => {
       stepDeepDiveSimulation(simB, { mutualCoupling: true, interferenceKind: "feed" });
     }
     expect(Array.from(currentChannels(simA).density)).toEqual(Array.from(currentChannels(simB).density));
+  });
+});
+
+describe("atmosphere handoff (gas giants only)", () => {
+  it("createDeepDiveSimulation has no atmosphere when the payload carries none (every rocky body)", () => {
+    const { channels, paramsA, paramsB } = realField(11);
+    const id = writePlanetHandoff({ resolution: RESOLUTION, channels, paramsA, paramsB, mass: 1, sourceLabel: "t" });
+    const sim = createDeepDiveSimulation(readPlanetHandoff(id)!);
+    expect(sim.atmosphere).toBeNull();
+  });
+
+  it("round-trips a real atmosphere's field, params, seed, and tick exactly", () => {
+    const { channels, paramsA, paramsB } = realField(11);
+    const atmosphere = createAtmosphere(99);
+    for (let i = 0; i < 10; i++) stepAtmosphere(atmosphere);
+    const id = writePlanetHandoff({ resolution: RESOLUTION, channels, paramsA, paramsB, mass: 1, sourceLabel: "gas giant", atmosphere });
+    const payload = readPlanetHandoff(id)!;
+    expect(payload.atmosphere).toBeDefined();
+    expect(payload.atmosphere!.tick).toBe(10);
+    expect(payload.atmosphere!.seed).toBe(atmosphere.seed);
+    expect(payload.atmosphere!.u).toEqual(Array.from(atmosphere.field.u));
+
+    const sim = createDeepDiveSimulation(payload);
+    expect(sim.atmosphere).not.toBeNull();
+    expect(sim.atmosphere!.tick).toBe(10);
+    expect(Array.from(sim.atmosphere!.field.u)).toEqual(Array.from(atmosphere.field.u));
+  });
+
+  it("stepDeepDiveSimulation keeps advancing the atmosphere's own tick count alongside the interior chemistry", () => {
+    const { channels, paramsA, paramsB } = realField(11);
+    const atmosphere = createAtmosphere(5);
+    const id = writePlanetHandoff({ resolution: RESOLUTION, channels, paramsA, paramsB, mass: 1, sourceLabel: "gas giant", atmosphere });
+    const sim = createDeepDiveSimulation(readPlanetHandoff(id)!);
+    for (let i = 0; i < 7; i++) stepDeepDiveSimulation(sim, { mutualCoupling: false, interferenceKind: "feed" });
+    expect(sim.tick).toBe(7);
+    expect(sim.atmosphere!.tick).toBe(7);
+    for (const v of sim.atmosphere!.field.v) expect(Number.isFinite(v)).toBe(true);
   });
 });

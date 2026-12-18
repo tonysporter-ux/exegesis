@@ -5,6 +5,11 @@ import {
   MIN_ACCRETION_PARTICLES,
   MAX_ACCRETION_PARTICLES,
   DEFAULT_ACCRETION_MERGE_STEPS,
+  GAS_GIANT_PARTICLE_MULTIPLE,
+  TOTAL_PARTICLE_MASS,
+  gasGiantMassThreshold,
+  singleParticleMass,
+  isGasGiant,
 } from "./accretion";
 
 describe("createAccretionSimulation", () => {
@@ -128,5 +133,73 @@ describe("stepAccretionSimulation", () => {
     for (let i = 0; i < 80; i++) stepAccretionSimulation(sim, { chemistryMergeSteps: 50 });
     const totalAfter = sim.bodies.reduce((sum, b) => sum + b.mass, 0);
     expect(totalAfter).toBeCloseTo(totalBefore, 6);
+  });
+
+  it("gives a body a real atmosphere the same tick it merges past the gas-giant mass threshold, and none before", () => {
+    const particleCount = 20;
+    const sim = createAccretionSimulation(11, particleCount);
+    const [p1, p2, p3, p4, p5, ...rest] = sim.bodies.slice(1) as (typeof sim.bodies)[number][];
+    // GAS_GIANT_PARTICLE_MULTIPLE=5 single-particle masses -- force
+    // exactly that many starting particles into one chain merge so the
+    // combined body lands right at the threshold.
+    expect(isGasGiant(p1!, particleCount)).toBe(false);
+    expect(p1!.atmosphere).toBeUndefined();
+    sim.bodies = [
+      sim.bodies[0]!,
+      { ...p1!, x: 1000, y: 0, vx: 0, vy: 0 },
+      { ...p2!, x: 1000.001, y: 0, vx: 0, vy: 0 },
+      { ...p3!, x: 1000.002, y: 0, vx: 0, vy: 0 },
+      { ...p4!, x: 1000.003, y: 0, vx: 0, vy: 0 },
+      { ...p5!, x: 1000.004, y: 0, vx: 0, vy: 0 },
+      ...rest.map((p, i) => ({ ...p, x: 2000 + i * 10, y: 0, vx: 0, vy: 0 })),
+    ];
+    stepAccretionSimulation(sim, { chemistryMergeSteps: 50 });
+    const merged = sim.bodies.find((b) => Math.abs(b.x - 1000) < 1)!;
+    expect(merged.shape.length).toBe(5);
+    expect(merged.mass).toBeCloseTo(gasGiantMassThreshold(particleCount), 9);
+    expect(isGasGiant(merged, particleCount)).toBe(true);
+    expect(merged.atmosphere).toBeDefined();
+    expect(merged.atmosphere!.field.u.length).toBeGreaterThan(0);
+
+    // Every other (non-merged, below-threshold) body stays without one.
+    for (const body of sim.bodies) {
+      if (body.id !== 0 && body.id !== merged.id) {
+        expect(isGasGiant(body, particleCount)).toBe(false);
+        expect(body.atmosphere).toBeUndefined();
+      }
+    }
+  });
+
+  it("the star is never classified as a gas giant, regardless of mass", () => {
+    const sim = createAccretionSimulation(11, 10);
+    expect(isGasGiant(sim.bodies[0]!, 10)).toBe(false);
+  });
+
+  it("the gas-giant threshold scales with particle count, so it means the same real thing (several real mergers) at any particle count", () => {
+    expect(gasGiantMassThreshold(10)).toBeCloseTo(GAS_GIANT_PARTICLE_MULTIPLE * singleParticleMass(10), 10);
+    expect(gasGiantMassThreshold(150)).toBeCloseTo(GAS_GIANT_PARTICLE_MULTIPLE * singleParticleMass(150), 10);
+    expect(gasGiantMassThreshold(150)).toBeLessThan(gasGiantMassThreshold(10));
+    expect(singleParticleMass(10) * 10).toBeCloseTo(TOTAL_PARTICLE_MASS, 10);
+  });
+
+  it("an existing atmosphere keeps advancing (its own tick counter increases) on later simulation ticks", () => {
+    const particleCount = 20;
+    const sim = createAccretionSimulation(11, particleCount);
+    const [p1, p2, p3, p4, p5, ...rest] = sim.bodies.slice(1) as (typeof sim.bodies)[number][];
+    sim.bodies = [
+      sim.bodies[0]!,
+      { ...p1!, x: 1000, y: 0, vx: 0, vy: 0 },
+      { ...p2!, x: 1000.001, y: 0, vx: 0, vy: 0 },
+      { ...p3!, x: 1000.002, y: 0, vx: 0, vy: 0 },
+      { ...p4!, x: 1000.003, y: 0, vx: 0, vy: 0 },
+      { ...p5!, x: 1000.004, y: 0, vx: 0, vy: 0 },
+      ...rest.map((p, i) => ({ ...p, x: 2000 + i * 10, y: 0, vx: 0, vy: 0 })),
+    ];
+    stepAccretionSimulation(sim, { chemistryMergeSteps: 50 }); // forms the gas giant, atmosphere tick 0
+    const afterMerge = sim.bodies.find((b) => Math.abs(b.x - 1000) < 1)!;
+    expect(afterMerge.atmosphere!.tick).toBe(0);
+    for (let i = 0; i < 5; i++) stepAccretionSimulation(sim, { chemistryMergeSteps: 50 });
+    const later = sim.bodies.find((b) => b.id === afterMerge.id)!;
+    expect(later.atmosphere!.tick).toBe(5);
   });
 });

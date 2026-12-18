@@ -88,3 +88,57 @@ describe("buildSphereTexture", () => {
     expect(Array.from(a.bump)).toEqual(Array.from(b.bump));
   });
 });
+
+describe("buildSphereTexture with an atmosphere layer", () => {
+  const ATMO_RES = 6;
+
+  function uniformAtmosphere(v: number) {
+    const n = ATMO_RES * ATMO_RES;
+    return { resolution: ATMO_RES, u: new Float64Array(n).fill(1 - v), v: new Float64Array(n).fill(v) };
+  }
+
+  it("without an atmosphere, the surface color is unchanged from the no-atmosphere formula", () => {
+    const channels = uniformChannels({ density: 0.5, energy: 0.1, cohesion: 0.3, volatility: 0.2 });
+    const withoutCall = buildSphereTexture(channels, RES, 8, 8);
+    const explicitlyUndefined = buildSphereTexture(channels, RES, 8, 8, undefined);
+    expect(Array.from(withoutCall.color)).toEqual(Array.from(explicitlyUndefined.color));
+  });
+
+  it("a dense cloud (high atmosphere V) pulls the surface color toward the pale cloud tint", () => {
+    const channels = uniformChannels({ density: 0.1, energy: 0, cohesion: 0.1, volatility: 0.1 }); // dark surface
+    const noClouds = buildSphereTexture(channels, RES, 8, 8, uniformAtmosphere(0));
+    const thickClouds = buildSphereTexture(channels, RES, 8, 8, uniformAtmosphere(1));
+    // Clouds are pale (high R/G/B) -- a thick cloud layer should read
+    // noticeably brighter than a dark surface with no clouds at all.
+    expect(thickClouds.color[0]!).toBeGreaterThan(noClouds.color[0]!);
+    expect(thickClouds.color[1]!).toBeGreaterThan(noClouds.color[1]!);
+    expect(thickClouds.color[2]!).toBeGreaterThan(noClouds.color[2]!);
+  });
+
+  it("zero cloud density leaves the surface color unchanged", () => {
+    const channels = uniformChannels({ density: 0.5, energy: 0.1, cohesion: 0.3, volatility: 0.2 });
+    const without = buildSphereTexture(channels, RES, 8, 8);
+    const withZeroClouds = buildSphereTexture(channels, RES, 8, 8, uniformAtmosphere(0));
+    expect(Array.from(withZeroClouds.color)).toEqual(Array.from(without.color));
+  });
+
+  it("samples the atmosphere at its own resolution, independent of the interior chemistry's", () => {
+    const channels = uniformChannels({ density: 0.5, energy: 0, cohesion: 0.5, volatility: 0 });
+    const n = ATMO_RES * ATMO_RES;
+    const u = new Float64Array(n).fill(1);
+    const v = new Float64Array(n).fill(0);
+    // One real bright spot in the atmosphere's own grid, at a location
+    // that would be out of range for the (smaller) interior chemistry
+    // grid -- proves the atmosphere is sampled on its own coordinate
+    // system, not accidentally reusing the interior's resolution.
+    v[ATMO_RES * ATMO_RES - 1] = 1;
+    u[ATMO_RES * ATMO_RES - 1] = 0;
+    const tex = buildSphereTexture(channels, RES, 40, 40, { resolution: ATMO_RES, u, v });
+    // Somewhere in the texture should show the cloud's pale tint.
+    let foundCloud = false;
+    for (let i = 0; i < tex.width * tex.height; i++) {
+      if (tex.color[i * 4]! > 200 && tex.color[i * 4 + 2]! > 200) foundCloud = true;
+    }
+    expect(foundCloud).toBe(true);
+  });
+});

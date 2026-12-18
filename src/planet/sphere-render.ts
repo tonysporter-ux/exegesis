@@ -16,12 +16,15 @@
 import * as THREE from "three";
 import { buildSphereTexture } from "./sphere-texture";
 import type { FieldChannelName } from "@core/types";
+import type { GrayScottState } from "@ias/reaction-diffusion";
 
 export interface SphereRenderer {
-  /** Re-reads the given channels and uploads a fresh texture + bump
-   * map. Call this whenever the simulation has moved enough ticks to
-   * be worth a visible update -- not necessarily every tick. */
-  update(channels: Record<FieldChannelName, Float64Array>, resolution: number): void;
+  /** Re-reads the given channels (and, for a gas giant, its real
+   * atmosphere field -- see sphere-texture.ts's own doc comment for how
+   * it's composited) and uploads a fresh texture + bump map. Call this
+   * whenever the simulation has moved enough ticks to be worth a
+   * visible update -- not necessarily every tick. */
+  update(channels: Record<FieldChannelName, Float64Array>, resolution: number, atmosphere?: GrayScottState): void;
   /** Advances rotation and renders one frame. Call once per
    * requestAnimationFrame tick. */
   renderFrame(): void;
@@ -80,8 +83,8 @@ export function createSphereRenderer(container: HTMLElement): SphereRenderer {
   const mesh = new THREE.Mesh(geometry, material);
   scene.add(mesh);
 
-  function update(channels: Record<FieldChannelName, Float64Array>, resolution: number): void {
-    const tex = buildSphereTexture(channels, resolution, TEXTURE_WIDTH, TEXTURE_HEIGHT);
+  function update(channels: Record<FieldChannelName, Float64Array>, resolution: number, atmosphere?: GrayScottState): void {
+    const tex = buildSphereTexture(channels, resolution, TEXTURE_WIDTH, TEXTURE_HEIGHT, atmosphere);
     const colorImage = colorCtx.createImageData(TEXTURE_WIDTH, TEXTURE_HEIGHT);
     colorImage.data.set(tex.color);
     colorCtx.putImageData(colorImage, 0, 0);

@@ -27,9 +27,26 @@
  */
 import { step, type GrayScottState, type GrayScottParams } from "@ias/reaction-diffusion";
 import { stepAWithInterference, individuateChannels, COUPLING_STRENGTH, PERSISTENCE_CHECK_STEPS } from "@ias/index";
+import { stepAtmosphere, type AtmosphereState } from "@atmosphere/index";
 import type { FieldChannelName, IndividuatedGlob } from "@core/types";
+import type { Seed } from "@core/rng";
 
 export const HANDOFF_STORAGE_PREFIX = "exegesis:planet-handoff:";
+
+/** Plain-array mirror of AtmosphereState (Float64Array does not survive
+ * JSON.stringify as written) -- carries everything stepAtmosphere needs
+ * to keep going exactly where the source lab left off: its own real
+ * tick count, so the Deep-Dive's reforcing schedule lines up with
+ * whatever the lab had already reached, not a schedule restarting from
+ * zero. */
+export interface AtmosphereHandoff {
+  readonly resolution: number;
+  readonly u: number[];
+  readonly v: number[];
+  readonly params: GrayScottParams;
+  readonly seed: Seed;
+  readonly tick: number;
+}
 
 export interface PlanetHandoffPayload {
   readonly resolution: number;
@@ -38,12 +55,17 @@ export interface PlanetHandoffPayload {
   readonly paramsB: GrayScottParams;
   readonly mass: number;
   readonly sourceLabel: string;
+  /** Present only for a gas giant handed off with its own already-
+   * running atmosphere (see gravity/accretion.ts's isGasGiant) --
+   * absent for every rocky body, which has none to carry. */
+  readonly atmosphere?: AtmosphereHandoff;
 }
 
-/** Writes a planet's real chemistry to localStorage and returns the id
- * to put in the new tab's URL. Channels are serialized as plain number
- * arrays (not Float64Array, which does not survive JSON.stringify as
- * written) -- deserializePlanetHandoff converts back. */
+/** Writes a planet's real chemistry (and, if it has one, its real
+ * already-running atmosphere) to localStorage and returns the id to
+ * put in the new tab's URL. Channels/fields are serialized as plain
+ * number arrays (not Float64Array, which does not survive
+ * JSON.stringify as written) -- readPlanetHandoff converts back. */
 export function writePlanetHandoff(payload: {
   readonly resolution: number;
   readonly channels: Record<FieldChannelName, Float64Array>;
@@ -51,6 +73,7 @@ export function writePlanetHandoff(payload: {
   readonly paramsB: GrayScottParams;
   readonly mass: number;
   readonly sourceLabel: string;
+  readonly atmosphere?: AtmosphereState;
 }): string {
   const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
   const serializable: PlanetHandoffPayload = {
@@ -65,6 +88,18 @@ export function writePlanetHandoff(payload: {
     paramsB: payload.paramsB,
     mass: payload.mass,
     sourceLabel: payload.sourceLabel,
+    ...(payload.atmosphere
+      ? {
+          atmosphere: {
+            resolution: payload.atmosphere.resolution,
+            u: Array.from(payload.atmosphere.field.u),
+            v: Array.from(payload.atmosphere.field.v),
+            params: payload.atmosphere.params,
+            seed: payload.atmosphere.seed,
+            tick: payload.atmosphere.tick,
+          },
+        }
+      : {}),
   };
   window.localStorage.setItem(HANDOFF_STORAGE_PREFIX + id, JSON.stringify(serializable));
   return id;
@@ -108,6 +143,10 @@ export interface DeepDiveSimulation {
    * waiting to be compared against the current channels once that many
    * ticks have passed. */
   pendingSnapshot: { readonly atTick: number; readonly channels: Record<FieldChannelName, Float64Array> } | null;
+  /** Present only when the handoff payload carried one (a gas giant
+   * handed off from the accretion lab). Continues advancing every tick
+   * alongside the interior chemistry -- see stepDeepDiveSimulation. */
+  atmosphere: AtmosphereState | null;
 }
 
 export function createDeepDiveSimulation(payload: PlanetHandoffPayload): DeepDiveSimulation {
@@ -122,6 +161,15 @@ export function createDeepDiveSimulation(payload: PlanetHandoffPayload): DeepDiv
     u: toFloat64(payload.channels.cohesion),
     v: toFloat64(payload.channels.volatility),
   };
+  const atmosphere: AtmosphereState | null = payload.atmosphere
+    ? {
+        resolution: payload.atmosphere.resolution,
+        field: { resolution: payload.atmosphere.resolution, u: toFloat64(payload.atmosphere.u), v: toFloat64(payload.atmosphere.v) },
+        params: payload.atmosphere.params,
+        seed: payload.atmosphere.seed,
+        tick: payload.atmosphere.tick,
+      }
+    : null;
   return {
     systemA,
     systemB,
@@ -131,6 +179,7 @@ export function createDeepDiveSimulation(payload: PlanetHandoffPayload): DeepDiv
     paramsB: payload.paramsB,
     lastSystems: null,
     pendingSnapshot: null,
+    atmosphere,
   };
 }
 
@@ -157,6 +206,7 @@ export function stepDeepDiveSimulation(sim: DeepDiveSimulation, options: DeepDiv
   stepAWithInterference(sim.systemA, sim.paramsA, sim.systemB, options.mutualCoupling, options.interferenceKind, sim.tick);
   step(sim.systemB, sim.paramsB, { feedModulation: sim.systemA.v, couplingStrength: COUPLING_STRENGTH });
   sim.tick += 1;
+  if (sim.atmosphere) stepAtmosphere(sim.atmosphere);
 
   if (sim.pendingSnapshot && sim.tick - sim.pendingSnapshot.atTick >= PERSISTENCE_CHECK_STEPS) {
     const result = individuateChannels(sim.pendingSnapshot.channels, currentChannels(sim), sim.resolution);

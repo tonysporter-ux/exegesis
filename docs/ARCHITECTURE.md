@@ -3943,3 +3943,122 @@ reignited; no texture resolution higher than 256x128 was tried; no
 comparison of sphere appearance across multiple different starting
 seeds/presets to see whether any show visible pattern without
 intervention.
+
+## Stage 2: atmosphere layer, gas-giant classification, and cloud compositing
+
+Follows directly from the previous entry's honest finding (flat spheres,
+likely because 12x12 is too coarse for the "spots" Gray-Scott preset to
+hold a pattern). Rather than guess a bigger resolution, the resolution
+was benchmarked before any module was built.
+
+**Benchmark (`/tmp/bench-atmosphere-resolution.mjs`, throwaway, not
+committed):** ran the project's real, unmodified "spots" preset
+(feedRate=0.035, killRate=0.065, diffusionU=0.16, diffusionV=0.08 --
+diffusionU/V are fixed constants in `deriveParams`, not preset-specific)
+at resolutions 12/16/24/32/48/64/96, tracking field variance at steps
+300 and 1000. Result: resolutions 12 and 16 decay toward the trivial
+uniform fixed point -- variance ~8.6e-28 and ~5.5e-24 respectively by
+step 300, collapsing further to ~1.6e-106 and ~2.4e-96 by step 1000 --
+while resolution 24 and up reaches and *holds* real, non-decaying
+variance (~7.6e-3 to ~1.2e-2) all the way through step 1000, with no
+reforcing needed. This directly confirms the previous entry's
+hypothesis: "spots" is a genuinely stable attractor at larger grids,
+just not on a 12x12 one. Resolution 32 was chosen for the new
+atmosphere layer as this benchmarked, justified choice -- a deliberate
+correction of an initial wrong assumption (see "mistake caught" below)
+that the atmosphere should match the interior chemistry's own 12x12.
+
+**New module `src/atmosphere/index.ts`** (new `@atmosphere/*` path alias
+in `tsconfig.json`/`vite.config.ts`): a dedicated Gray-Scott
+reaction-diffusion field representing a gas giant's atmosphere, reusing
+the exact same tested primitives as the interior chemistry
+(`createGrayScottState`, `step`, `stampDisturbancePatch` from
+`@ias/reaction-diffusion`), forced into the "spots" preset at
+resolution 32. `stepAtmosphere` advances the field every tick and, every
+300 ticks, stamps a fresh deterministic disturbance patch -- not to
+prevent decay (the benchmark showed resolution 32 doesn't need that),
+but to model ongoing convective driving so the field stays visibly,
+continuously active rather than settling into one static pattern
+forever. Performance: ~6ms for 300 steps, ~8ms for 700 more -- trivial
+even for several simultaneous gas giants.
+
+**Gas-giant classification (`src/gravity/accretion.ts`):** a body
+qualifies once it has accreted at least `GAS_GIANT_PARTICLE_MULTIPLE =
+5` starting-particles' worth of mass. The threshold is expressed
+relative to a single starting particle's mass (`singleParticleMass`,
+`gasGiantMassThreshold`), not as a fixed fraction of total mass, so it
+scales correctly with particle count.
+
+**Mistake caught before shipping:** the first design used a fixed
+fraction of total mass (`0.1 * 0.1 = 0.01`) as the threshold. At the
+simulation's own minimum particle count (`MIN_ACCRETION_PARTICLES =
+10`), a single unmerged starting particle already carries exactly
+`0.1/10 = 0.01` mass -- meaning every starting particle, merged or not,
+would already count as a "gas giant," a meaningless degenerate
+classification. Caught while writing the first gas-giant test, before
+any further code was built on top of it; fixed by scaling the threshold
+to a multiple of a single particle's own mass instead of an absolute
+fraction.
+
+`stepAccretionSimulation` creates a real `AtmosphereState` (seeded
+deterministically from the simulation's own seed + body id + tick) for
+any body that newly crosses the threshold, and steps every existing
+atmosphere every tick. Merging two bodies deliberately drops any
+parent's atmosphere (stated simplification: combining two independent
+Gray-Scott fields into one would need its own real combination rule
+that doesn't exist yet) -- a fresh one is created immediately after, in
+the same tick, if the merged body still qualifies.
+
+**2D view (`src/gravity/view.ts`):** a real, derived marker -- a faint
+blue halo ring drawn around any body for which `isGasGiant` is true,
+reading the exact same threshold the simulation itself uses, not a
+separate decorative rule. The pause+click handoff now labels the
+source "gas giant" vs "accreted planet" and carries the atmosphere
+state across to the deep-dive tab when present.
+
+**Deep-dive handoff and sphere compositing (`src/planet/index.ts`,
+`sphere-texture.ts`, `sphere-render.ts`, `view.ts`):** the atmosphere's
+full field state round-trips through the same `localStorage` handoff
+mechanism as the interior chemistry, and keeps stepping independently
+(its own tick/reforcing schedule) once in the deep-dive tab.
+`buildSphereTexture` samples the atmosphere's V channel at its own
+resolution (independent grid/coordinate system from the interior
+chemistry's 12x12) and alpha-blends a pale cloud tint over the base
+surface color, proportional to local cloud density -- real, data-driven
+compositing, not decoration. The raw-channel `<details>` panel grows a
+5th canvas for the atmosphere field when present, clearly labeled as a
+separate grid, not a 5th channel of the interior one.
+
+**Verification done:**
+- Unit tests, all passing, zero regressions: `atmosphere/index.test.ts`
+  (8 tests -- resolution/determinism/non-uniformity/tick
+  advancement/bounded values/reforcing actually perturbs the field);
+  `gravity/accretion.test.ts` (17 tests total, including new gas-giant
+  classification, scaling, and atmosphere-lifecycle tests);
+  `planet/index.test.ts` (9 tests, including atmosphere handoff
+  round-trip and continued stepping); `planet/sphere-texture.test.ts`
+  (11 tests, including cloud-compositing and independent-resolution
+  sampling). Full project suite: **347/347 passing across 23 files**.
+  `npx tsc --noEmit` and `npx vite build` both clean.
+- **Live-browser confirmation** (puppeteer-core with
+  `--use-gl=swiftshader`, temporary dev dependency, removed afterward):
+  ran the real accretion lab (deterministic seed 12345, 60 particles)
+  for ~60s of real time; multiple bodies crossed the gas-giant
+  threshold and showed the blue halo correctly in the 2D view,
+  alongside the white selection ring when clicked. Pausing and clicking
+  one opened a deep-dive tab titled "Planet Deep-Dive: gas giant (7
+  particles)"; its diagnostics showed a real, independently-ticking
+  "Atmosphere: 32x32, tick 2761, feed/kill 0.0358/0.0648" row that
+  continued advancing (tick 2761 -> 2941, ~180 ticks over 6s) while the
+  interior chemistry's own tick also advanced (110 -> 290) in the same
+  window. The 3D sphere visibly showed a pale cloud band over the
+  yellow surface, distinct from the base chemistry color, that shifted
+  position as both fields and the sphere's own rotation continued.
+
+**Not yet done:** stage 3 (rings and moons emergent from real orbital
+mechanics -- a moon as a smaller body stabilizing into orbit instead of
+merging, a ring as a band of small bodies that never merge) -- not
+started, not designed yet. No control exists yet to compare cloud
+appearance across multiple different gas giants/seeds side by side. No
+attempt yet to combine two atmospheres on merge rather than dropping
+one (noted above as a stated, deliberate simplification, not a bug).

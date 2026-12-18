@@ -61,6 +61,7 @@
 import { createRng, type Seed, type RngStream } from "@core/rng";
 import { stepOrbits, type CelestialBody } from "@cosmos/index";
 import { generateOriginField, deriveWorldParams, mergeOriginFields, type MergeableField } from "@ias/index";
+import { createAtmosphere, stepAtmosphere, type AtmosphereState } from "@atmosphere/index";
 
 export const ACCRETION_RESOLUTION = 12;
 export const ACCRETION_GENERATION_STEPS = 250;
@@ -74,6 +75,44 @@ const STAR_MASS = 10;
 const STAR_RADIUS = 0.2;
 const PARTICLE_RADIUS = 0.055;
 const STAR_GM = 10; // G * STAR_MASS with G=1, matching index.ts's own circular-orbit formula convention
+
+/** Every particle's mass is `TOTAL_PARTICLE_MASS / particleCount` (see
+ * createAccretionSimulation below), so the combined mass of every
+ * non-star particle always sums to this constant regardless of how
+ * many particles the simulation started with. */
+export const TOTAL_PARTICLE_MASS = 0.1;
+/** A body qualifies as a gas giant once it has accreted at least this
+ * many starting particles' worth of mass -- a real, stated, round
+ * multiple (not tuned/fit to any particular outcome) meaning "has
+ * genuinely absorbed several other bodies," not merely survived one
+ * collision. Deliberately expressed relative to a single starting
+ * particle's mass (which itself depends on particleCount), not as a
+ * fixed fraction of TOTAL_PARTICLE_MASS directly: a fixed-fraction
+ * threshold would be degenerate at low particle counts -- at
+ * MIN_ACCRETION_PARTICLES=10, for instance, a single starting particle
+ * already carries 10% of the total pool, so a "10% of total mass"
+ * threshold would call every single unmerged starting particle a gas
+ * giant immediately, which isn't a meaningful classification. Scaling
+ * by particleCount keeps "gas giant" meaning the same real thing
+ * (several real mergers) whatever particle count the user picks. */
+export const GAS_GIANT_PARTICLE_MULTIPLE = 5;
+
+export function singleParticleMass(particleCount: number): number {
+  return TOTAL_PARTICLE_MASS / particleCount;
+}
+
+export function gasGiantMassThreshold(particleCount: number): number {
+  return GAS_GIANT_PARTICLE_MULTIPLE * singleParticleMass(particleCount);
+}
+
+/** The star (id 0) is deliberately excluded -- it is not a planet, and
+ * modeling a star's own atmosphere/corona is out of this feature's
+ * scope. Mass only grows via merges in this simulation (no fission),
+ * so a body that ever crosses the threshold stays a gas giant from
+ * then on; no hysteresis is needed. */
+export function isGasGiant(body: Pick<AccretionBody, "id" | "mass">, particleCount: number): boolean {
+  return body.id !== 0 && body.mass >= gasGiantMassThreshold(particleCount);
+}
 
 export interface ShapePoint {
   readonly dx: number;
@@ -91,6 +130,14 @@ export interface AccretionBody {
   readonly vy: number;
   readonly chemistry: MergeableField;
   readonly shape: readonly ShapePoint[];
+  /** Present only once this body has qualified as a gas giant (see
+   * isGasGiant) AND stepAccretionSimulation has had a tick to create
+   * one for it -- absent otherwise, including for every rocky body
+   * that never crosses the threshold. A merge deliberately does not
+   * carry a parent's atmosphere forward (see mergeAccretionBodies'
+   * own comment); it is recreated fresh, if the combined body still
+   * qualifies, on the next tick. */
+  readonly atmosphere?: AtmosphereState;
 }
 
 export interface AccretionMergeLogEntry {
@@ -177,6 +224,14 @@ function mergeAccretionBodies(
     ...a.shape.map((p) => ({ dx: a.x + p.dx - x, dy: a.y + p.dy - y, radius: p.radius })),
     ...b.shape.map((p) => ({ dx: b.x + p.dx - x, dy: b.y + p.dy - y, radius: p.radius })),
   ];
+  // Deliberately drops any atmosphere either parent already had, rather
+  // than attempting to merge two independent Gray-Scott fields (which
+  // would need its own real combination step, the way chemistry has
+  // mergeOriginFields -- not built for atmospheres, so not faked here).
+  // stepAccretionSimulation's own atmosphere pass runs immediately after
+  // every tick's merges resolve, so a combined body that now qualifies
+  // as a gas giant gets a fresh atmosphere the same tick it merged, not
+  // one tick later.
   return {
     id: a.mass >= b.mass ? a.id : b.id,
     mass: totalMass,
@@ -258,5 +313,21 @@ export function stepAccretionSimulation(simulation: AccretionSimulation, options
       }
     }
   }
-  simulation.bodies = current;
+  // Gas-giant atmospheres: create one for any body that has just
+  // crossed the threshold (including one that just formed via a merge
+  // above, which deliberately starts without one), and advance every
+  // already-existing atmosphere by one real tick. Cheap even for many
+  // simultaneous gas giants -- see atmosphere/index.ts's own benchmark
+  // (tens of ms for 300 generation steps, ~1ms/step to continue).
+  simulation.bodies = current.map((body) => {
+    if (body.atmosphere) {
+      stepAtmosphere(body.atmosphere);
+      return body;
+    }
+    if (isGasGiant(body, simulation.particleCount)) {
+      const atmosphereSeed = createRng(simulation.seed).child(`atmosphere-${body.id}-${simulation.tick}`).seed;
+      return { ...body, atmosphere: createAtmosphere(atmosphereSeed) };
+    }
+    return body;
+  });
 }

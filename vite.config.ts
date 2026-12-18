@@ -18,6 +18,7 @@ export default defineConfig({
       "@cosmos": path.resolve(__dirname, "src/cosmos"),
       "@chemistry": path.resolve(__dirname, "src/chemistry"),
       "@planet": path.resolve(__dirname, "src/planet"),
+      "@atmosphere": path.resolve(__dirname, "src/atmosphere"),
     },
   },
   server: {

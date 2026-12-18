@@ -30,7 +30,8 @@
       "@core/*": ["src/core/*"],
       "@cosmos/*": ["src/cosmos/*"],
       "@chemistry/*": ["src/chemistry/*"],
-      "@planet/*": ["src/planet/*"]
+      "@planet/*": ["src/planet/*"],
+      "@atmosphere/*": ["src/atmosphere/*"]
     }
   },
   "include": ["src"]

@@ -6,6 +6,7 @@ import {
   MIN_ACCRETION_PARTICLES,
   MAX_ACCRETION_PARTICLES,
   DEFAULT_ACCRETION_MERGE_STEPS,
+  isGasGiant,
   type AccretionSimulation,
   type AccretionBody,
 } from "./accretion";
@@ -134,7 +135,7 @@ function updateModeUi(): void {
   countInput.min = isAccretion ? String(MIN_ACCRETION_PARTICLES) : "1";
   countInput.max = isAccretion ? String(MAX_ACCRETION_PARTICLES) : "150";
   hint.textContent = isAccretion
-    ? "Gold: stationary star · colored clusters: accreted planets, tinted by their own real chemistry, shaped by their real accretion history · white ring: selected body. Click to inspect."
+    ? "Gold: stationary star · colored clusters: accreted planets, tinted by their own real chemistry, shaped by their real accretion history · faint blue ring: gas giant (real atmosphere simulating) · white ring: selected body. Click to inspect."
     : "Gold: moving star · blue: disk particles · white ring: selected body. Click to inspect.";
   element<HTMLParagraphElement>("#disclaimer").textContent = isAccretion
     ? "Star is pinned stationary by deliberate choice, not a real two-body result. Chemistry resolution is 12x12 and mass/radius/orbit conventions are invented, stated choices -- see src/gravity/accretion.ts's own doc comment."
@@ -227,6 +228,18 @@ function drawAccretion(simulation: AccretionSimulation): void {
     if (screenHull.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y))) {
       ctx.fillStyle = color;
       drawSmoothPolygon(ctx, screenHull);
+    }
+    // A real, derived marker -- not decoration: isGasGiant reads the
+    // same mass threshold stepAccretionSimulation already used to
+    // decide whether this body has a real atmosphere field running.
+    if (isGasGiant(body, simulation.particleCount)) {
+      const centerPoint = project(body.x, body.y);
+      const scale = (Math.min(width, height) / 12) * Number(zoom.value);
+      ctx.beginPath();
+      ctx.arc(centerPoint.x, centerPoint.y, Math.max(8, body.radius * scale * 2.2), 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(180, 210, 255, 0.55)";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
     }
     if (body.id === selected) {
       const centerPoint = project(body.x, body.y);
@@ -366,13 +379,17 @@ canvas.addEventListener("click", (event) => {
   if (!running && state.kind === "accretion" && selected !== null) {
     const body = state.simulation.bodies.find((b) => b.id === selected);
     if (body) {
+      const gasGiant = isGasGiant(body, state.simulation.particleCount);
       const id = writePlanetHandoff({
         resolution: 12, // ACCRETION_RESOLUTION -- see accretion.ts
         channels: body.chemistry.channels,
         paramsA: body.chemistry.paramsA,
         paramsB: body.chemistry.paramsB,
         mass: body.mass,
-        sourceLabel: body.id === 0 ? "star" : `accreted planet (${body.shape.length} particle${body.shape.length === 1 ? "" : "s"})`,
+        sourceLabel: body.id === 0
+          ? "star"
+          : `${gasGiant ? "gas giant" : "accreted planet"} (${body.shape.length} particle${body.shape.length === 1 ? "" : "s"})`,
+        ...(body.atmosphere ? { atmosphere: body.atmosphere } : {}),
       });
       window.open(`?experiment=planet&id=${id}`, "_blank");
     }
