@@ -3,12 +3,25 @@ import {
   createDeepDiveSimulation,
   stepDeepDiveSimulation,
   currentChannels,
+  nextRungWouldQualify,
   type DeepDiveSimulation,
   type DeepDiveOptions,
 } from "./index";
 import { PERSISTENCE_CHECK_STEPS } from "@ias/index";
 import type { FieldChannelName } from "@core/types";
+import type { BiologicalRung } from "@biology/index";
 import { createSphereRenderer } from "./sphere-render";
+
+/** Human-facing names for each real rung in @biology/index's ladder --
+ * display only, no new criteria invented here. */
+const RUNG_LABELS: Record<BiologicalRung, string> = {
+  substrate: "Substrate (no life)",
+  luca: "LUCA (first common ancestor)",
+  leca: "LECA (complex cells)",
+  multicellular: "Multicellular life",
+  "sexual-reproduction": "Sexual reproduction",
+  sapience: "Sapience",
+};
 
 const app = document.querySelector<HTMLDivElement>("#app");
 if (!app) throw new Error("Missing app container");
@@ -83,6 +96,9 @@ function runDeepDive(payloadData: NonNullable<typeof payload>): void {
           <section><h2>System</h2><dl id="diagnostics"></dl></section>
           <section><h2>Systems detected (real, persistence-checked)</h2><div id="systems">Collecting first persistence window (${PERSISTENCE_CHECK_STEPS} ticks)...</div></section>
           <p class="disclaimer">"Systems" are individuateChannels's own real glob detection, run on a snapshot from ${PERSISTENCE_CHECK_STEPS} ticks ago compared against the field as it stands now -- the same persistence standard every glob in this project is held to, not a lighter one invented for this page.</p>
+          <section><h2>Habitability</h2><p>${payloadData.habitability.hasLiquidWaterSurface ? "&#x2713; " : "&#x2717; "}${payloadData.habitability.note}</p></section>
+          <section><h2>Biology</h2><dl id="biology"></dl></section>
+          <p class="disclaimer">The real connection between this planet's own physics and its biology: the ladder below can only ever leave "substrate" if this world's real surface is, right now, genuinely liquid water (see Habitability above) -- not just whether this field's own chemistry structure happens to qualify. A lava world or a frozen world can have a perfectly qualifying field and still never produce LUCA.</p>
         </aside>
       </div>
     </main>`;
@@ -102,6 +118,7 @@ function runDeepDive(payloadData: NonNullable<typeof payload>): void {
   const kind = element<HTMLSelectElement>("#kind");
   const output = element<HTMLDListElement>("#diagnostics");
   const systemsEl = element<HTMLDivElement>("#systems");
+  const biologyEl = element<HTMLDListElement>("#biology");
 
   const canvases: Record<FieldChannelName, HTMLCanvasElement> = {
     density: element("#c-density"),
@@ -169,6 +186,16 @@ function runDeepDive(payloadData: NonNullable<typeof payload>): void {
              .map((g) => `<li>#${g.id}: dominant ${g.dominantChannel}, size ${g.size} cells, centroid (${format(g.centroidX)}, ${format(g.centroidY)}), stability ${format(g.stability)}</li>`)
              .join("")}</ol>`;
     }
+
+    const stuckAtSubstrateButReady = sim.biology.rung === "substrate" && !payloadData.habitability.hasLiquidWaterSurface && nextRungWouldQualify(sim);
+    biologyEl.innerHTML = `
+      <dt>Current rung</dt><dd>${RUNG_LABELS[sim.biology.rung]}</dd>${
+        stuckAtSubstrateButReady
+          ? `<dt>Why it hasn't advanced</dt><dd>This field's own real chemistry structure already qualifies for LUCA -- it's the real physical habitability gate above, not the chemistry, holding it at substrate.</dd>`
+          : sim.biology.rung === "substrate"
+          ? `<dt>Why it hasn't advanced</dt><dd>${payloadData.habitability.hasLiquidWaterSurface ? "No qualifying field structure yet." : "Blocked by habitability (see above); this field's own structure doesn't qualify yet either."}</dd>`
+          : ""
+      }`;
   }
 
   function setRunning(value: boolean): void {

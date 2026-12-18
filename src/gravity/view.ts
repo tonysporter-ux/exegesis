@@ -11,8 +11,33 @@ import {
   type AccretionBody,
 } from "./accretion";
 import { convexHull, ringPointsForShape, type Point } from "./hull";
-import { writePlanetHandoff } from "@planet/index";
-import { materialLabel, surfaceLabel, surfaceMaterial, dominantMaterial, materialLayers, materialDef, materialStateLabel, type MaterialFraction } from "./materials";
+import { writePlanetHandoff, type HabitabilityVerdict } from "@planet/index";
+import { createRng } from "@core/rng";
+import { materialLabel, surfaceLabel, surfaceMaterial, dominantMaterial, materialLayers, materialDef, materialStateLabel, materialPhase, type MaterialFraction } from "./materials";
+
+/** The real habitability verdict for a body at handoff time: genuinely
+ * liquid water at the surface, or not, derived from its own real
+ * surface material and temperature (materials.ts) -- the one fact the
+ * Planet Deep-Dive's biology ladder is physically gated on (see
+ * planet/index.ts's own doc comment on HabitabilityVerdict for why
+ * liquid water specifically). */
+function habitabilityFor(body: AccretionBody): HabitabilityVerdict {
+  const surface = surfaceMaterial(body.composition);
+  const phase = materialPhase(surface, body.temperatureK);
+  if (surface !== "water ice") {
+    return {
+      hasLiquidWaterSurface: false,
+      note: `surface is ${surfaceLabel(body.composition, body.temperatureK)} -- no water present at the surface, so this world can never begin the biology ladder regardless of its own chemistry's internal structure`,
+    };
+  }
+  if (phase === "solid") {
+    return { hasLiquidWaterSurface: false, note: `surface is frozen water ice at ${body.temperatureK.toFixed(1)}K -- too cold for liquid water` };
+  }
+  if (phase === "vapor") {
+    return { hasLiquidWaterSurface: false, note: `surface is water vapor (boiled away) at ${body.temperatureK.toFixed(1)}K -- too hot for liquid water` };
+  }
+  return { hasLiquidWaterSurface: true, note: `surface is liquid water at ${body.temperatureK.toFixed(1)}K -- real abiogenesis conditions present` };
+}
 
 type ExtendedMode = Mode | "accretion";
 
@@ -452,6 +477,12 @@ canvas.addEventListener("click", (event) => {
         sourceLabel: body.id === 0
           ? "star"
           : `${surfaceLabel(body.composition, body.temperatureK)} ${gasGiant ? "gas giant" : "accreted planet"} (${body.shape.length} particle${body.shape.length === 1 ? "" : "s"})`,
+        // A deterministic child of this simulation's own real root seed
+        // (per rng.ts's own stated convention), not wall-clock
+        // randomness, so the Deep-Dive's biology rng is reproducible
+        // from the same real source that generated this body.
+        rootSeed: createRng(state.simulation.seed).child(`body-${body.id}`).seed,
+        habitability: habitabilityFor(body),
         ...(body.atmosphere ? { atmosphere: body.atmosphere } : {}),
       });
       window.open(`?experiment=planet&id=${id}`, "_blank");

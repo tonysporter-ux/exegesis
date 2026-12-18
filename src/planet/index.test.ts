@@ -8,6 +8,7 @@ import {
   createDeepDiveSimulation,
   stepDeepDiveSimulation,
   currentChannels,
+  nextRungWouldQualify,
 } from "./index";
 
 function fakeLocalStorage() {
@@ -29,6 +30,14 @@ function fakeLocalStorage() {
 
 const RESOLUTION = 12;
 
+// Shared defaults for tests that aren't themselves about habitability/
+// rootSeed -- a real (if minimal) HabitabilityVerdict and a real
+// deterministic seed, not a null/placeholder stand-in, since every
+// PlanetHandoffPayload genuinely carries both.
+const NO_WATER: import("./index").HabitabilityVerdict = { hasLiquidWaterSurface: false, note: "test fixture: no water present" };
+const LIQUID_WATER: import("./index").HabitabilityVerdict = { hasLiquidWaterSurface: true, note: "test fixture: liquid water present" };
+const DEFAULT_ROOT_SEED = 4242;
+
 function realField(seed: number) {
   const field = generateOriginField({ world: { rootSeed: seed }, rng: createRng(seed), resolution: RESOLUTION, steps: 200 });
   const { paramsA, paramsB } = deriveWorldParams(createRng(seed));
@@ -38,7 +47,7 @@ function realField(seed: number) {
 describe("writePlanetHandoff / readPlanetHandoff", () => {
   it("round-trips a real field's channels and params exactly", () => {
     const { channels, paramsA, paramsB } = realField(11);
-    const id = writePlanetHandoff({ resolution: RESOLUTION, channels, paramsA, paramsB, mass: 42, sourceLabel: "test" });
+    const id = writePlanetHandoff({ resolution: RESOLUTION, channels, paramsA, paramsB, mass: 42, sourceLabel: "test", rootSeed: DEFAULT_ROOT_SEED, habitability: NO_WATER });
     const read = readPlanetHandoff(id);
     expect(read).not.toBeNull();
     expect(read!.resolution).toBe(RESOLUTION);
@@ -55,7 +64,7 @@ describe("writePlanetHandoff / readPlanetHandoff", () => {
 describe("createDeepDiveSimulation", () => {
   it("reconstructs the exact same channel values the payload carried", () => {
     const { channels, paramsA, paramsB } = realField(11);
-    const id = writePlanetHandoff({ resolution: RESOLUTION, channels, paramsA, paramsB, mass: 10, sourceLabel: "t" });
+    const id = writePlanetHandoff({ resolution: RESOLUTION, channels, paramsA, paramsB, mass: 10, sourceLabel: "t", rootSeed: DEFAULT_ROOT_SEED, habitability: NO_WATER });
     const payload = readPlanetHandoff(id)!;
     const sim = createDeepDiveSimulation(payload);
     expect(Array.from(currentChannels(sim).density)).toEqual(Array.from(channels.density));
@@ -69,7 +78,7 @@ describe("stepDeepDiveSimulation", () => {
     const sim = createDeepDiveSimulation({ resolution: RESOLUTION, channels: {
       density: Array.from(channels.density), energy: Array.from(channels.energy),
       cohesion: Array.from(channels.cohesion), volatility: Array.from(channels.volatility),
-    }, paramsA, paramsB, mass: 5, sourceLabel: "t" });
+    }, paramsA, paramsB, mass: 5, sourceLabel: "t", rootSeed: DEFAULT_ROOT_SEED, habitability: NO_WATER });
     for (let i = 0; i < 400; i++) stepDeepDiveSimulation(sim, { mutualCoupling: false, interferenceKind: "feed" });
     expect(sim.tick).toBe(400);
     for (const arr of Object.values(currentChannels(sim))) {
@@ -82,7 +91,7 @@ describe("stepDeepDiveSimulation", () => {
     const sim = createDeepDiveSimulation({ resolution: RESOLUTION, channels: {
       density: Array.from(channels.density), energy: Array.from(channels.energy),
       cohesion: Array.from(channels.cohesion), volatility: Array.from(channels.volatility),
-    }, paramsA, paramsB, mass: 5, sourceLabel: "t" });
+    }, paramsA, paramsB, mass: 5, sourceLabel: "t", rootSeed: DEFAULT_ROOT_SEED, habitability: NO_WATER });
     for (let i = 0; i < PERSISTENCE_CHECK_STEPS * 2 + 5; i++) {
       stepDeepDiveSimulation(sim, { mutualCoupling: true, interferenceKind: "kill" });
     }
@@ -95,7 +104,7 @@ describe("stepDeepDiveSimulation", () => {
     const base = { resolution: RESOLUTION, channels: {
       density: Array.from(channels.density), energy: Array.from(channels.energy),
       cohesion: Array.from(channels.cohesion), volatility: Array.from(channels.volatility),
-    }, paramsA, paramsB, mass: 1, sourceLabel: "t" };
+    }, paramsA, paramsB, mass: 1, sourceLabel: "t", rootSeed: DEFAULT_ROOT_SEED, habitability: NO_WATER };
     const simA = createDeepDiveSimulation(base);
     const simB = createDeepDiveSimulation(base);
     for (let i = 0; i < 50; i++) {
@@ -109,7 +118,7 @@ describe("stepDeepDiveSimulation", () => {
 describe("atmosphere handoff (gas giants only)", () => {
   it("createDeepDiveSimulation has no atmosphere when the payload carries none (every rocky body)", () => {
     const { channels, paramsA, paramsB } = realField(11);
-    const id = writePlanetHandoff({ resolution: RESOLUTION, channels, paramsA, paramsB, mass: 1, sourceLabel: "t" });
+    const id = writePlanetHandoff({ resolution: RESOLUTION, channels, paramsA, paramsB, mass: 1, sourceLabel: "t", rootSeed: DEFAULT_ROOT_SEED, habitability: NO_WATER });
     const sim = createDeepDiveSimulation(readPlanetHandoff(id)!);
     expect(sim.atmosphere).toBeNull();
   });
@@ -118,7 +127,7 @@ describe("atmosphere handoff (gas giants only)", () => {
     const { channels, paramsA, paramsB } = realField(11);
     const atmosphere = createAtmosphere(99);
     for (let i = 0; i < 10; i++) stepAtmosphere(atmosphere);
-    const id = writePlanetHandoff({ resolution: RESOLUTION, channels, paramsA, paramsB, mass: 1, sourceLabel: "gas giant", atmosphere });
+    const id = writePlanetHandoff({ resolution: RESOLUTION, channels, paramsA, paramsB, mass: 1, sourceLabel: "gas giant", atmosphere, rootSeed: DEFAULT_ROOT_SEED, habitability: NO_WATER });
     const payload = readPlanetHandoff(id)!;
     expect(payload.atmosphere).toBeDefined();
     expect(payload.atmosphere!.tick).toBe(10);
@@ -134,11 +143,95 @@ describe("atmosphere handoff (gas giants only)", () => {
   it("stepDeepDiveSimulation keeps advancing the atmosphere's own tick count alongside the interior chemistry", () => {
     const { channels, paramsA, paramsB } = realField(11);
     const atmosphere = createAtmosphere(5);
-    const id = writePlanetHandoff({ resolution: RESOLUTION, channels, paramsA, paramsB, mass: 1, sourceLabel: "gas giant", atmosphere });
+    const id = writePlanetHandoff({ resolution: RESOLUTION, channels, paramsA, paramsB, mass: 1, sourceLabel: "gas giant", atmosphere, rootSeed: DEFAULT_ROOT_SEED, habitability: NO_WATER });
     const sim = createDeepDiveSimulation(readPlanetHandoff(id)!);
     for (let i = 0; i < 7; i++) stepDeepDiveSimulation(sim, { mutualCoupling: false, interferenceKind: "feed" });
     expect(sim.tick).toBe(7);
     expect(sim.atmosphere!.tick).toBe(7);
     for (const v of sim.atmosphere!.field.v) expect(Number.isFinite(v)).toBe(true);
+  });
+});
+
+describe("the real physics-to-biology gate (habitability)", () => {
+  // Seed 0, mutualCoupling true, interferenceKind "kill", resolution 32,
+  // run for two real persistence-check windows (1000 ticks): found
+  // empirically (not guessed) to naturally reach a field structure that
+  // genuinely satisfies findLucaCandidateNiches's own real criteria --
+  // the same "known-good seed" approach this project's own biology
+  // tests already use (see luca.test.ts's seed 4182).
+  function qualifyingSim(habitability: { hasLiquidWaterSurface: boolean; note: string }) {
+    const seed = 0;
+    const field = generateOriginField({ world: { rootSeed: seed }, rng: createRng(seed), resolution: 32, mutualCoupling: true, interferenceKind: "kill" });
+    const { paramsA, paramsB } = deriveWorldParams(createRng(seed));
+    const sim = createDeepDiveSimulation({
+      resolution: 32,
+      channels: {
+        density: Array.from(field.channels.density),
+        energy: Array.from(field.channels.energy),
+        cohesion: Array.from(field.channels.cohesion),
+        volatility: Array.from(field.channels.volatility),
+      },
+      paramsA,
+      paramsB,
+      mass: 1,
+      sourceLabel: "t",
+      rootSeed: seed,
+      habitability,
+    });
+    for (let i = 0; i < PERSISTENCE_CHECK_STEPS * 2; i++) {
+      stepDeepDiveSimulation(sim, { mutualCoupling: true, interferenceKind: "kill" });
+    }
+    return sim;
+  }
+
+  it("a world with a real liquid-water surface, run long enough to reach a genuinely qualifying field structure, actually advances past substrate", () => {
+    const sim = qualifyingSim(LIQUID_WATER);
+    expect(sim.biology.rung).toBe("luca");
+  });
+
+  it("the EXACT SAME real field dynamics, run on a world with no liquid-water surface (a lava world, a frozen world, a gas giant), stays stuck at substrate -- the physical gate, not the chemistry's own structure, is what's blocking it", () => {
+    const sim = qualifyingSim(NO_WATER);
+    expect(sim.biology.rung).toBe("substrate");
+  });
+
+  it("nextRungWouldQualify tells the honest difference: true for the gated world (its real chemistry IS ready, physics is the only thing blocking it), independent of the habitability flag itself", () => {
+    const gated = qualifyingSim(NO_WATER);
+    expect(gated.biology.rung).toBe("substrate");
+    expect(nextRungWouldQualify(gated)).toBe(true); // structurally ready, physically blocked
+  });
+
+  it("nextRungWouldQualify is false before any real persistence-confirmed structure exists at all", () => {
+    const seed = 1;
+    const field = generateOriginField({ world: { rootSeed: seed }, rng: createRng(seed), resolution: RESOLUTION });
+    const { paramsA, paramsB } = deriveWorldParams(createRng(seed));
+    const sim = createDeepDiveSimulation({
+      resolution: RESOLUTION,
+      channels: {
+        density: Array.from(field.channels.density),
+        energy: Array.from(field.channels.energy),
+        cohesion: Array.from(field.channels.cohesion),
+        volatility: Array.from(field.channels.volatility),
+      },
+      paramsA,
+      paramsB,
+      mass: 1,
+      sourceLabel: "t",
+      rootSeed: seed,
+      habitability: LIQUID_WATER,
+    });
+    expect(sim.lastSystems).toBeNull();
+    expect(nextRungWouldQualify(sim)).toBe(false);
+  });
+
+  it("biology never regresses: once advanced past substrate, it stays there even if later steps would no longer individuate a qualifying structure", () => {
+    const sim = qualifyingSim(LIQUID_WATER);
+    expect(sim.biology.rung).toBe("luca");
+    const rungBefore = sim.biology.rung;
+    for (let i = 0; i < PERSISTENCE_CHECK_STEPS; i++) {
+      stepDeepDiveSimulation(sim, { mutualCoupling: true, interferenceKind: "kill" });
+    }
+    // Never demoted back to "substrate" -- rung is monotonic even though
+    // nothing stops the real field's own structure from changing.
+    expect(sim.biology.rung === rungBefore || sim.biology.rung === "leca" || sim.biology.rung === "multicellular" || sim.biology.rung === "sexual-reproduction" || sim.biology.rung === "sapience").toBe(true);
   });
 });

@@ -4421,3 +4421,120 @@ documented for melting, not a new, weaker one introduced for vapor.
 mechanics (a moon stabilizing into orbit instead of merging; a ring as
 a band of small bodies that never merge) -- the last unstarted stage
 from the original three-stage plan, not begun here.
+
+## The physics-to-biology connection: a real habitability gate on the biology ladder
+
+Requested directly, as a follow-on to a design discussion: the
+project's biology ladder (substrate -> LUCA -> LECA -> multicellular ->
+sexual-reproduction -> sapience, `src/biology/`) and the real planetary
+physics built across the materials/differentiation/reactions stages
+above were, until now, two completely unconnected systems. Confirmed by
+inspection before starting: `evolveOneRung`'s own signature only ever
+took an `OriginField` and an `RngStream` -- nothing about a body's real
+temperature or material ever reached it. A lava world and a temperate
+ocean world had identical odds of reaching LUCA, because biology never
+looked at either.
+
+**The real mechanism added: a genuine liquid-water-surface gate.**
+`HabitabilityVerdict` (`src/planet/index.ts`) is computed once, at
+handoff time, in `gravity/view.ts`'s own click handler (the one place
+that already turns a body's real composition/temperature into a label,
+via `surfaceLabel`) -- `habitabilityFor(body)` checks whether the
+body's real `surfaceMaterial` is water ice AND whether `materialPhase`
+puts it in the "liquid" state at that body's real `temperatureK`. This
+keeps `planet/index.ts` materials-agnostic (same separation of concern
+already used for `sourceLabel`): it receives an already-computed real
+fact, not a new cross-module dependency on `gravity/materials.ts`.
+
+The Planet Deep-Dive (`src/planet/index.ts`) now carries a real
+`BiologyState` and a deterministic `rng` (a child of the handoff's own
+`rootSeed`, itself a deterministic child of the source simulation's
+real root seed -- per this project's own stated rng.ts convention,
+never wall-clock randomness). Every time the Deep-Dive's own real
+persistence-check pipeline confirms a new systems snapshot (the same
+`individuateChannels` call this page already ran, unchanged), biology
+is allowed to attempt its next rung ONLY if `habitability.
+hasLiquidWaterSurface` is true -- otherwise it stays at "substrate"
+forever, however perfectly the field's own chemistry structure would
+otherwise qualify. This is the literal, real causal link requested:
+whether a world is even ELIGIBLE to begin the biology ladder now
+depends on its real accretion history (distance from its star,
+material, differentiation, impact heating -- everything built in the
+stages above), not on anything about its own chemistry's internal
+structure.
+
+**Honest, stated scope limit:** only the entry rung (substrate ->
+LUCA) is gated, matching the actual scientific claim this project
+enforces (liquid water as abiogenesis's one real baseline
+requirement). Once LUCA exists, later rungs continue to be judged by
+their own existing, separately-designed-and-tested criteria
+(leca.ts/multicellular.ts/etc.), unchanged -- this project does not yet
+model life dying back out if habitability is later lost (no population
+decline/extinction mechanic exists), so biology's rung is monotonic:
+once advanced, it never regresses. This is a real, stated limitation,
+not an oversight glossed over.
+
+**`nextRungWouldQualify` -- an honest, separate check.** Reuses
+`evolveOneRung` itself (a pure function) as a preview: "would the
+field's own real structure satisfy the next rung, independent of the
+habitability gate?" This lets the UI distinguish two genuinely
+different situations a lava world or a frozen world can be in: its
+real chemistry already qualifies and only the physical gate is
+blocking it, versus neither the chemistry nor the physical conditions
+are there yet -- rather than collapsing both into one "stuck at
+substrate" message.
+
+**Deep-Dive UI (`src/planet/view.ts`):** new Habitability section
+(the real verdict/note carried from handoff) and Biology section
+(current rung, in readable terms, plus the honest "why it hasn't
+advanced" distinction above).
+
+**Verification done:**
+- `src/planet/index.test.ts`: 19 tests passing total (up from 14),
+  including a new 5-test block. Two real end-to-end tests use a seed
+  (0, mutualCoupling true, interferenceKind "kill", resolution 32)
+  found empirically (not guessed -- scanned, same approach as this
+  project's existing "seed 4182" convention in luca.test.ts) to
+  naturally reach a field structure that genuinely satisfies
+  `findLucaCandidateNiches`'s own real criteria after two real
+  persistence-check windows (1000 ticks) of the actual, unmocked
+  `stepDeepDiveSimulation` pipeline: with a real liquid-water
+  habitability verdict, biology genuinely reaches "luca"; with the
+  EXACT SAME field dynamics but no water, it stays at "substrate" --
+  proving the physical gate, not the chemistry, is what's deciding the
+  outcome. A third test confirms `nextRungWouldQualify` correctly
+  reports "structurally ready" even while gated. A fourth confirms it's
+  false before any confirmed structure exists at all. A fifth confirms
+  biology's rung is monotonic (never regresses) under continued
+  stepping.
+- Full project suite: **389/389 passing across 24 files** (up from
+  384) -- zero regressions.
+- `npx tsc --noEmit` and `npx vite build` both clean.
+- **Live-browser verification (puppeteer-core, temporary dev
+  dependency, removed afterward), two real cases:**
+  1. A natural planet handed off from a real, randomly-run accretion
+     lab session (a single un-merged hydrogen-helium gas particle):
+     the Deep-Dive correctly rendered "&#x2717; surface is
+     hydrogen-helium gas (gaseous) -- no water present..." and
+     "Current rung: Substrate (no life)" with the correct "blocked by
+     habitability" explanation -- the common case, confirmed working
+     end-to-end through the real localStorage handoff and real UI
+     rendering.
+  2. The same known-good seed-0 fixture from the unit tests, injected
+     into the browser's real localStorage and run live for ~9000 real
+     ticks with the matching real UI controls (mutual coupling, kill
+     interference) set through the actual DOM: the Deep-Dive correctly
+     showed "&#x2713; surface is liquid water at 310.0K..." and
+     "Current rung: LUCA (first common ancestor)" -- the real
+     production code, in the real browser, genuinely reaching LUCA.
+     (First attempt at this case gave a false negative because the
+     verification script forgot to set the UI's coupling/interference
+     controls to match the fixture's assumptions -- a script bug,
+     caught and fixed by noticing the mismatch with the already-passing
+     unit test, not a product bug.)
+
+**Still outstanding:** life dying back out if habitability is lost
+after LUCA (no extinction/regression mechanic exists); gating any rung
+beyond the entry one on physical conditions; rings and moons emergent
+from real orbital mechanics (the last unstarted stage from the
+original gravity-lab plan).

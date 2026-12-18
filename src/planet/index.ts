@@ -28,8 +28,9 @@
 import { step, type GrayScottState, type GrayScottParams } from "@ias/reaction-diffusion";
 import { stepAWithInterference, individuateChannels, COUPLING_STRENGTH, PERSISTENCE_CHECK_STEPS } from "@ias/index";
 import { stepAtmosphere, type AtmosphereState } from "@atmosphere/index";
-import type { FieldChannelName, IndividuatedGlob } from "@core/types";
-import type { Seed } from "@core/rng";
+import type { FieldChannelName, IndividuatedGlob, OriginField } from "@core/types";
+import { createRng, type Seed, type RngStream } from "@core/rng";
+import { evolveOneRung, type BiologyState } from "@biology/index";
 
 export const HANDOFF_STORAGE_PREFIX = "exegesis:planet-handoff:";
 
@@ -48,6 +49,32 @@ export interface AtmosphereHandoff {
   readonly tick: number;
 }
 
+/** A real, already-derived habitability verdict for the source body, at
+ * the moment of handoff -- computed from its own real composition and
+ * temperatureK (gravity/materials.ts's surfaceMaterial/materialPhase),
+ * not re-derived in this module, which otherwise knows nothing about
+ * materials, density, or temperature (same separation of concerns
+ * `sourceLabel` already keeps: a plain, already-computed fact handed
+ * across the boundary, not a new cross-module dependency). This is the
+ * real connection between the accretion lab's planetary physics and
+ * the biology ladder below: whether a world is even ELIGIBLE to begin
+ * climbing it (see DeepDiveSimulation.biology) depends on this, not on
+ * anything about its chemistry's own internal structure. */
+export interface HabitabilityVerdict {
+  /** Whether the source body's real surface is, right now, genuinely
+   * liquid water -- not frozen, not boiled away, and not some other
+   * material entirely. The one real precondition this project enforces
+   * for abiogenesis, matching the actual scientific consensus that
+   * liquid water (not just "the right chemistry") is the baseline
+   * requirement -- a stated, deliberately narrow choice, not a claim
+   * that every real abiogenesis theory requires exactly this. */
+  readonly hasLiquidWaterSurface: boolean;
+  /** Human-facing real explanation of the verdict above, e.g. "surface
+   * is liquid water at 310K" or "surface is silicate rock (molten
+   * (lava)) -- no water present at the surface". */
+  readonly note: string;
+}
+
 export interface PlanetHandoffPayload {
   readonly resolution: number;
   readonly channels: Record<FieldChannelName, number[]>;
@@ -55,6 +82,14 @@ export interface PlanetHandoffPayload {
   readonly paramsB: GrayScottParams;
   readonly mass: number;
   readonly sourceLabel: string;
+  /** A deterministic seed carried over from the source simulation (a
+   * child of its own root seed, per this project's own rng.ts
+   * convention of deriving a child seed per subsystem/node rather than
+   * sharing one instance) -- so this Deep-Dive's own biology rng
+   * (below) is reproducible from the same real source, not wall-clock
+   * randomness. */
+  readonly rootSeed: Seed;
+  readonly habitability: HabitabilityVerdict;
   /** Present only for a gas giant handed off with its own already-
    * running atmosphere (see gravity/accretion.ts's isGasGiant) --
    * absent for every rocky body, which has none to carry. */
@@ -73,6 +108,8 @@ export function writePlanetHandoff(payload: {
   readonly paramsB: GrayScottParams;
   readonly mass: number;
   readonly sourceLabel: string;
+  readonly rootSeed: Seed;
+  readonly habitability: HabitabilityVerdict;
   readonly atmosphere?: AtmosphereState;
 }): string {
   const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
@@ -88,6 +125,8 @@ export function writePlanetHandoff(payload: {
     paramsB: payload.paramsB,
     mass: payload.mass,
     sourceLabel: payload.sourceLabel,
+    rootSeed: payload.rootSeed,
+    habitability: payload.habitability,
     ...(payload.atmosphere
       ? {
           atmosphere: {
@@ -147,6 +186,23 @@ export interface DeepDiveSimulation {
    * handed off from the accretion lab). Continues advancing every tick
    * alongside the interior chemistry -- see stepDeepDiveSimulation. */
   atmosphere: AtmosphereState | null;
+  /** The real habitability verdict carried over from the source body
+   * (see HabitabilityVerdict) -- the physical gate on whether `biology`
+   * below is even allowed to leave "substrate", regardless of what this
+   * field's own real chemistry structure does. */
+  readonly habitability: HabitabilityVerdict;
+  /** Where this world's real biology ladder currently stands (see
+   * @biology/index). Starts at "substrate" and only ever advances (see
+   * stepDeepDiveSimulation) -- never regresses even if habitability
+   * were to change, since nothing in this project currently models
+   * life dying back out once it exists; that's a real, stated
+   * limitation, not an oversight. */
+  biology: BiologyState;
+  /** A deterministic rng derived from the handoff's own rootSeed (see
+   * PlanetHandoffPayload), used only to derive child streams per
+   * biology-evolution attempt -- never consumed directly, so this
+   * reference itself never needs to change. */
+  readonly rng: RngStream;
 }
 
 export function createDeepDiveSimulation(payload: PlanetHandoffPayload): DeepDiveSimulation {
@@ -180,7 +236,40 @@ export function createDeepDiveSimulation(payload: PlanetHandoffPayload): DeepDiv
     lastSystems: null,
     pendingSnapshot: null,
     atmosphere,
+    habitability: payload.habitability,
+    biology: { rung: "substrate" },
+    rng: createRng(payload.rootSeed),
   };
+}
+
+/** Builds the real OriginField this moment's confirmed systems snapshot
+ * represents -- the same real shape (world/resolution/channels/globs)
+ * every biology rung function in @biology/index is judged against,
+ * built from this simulation's own actual live channels and its own
+ * actual, persistence-confirmed glob detection, not a synthetic or
+ * hand-authored stand-in. */
+function currentOriginField(sim: DeepDiveSimulation, globs: readonly IndividuatedGlob[]): OriginField {
+  return {
+    world: { rootSeed: sim.rng.seed },
+    resolution: sim.resolution,
+    channels: currentChannels(sim),
+    globs,
+  };
+}
+
+/** Whether this field's own real chemistry structure, right now, would
+ * satisfy the NEXT rung's criteria -- independent of the habitability
+ * gate, so callers (the UI, in particular) can honestly distinguish
+ * "this world's real chemistry would already qualify, but its real
+ * physical conditions block it" from "neither the chemistry nor the
+ * physical conditions are there yet." Reuses evolveOneRung itself (a
+ * pure function of its inputs) as the single source of truth for what
+ * "qualifies" means, rather than re-deriving per-rung logic here. */
+export function nextRungWouldQualify(sim: DeepDiveSimulation): boolean {
+  if (!sim.lastSystems) return false;
+  const originField = currentOriginField(sim, sim.lastSystems.globs);
+  const next = evolveOneRung(sim.biology, { originField, rng: sim.rng.child("preview") });
+  return next.rung !== sim.biology.rung;
 }
 
 export function currentChannels(sim: DeepDiveSimulation): Record<FieldChannelName, Float64Array> {
@@ -212,6 +301,17 @@ export function stepDeepDiveSimulation(sim: DeepDiveSimulation, options: DeepDiv
     const result = individuateChannels(sim.pendingSnapshot.channels, currentChannels(sim), sim.resolution);
     sim.lastSystems = { atTick: sim.pendingSnapshot.atTick, globs: result.globs };
     sim.pendingSnapshot = null;
+    // The real physics-to-biology gate: this world's chemistry is only
+    // even allowed to attempt its next real rung if its actual surface
+    // is, right now, genuine liquid water (see HabitabilityVerdict) --
+    // a lava world or a frozen world stays at "substrate" forever, no
+    // matter how perfectly its own field structure would otherwise
+    // qualify (see nextRungWouldQualify, which checks that same
+    // structure without this gate, for the UI to show the difference).
+    if (sim.habitability.hasLiquidWaterSurface) {
+      const originField = currentOriginField(sim, result.globs);
+      sim.biology = evolveOneRung(sim.biology, { originField, rng: sim.rng.child(`biology-${sim.tick}`) });
+    }
   }
   if (!sim.pendingSnapshot && sim.tick % PERSISTENCE_CHECK_STEPS === 0) {
     sim.pendingSnapshot = { atTick: sim.tick, channels: cloneChannels(currentChannels(sim)) };
