@@ -62,6 +62,18 @@ import { createRng, type Seed, type RngStream } from "@core/rng";
 import { stepOrbits, type CelestialBody } from "@cosmos/index";
 import { generateOriginField, deriveWorldParams, mergeOriginFields, type MergeableField } from "@ias/index";
 import { createAtmosphere, stepAtmosphere, type AtmosphereState } from "@atmosphere/index";
+import {
+  pickStartingMaterial,
+  pureComposition,
+  combineCompositions,
+  temperatureAfterImpact,
+  volumeForMass,
+  radiusFromVolume,
+  materialDef,
+  AMBIENT_TEMPERATURE_K,
+  type MaterialFraction,
+  type MaterialDef,
+} from "./materials";
 
 export const ACCRETION_RESOLUTION = 12;
 export const ACCRETION_GENERATION_STEPS = 250;
@@ -73,7 +85,6 @@ export const ACCRETION_TIME_STEP = 0.01;
 
 const STAR_MASS = 10;
 const STAR_RADIUS = 0.2;
-const PARTICLE_RADIUS = 0.055;
 const STAR_GM = 10; // G * STAR_MASS with G=1, matching index.ts's own circular-orbit formula convention
 
 /** Every particle's mass is `TOTAL_PARTICLE_MASS / particleCount` (see
@@ -130,6 +141,19 @@ export interface AccretionBody {
   readonly vy: number;
   readonly chemistry: MergeableField;
   readonly shape: readonly ShapePoint[];
+  /** Real, named material composition (see materials.ts) -- what this
+   * body is actually made of, by mass. A starting particle/star is
+   * 100% one material; a merged body is the real mass-weighted
+   * combination of both parents' compositions (see
+   * combineCompositions), not reset to a single new material. */
+  readonly composition: readonly MaterialFraction[];
+  /** A real, derived temperature-like quantity (see materials.ts's own
+   * doc comment on temperatureAfterImpact for the physics and the
+   * stated unit-scale choice). Starts at AMBIENT_TEMPERATURE_K and
+   * rises from real impact heating on merge -- compared against the
+   * dominant material's real melting point to derive solid/molten
+   * state (materials.ts's isMolten/materialLabel). */
+  readonly temperatureK: number;
   /** Present only once this body has qualified as a gas giant (see
    * isGasGiant) AND stepAccretionSimulation has had a tick to create
    * one for it -- absent otherwise, including for every rocky body
@@ -158,14 +182,27 @@ export interface AccretionSimulation {
   readonly particleCount: number;
 }
 
-function generateBodyChemistry(seed: Seed): Pick<MergeableField, "channels" | "paramsA" | "paramsB"> {
+/** `presetOverride` forces this body's own Gray-Scott params toward its
+ * assigned real material's chosen preset pair (materials.ts), instead
+ * of a free random pick -- the real replacement for "every body's
+ * chemistry preset was picked uniformly at random, independent of
+ * anything else." Reuses the existing, already-tested presetOverride
+ * plumbing generateOriginField/deriveWorldParams already expose (the
+ * atmosphere module already does exactly this to force "spots" --
+ * same mechanism, different source of the override). */
+function generateBodyChemistry(
+  seed: Seed,
+  material: MaterialDef,
+): Pick<MergeableField, "channels" | "paramsA" | "paramsB"> {
+  const presetOverride = { a: material.presetA, b: material.presetB };
   const field = generateOriginField({
     world: { rootSeed: seed },
     rng: createRng(seed),
     resolution: ACCRETION_RESOLUTION,
     steps: ACCRETION_GENERATION_STEPS,
+    presetOverride,
   });
-  const { paramsA, paramsB } = deriveWorldParams(createRng(seed));
+  const { paramsA, paramsB } = deriveWorldParams(createRng(seed), presetOverride);
   return { channels: field.channels, paramsA, paramsB };
 }
 
@@ -175,11 +212,26 @@ export function createAccretionSimulation(seed: Seed, particleCount: number): Ac
   }
   const rng = createRng(seed).child("accretion");
   const starRng = rng.child("star");
-  const starChemistry = generateBodyChemistry(starRng.seed);
+  // The star is real hydrogen/helium (like a real star) at a real
+  // reference photosphere temperature (5778K, the Sun's own measured
+  // value) -- but deliberately keeps its PRE-EXISTING fixed STAR_RADIUS
+  // rather than this feature's new density-derived radius: the star's
+  // mass/radius relationship was already a separate, stated, invented
+  // convention (see this file's own top comment), and gas at real
+  // stellar densities/pressures bears no resemblance to the simple
+  // fixed low-pressure reference density materials.ts uses for a gas
+  // giant's envelope -- deriving a "real" stellar radius from that
+  // same formula would not actually be more real, just differently
+  // arbitrary, so the existing fixed value is kept and stated as such.
+  const starMaterial = materialDef("hydrogen-helium gas");
+  const starChemistry = generateBodyChemistry(starRng.seed, starMaterial);
+  const STAR_TEMPERATURE_K = 5778; // real reference: the Sun's own measured photosphere temperature
   const star: AccretionBody = {
     id: 0, mass: STAR_MASS, radius: STAR_RADIUS, x: 0, y: 0, vx: 0, vy: 0,
     chemistry: { channels: starChemistry.channels, paramsA: starChemistry.paramsA, paramsB: starChemistry.paramsB, mass: STAR_MASS },
     shape: [{ dx: 0, dy: 0, radius: STAR_RADIUS }],
+    composition: pureComposition(starMaterial.name),
+    temperatureK: STAR_TEMPERATURE_K,
   };
 
   const bodies: AccretionBody[] = [star];
@@ -189,18 +241,27 @@ export function createAccretionSimulation(seed: Seed, particleCount: number): Ac
     const distance = Math.sqrt(4 + 21 * particleRng.next());
     const speed = Math.sqrt(STAR_GM * distance * distance / Math.pow(distance * distance + ACCRETION_SOFTENING ** 2, 1.5));
     const mass = 0.1 / particleCount; // same per-particle mass convention as gravity/index.ts's own createSimulation
+    // Real material identity, astrophysically-grounded by orbital
+    // distance (see materials.ts's own frost-line doc comment) --
+    // replaces the previous fixed PARTICLE_RADIUS with a real,
+    // material-density-derived one, so an iron-nickel particle is
+    // visibly smaller than a water-ice particle of the same mass.
+    const material = materialDef(pickStartingMaterial(particleRng.child("material"), distance));
+    const radius = radiusFromVolume(volumeForMass(mass, material.density));
     const chemistrySeed = particleRng.child("chemistry").seed;
-    const chemistry = generateBodyChemistry(chemistrySeed);
+    const chemistry = generateBodyChemistry(chemistrySeed, material);
     bodies.push({
       id: i + 1,
       mass,
-      radius: PARTICLE_RADIUS,
+      radius,
       x: distance * Math.cos(angle),
       y: distance * Math.sin(angle),
       vx: -speed * Math.sin(angle),
       vy: speed * Math.cos(angle),
       chemistry: { channels: chemistry.channels, paramsA: chemistry.paramsA, paramsB: chemistry.paramsB, mass },
-      shape: [{ dx: 0, dy: 0, radius: PARTICLE_RADIUS }],
+      shape: [{ dx: 0, dy: 0, radius }],
+      composition: pureComposition(material.name),
+      temperatureK: AMBIENT_TEMPERATURE_K,
     });
   }
   return { bodies, tick: 0, mergeLog: [], seed, particleCount };
@@ -218,7 +279,16 @@ function mergeAccretionBodies(
   const y = a.y * wa + b.y * wb;
   const vx = a.vx * wa + b.vx * wb;
   const vy = a.vy * wa + b.vy * wb;
+  // Volume-additive, real-density-consistent: each parent's own radius
+  // already correctly encodes its own real, material-density-derived
+  // volume (see createAccretionSimulation and the recursive nature of
+  // this same formula), so summing r^3 still conserves real volume
+  // exactly even though the two parents are now, in general, different
+  // real materials of different densities -- no change needed to this
+  // formula itself, just to what it's fed.
   const radius = Math.cbrt(a.radius ** 3 + b.radius ** 3);
+  const composition = combineCompositions(a.composition, a.mass, b.composition, b.mass);
+  const temperatureK = temperatureAfterImpact(a.mass, a.temperatureK, a.vx, a.vy, b.mass, b.temperatureK, b.vx, b.vy);
   const mergedChemistry = mergeOriginFieldsLocal(a, b, totalMass, chemistryMergeSteps);
   const shape: ShapePoint[] = [
     ...a.shape.map((p) => ({ dx: a.x + p.dx - x, dy: a.y + p.dy - y, radius: p.radius })),
@@ -242,6 +312,8 @@ function mergeAccretionBodies(
     vy,
     chemistry: mergedChemistry,
     shape,
+    composition,
+    temperatureK,
   };
 }
 

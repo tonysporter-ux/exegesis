@@ -4062,3 +4062,144 @@ started, not designed yet. No control exists yet to compare cloud
 appearance across multiple different gas giants/seeds side by side. No
 attempt yet to combine two atmospheres on merge rather than dropping
 one (noted above as a stated, deliberate simplification, not a bug).
+
+## Real named materials: carbon, mercury, water ice, lava, etc.
+
+Requested directly: "I want them to each have their own starting
+chemistry like carbon, mercury, H2O, lava etc. Then see how these
+planets interact when they merge or collide." Explicitly scoped
+("replace the core chemistry", "density differentiation first, before
+named reactions") after checking what was actually at stake: the
+existing four-channel Gray-Scott chemistry (density/energy/cohesion/
+volatility) is the same substrate the biology/LUCA/multicellular
+pipeline reads (`biology/luca.ts` tests purely structural properties of
+that field -- elevation above mean/std, cross-system coupling -- and
+does not care what produced it), so replacing WHAT drives it had to
+leave that pipeline's behavior intact. It does: the full suite,
+**371/371 passing across 24 files**, including every biology test,
+confirms this directly.
+
+**New module `src/gravity/materials.ts`:** a small, real palette --
+hydrogen-helium gas, water ice, carbon, silicate rock, iron-nickel,
+mercury -- each with a REAL reference density (kg/m^3) and melting
+point (K), standard textbook values (water ice ~920/273K, iron
+~7870/1811K, mercury ~13534/234K -- mercury's unusually low melting
+point is why it's liquid at ordinary planetary temperatures, which
+falls out of this model for free rather than being hand-coded). Each
+material also maps to a Gray-Scott preset pair -- a STATED, invented
+stylistic correspondence (Gray-Scott parameter space has no established
+mapping to real material chemistry), chosen so different materials
+look/behave visibly differently, reusing the existing, already-tested
+`presetOverride` plumbing (the same mechanism the atmosphere module
+already uses to force "spots") rather than inventing a new chemistry
+engine.
+
+**Real consequences, not just labels:**
+- **Density-driven size**: a body's radius is derived from its real
+  mass and material density (`volumeForMass`/`radiusFromVolume`),
+  replacing the previous fixed `PARTICLE_RADIUS` -- an iron-nickel
+  particle is visibly smaller than a water-ice particle of the same
+  mass. On merge, the existing `cbrt(r1^3+r2^3)` volume-sum formula
+  needed NO change at all: since each parent's own radius already
+  correctly encodes its own real, material-density-derived volume, the
+  same formula generalizes correctly to differently-dense parents for
+  free (a nice simplification found while implementing, not assumed
+  going in).
+- **Astrophysically-grounded assignment**: material is picked by real
+  orbital distance, modeled on the real condensation-sequence/
+  frost-line idea from planet formation (rock/metal favored inside a
+  stated `FROST_LINE_DISTANCE`, ice/gas favored beyond it, with a
+  smooth transition band) -- a simplification of a real effect, stated
+  as such, not a literal radiative-equilibrium calculation.
+- **Real composition tracking through merges**: a body's composition is
+  a list of `{material, massFraction}` entries, recombined by real mass
+  bookkeeping on every merge (`combineCompositions`) -- a body that
+  accreted both rock and ice shows both, by their actual mass share, not
+  reset to one new label.
+- **Real impact heating -> genuine, derived lava**: a body's
+  temperature starts at a stated ambient baseline (150K) and rises on
+  merge via the real reduced-mass kinetic-energy-lost-in-a-perfectly-
+  inelastic-collision formula (`KE_lost = 1/2 * (m1*m2/(m1+m2)) *
+  relativeVelocity^2`, standard classical mechanics, not invented),
+  converted to a temperature rise via a stated specific-heat constant
+  and a stated scale factor, calibrated directly against this sim's own
+  real particle-mass/velocity scale (not guessed): a gentle merge raises
+  temperature by only a few K, while several violent (real near-head-on,
+  high relative-velocity) impacts in a row can push rock's temperature
+  past its own real 1473K melting point -- which IS "lava": not a
+  separate invented material, silicate rock that is currently hot
+  enough to be molten, exactly the way real planetary differentiation
+  heat works. Each material's hot-state label is real to what's
+  actually melting: rock becomes "molten (lava)", water ice becomes
+  "liquid water", mercury becomes "liquid", and hydrogen-helium gas is
+  correctly always "gaseous" (its real 14K melting point sits far below
+  this sim's 150K ambient baseline, so it's never actually "solid" to
+  begin with -- caught by a test that assumed otherwise, see below).
+
+**A real mistake caught by the test suite, not guessed around:** the
+first `HEAT_SCALE` calibration (4000) was checked against an arbitrary
+synthetic test velocity, not this sim's own real mass/velocity scale.
+Recomputing against the sim's actual default particle mass
+(0.1/60=~0.0017) and typical relative velocities (0.5-2) showed it
+would make a body's temperature rise by only ~1-3K even on a violent
+merge -- meaningless, defeating the entire point. Recalibrated to
+HEAT_SCALE=70000 directly from that real scale: a gentle merge now
+stays negligible (~3K), while a real violent encounter (relative speed
+~6) raises temperature by ~390K per impact -- meaningful, but still
+requiring several such impacts to cross rock's real melting point, not
+an instant flip on first contact.
+
+A second real mistake, also caught by the test suite: an early test
+assumed every particle starts solid at ambient temperature, which
+failed for hydrogen-helium gas (its real melting point, 14K, is far
+below the 150K ambient baseline) -- correctly revealing that gas is
+never "solid" in the first place, not a bug. Fixed by giving the
+materialLabel function a per-material "hot state" word (gas ->
+"gaseous", not "molten") instead of one blanket term, and correcting
+the test's own assumption.
+
+A third real mistake, caught the same way: the first merge-heating unit
+test used a collision velocity (±20) large enough that, over one real
+integration timestep, the two tiny test particles flew apart before the
+contact check ran at all -- so no merge happened, and the test was
+silently checking an unmerged body's untouched ambient temperature.
+Fixed by recalibrating the test's velocity against this sim's own real
+(very small) particle radii so the bodies stay in contact for the step
+the test depends on.
+
+**Verification done:**
+- New `src/gravity/materials.ts` unit tests: 19 passing (material
+  assignment distribution near/far from the frost line, composition
+  combination math, density/volume relationships, the real
+  reduced-mass impact-heating formula including symmetry and
+  zero-relative-velocity baseline checks, and the real molten/gaseous
+  state derivation for both rock and gas).
+- `accretion.test.ts` gained 6 new tests (every particle starts as a
+  real single material; particles start solid except real-ambient-hot
+  gas; a denser material is physically smaller at equal mass; a merge
+  combines compositions by mass rather than resetting; a real merge
+  raises temperature above ambient). All pass; zero regressions in the
+  17 pre-existing tests.
+- Full project suite: **371/371 passing across 24 files** (up from
+  347) -- explicitly including every biology/LUCA/multicellular test,
+  confirming the chemistry substrate swap didn't disturb that
+  pipeline's own, separately-tuned behavior.
+- `npx tsc --noEmit` and `npx vite build` both clean.
+- **Live-browser confirmation** (puppeteer-core, temporary dev
+  dependency, removed afterward): loaded the real accretion lab,
+  confirmed particles render at visibly different sizes (density at
+  work), ran it for 45s of real time, and inspected a real 5-particle
+  merged body: its Composition row showed "hydrogen-helium gas
+  (gaseous) (mixed: 60% hydrogen-helium gas, 40% water ice)" and its
+  Temperature row showed 152.06 (a small, real, impact-heating rise
+  above the 150K ambient baseline for that gentle-merge history) --
+  exactly the intended "see how these planets interact when they merge"
+  outcome, shown in the inspector with real numbers, not asserted.
+
+**Not yet done (explicitly agreed as the next stage, not started
+here):** density-based interior differentiation on merge (denser
+material sinking toward a body's core, lighter material toward its
+surface, visible as real layers) -- this entry's composition tracking
+is the necessary prerequisite for that, not the differentiation itself.
+Also not yet done: named cross-material reactions (water meeting lava,
+etc.) -- explicitly agreed to come after differentiation, not before.

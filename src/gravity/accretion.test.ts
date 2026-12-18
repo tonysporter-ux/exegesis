@@ -11,6 +11,7 @@ import {
   singleParticleMass,
   isGasGiant,
 } from "./accretion";
+import { materialDef, isMolten, dominantMaterial, AMBIENT_TEMPERATURE_K } from "./materials";
 
 describe("createAccretionSimulation", () => {
   it("creates a star plus the requested number of particles", () => {
@@ -47,6 +48,35 @@ describe("createAccretionSimulation", () => {
     const sim = createAccretionSimulation(11, 10);
     for (const body of sim.bodies) {
       expect(body.shape).toEqual([{ dx: 0, dy: 0, radius: body.radius }]);
+    }
+  });
+
+  it("every particle starts as 100% one real material, and the star is hydrogen-helium gas", () => {
+    const sim = createAccretionSimulation(11, 20);
+    expect(sim.bodies[0]!.composition).toEqual([{ material: "hydrogen-helium gas", massFraction: 1 }]);
+    for (const body of sim.bodies.slice(1)) {
+      expect(body.composition).toHaveLength(1);
+      expect(body.composition[0]!.massFraction).toBe(1);
+    }
+  });
+
+  it("particles start at real ambient temperature; anything but gas starts solid (hydrogen-helium gas's real melting point is far below ambient, so it's correctly always gaseous)", () => {
+    const sim = createAccretionSimulation(11, 20);
+    for (const body of sim.bodies.slice(1)) {
+      expect(body.temperatureK).toBe(AMBIENT_TEMPERATURE_K);
+      const material = dominantMaterial(body.composition);
+      expect(isMolten(body.composition, body.temperatureK)).toBe(material === "hydrogen-helium gas");
+    }
+  });
+
+  it("a denser-material particle is physically smaller than a less-dense one of the same mass", () => {
+    const sim = createAccretionSimulation(11, 40);
+    const particles = sim.bodies.slice(1);
+    const densities = particles.map((b) => ({ b, density: materialDef(dominantMaterial(b.composition)).density }));
+    const densest = densities.reduce((a, c) => (c.density > a.density ? c : a));
+    const sparsest = densities.reduce((a, c) => (c.density < a.density ? c : a));
+    if (densest.density !== sparsest.density) {
+      expect(densest.b.radius).toBeLessThan(sparsest.b.radius);
     }
   });
 });
@@ -95,6 +125,49 @@ describe("stepAccretionSimulation", () => {
     expect(merged.shape.length).toBe(2);
     expect(sim.mergeLog.length).toBe(1);
     expect(sim.mergeLog[0]!.combinedParticleCount).toBe(2);
+  });
+
+  it("a real merge combines both parents' compositions by mass, not resetting to a single material", () => {
+    const sim = createAccretionSimulation(11, MIN_ACCRETION_PARTICLES);
+    const [p1, p2, ...rest] = sim.bodies.slice(1) as (typeof sim.bodies)[number][];
+    sim.bodies = [
+      sim.bodies[0]!,
+      { ...p1!, x: 1000, y: 0, vx: 0, vy: 0 },
+      { ...p2!, x: 1000.001, y: 0, vx: 0, vy: 0 },
+      ...rest.map((p, i) => ({ ...p, x: 2000 + i * 10, y: 0, vx: 0, vy: 0 })),
+    ];
+    stepAccretionSimulation(sim, { chemistryMergeSteps: 50 });
+    const merged = sim.bodies.find((b) => Math.abs(b.x - 1000) < 1)!;
+    const totalFraction = merged.composition.reduce((s, f) => s + f.massFraction, 0);
+    expect(totalFraction).toBeCloseTo(1, 9);
+    if (p1!.composition[0]!.material !== p2!.composition[0]!.material) {
+      expect(merged.composition.length).toBe(2);
+    } else {
+      expect(merged.composition.length).toBe(1);
+    }
+  });
+
+  it("a real head-on merge raises temperature via genuine impact heating (not a fixed/ambient reset)", () => {
+    const sim = createAccretionSimulation(11, MIN_ACCRETION_PARTICLES);
+    const [p1, p2, ...rest] = sim.bodies.slice(1) as (typeof sim.bodies)[number][];
+    // A small opposing velocity -- small enough that, even for the
+    // densest/smallest-radius material pairing in this palette, the two
+    // bodies are still well within contact distance after one real
+    // integration step (dt=0.01), so the merge this test depends on
+    // actually happens, while still being a real nonzero relative
+    // velocity at impact (not the gravity-only, near-zero relative
+    // velocity the other merge tests above use, which don't test
+    // heating at all).
+    sim.bodies = [
+      sim.bodies[0]!,
+      { ...p1!, x: 1000, y: 0, vx: 0.05, vy: 0 },
+      { ...p2!, x: 1000.001, y: 0, vx: -0.05, vy: 0 },
+      ...rest.map((p, i) => ({ ...p, x: 2000 + i * 10, y: 0, vx: 0, vy: 0 })),
+    ];
+    stepAccretionSimulation(sim, { chemistryMergeSteps: 50 });
+    expect(sim.mergeLog.length).toBe(1); // confirms the merge this test depends on actually happened
+    const merged = sim.bodies.find((b) => b.mass > p1!.mass + p2!.mass - 1e-9)!;
+    expect(merged.temperatureK).toBeGreaterThan(AMBIENT_TEMPERATURE_K);
   });
 
   it("a three-way chain merge accumulates all three shape points", () => {

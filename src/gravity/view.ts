@@ -12,6 +12,7 @@ import {
 } from "./accretion";
 import { convexHull, ringPointsForShape, type Point } from "./hull";
 import { writePlanetHandoff } from "@planet/index";
+import { materialLabel } from "./materials";
 
 type ExtendedMode = Mode | "accretion";
 
@@ -135,7 +136,7 @@ function updateModeUi(): void {
   countInput.min = isAccretion ? String(MIN_ACCRETION_PARTICLES) : "1";
   countInput.max = isAccretion ? String(MAX_ACCRETION_PARTICLES) : "150";
   hint.textContent = isAccretion
-    ? "Gold: stationary star · colored clusters: accreted planets, tinted by their own real chemistry, shaped by their real accretion history · faint blue ring: gas giant (real atmosphere simulating) · white ring: selected body. Click to inspect."
+    ? "Gold: stationary star · colored clusters: accreted planets, tinted by their own real chemistry, shaped by their real accretion history · faint blue ring: gas giant (real atmosphere simulating) · white ring: selected body. Each body starts as a real named material (rock, iron-nickel, carbon, water ice, mercury, or hydrogen-helium gas), picked by real distance-from-star condensation; merges combine materials by mass, and violent-enough impacts can melt rock into real lava. Click to inspect."
     : "Gold: moving star · blue: disk particles · white ring: selected body. Click to inspect.";
   element<HTMLParagraphElement>("#disclaimer").textContent = isAccretion
     ? "Star is pinned stationary by deliberate choice, not a real two-body result. Chemistry resolution is 12x12 and mass/radius/orbit conventions are invented, stated choices -- see src/gravity/accretion.ts's own doc comment."
@@ -273,6 +274,8 @@ function drawAccretion(simulation: AccretionSimulation): void {
   inspection.innerHTML = body
     ? `<dl>
         <dt>ID</dt><dd>${body.id}${body.id === 0 ? " (star)" : ""}</dd>
+        <dt>Composition</dt><dd>${materialLabel(body.composition, body.temperatureK)}${body.composition.length > 1 ? ` (mixed: ${body.composition.map((f) => `${(f.massFraction * 100).toFixed(0)}% ${f.material}`).join(", ")})` : ""}</dd>
+        <dt>Temperature (sim units)</dt><dd>${format(body.temperatureK)}</dd>
         <dt>Mass</dt><dd>${format(body.mass)}</dd>
         <dt>Accreted particle count</dt><dd>${body.shape.length}</dd>
         <dt>Position (x, y)</dt><dd>${vector({ x: body.x, y: body.y })}</dd>
@@ -388,7 +391,7 @@ canvas.addEventListener("click", (event) => {
         mass: body.mass,
         sourceLabel: body.id === 0
           ? "star"
-          : `${gasGiant ? "gas giant" : "accreted planet"} (${body.shape.length} particle${body.shape.length === 1 ? "" : "s"})`,
+          : `${materialLabel(body.composition, body.temperatureK)} ${gasGiant ? "gas giant" : "accreted planet"} (${body.shape.length} particle${body.shape.length === 1 ? "" : "s"})`,
         ...(body.atmosphere ? { atmosphere: body.atmosphere } : {}),
       });
       window.open(`?experiment=planet&id=${id}`, "_blank");
