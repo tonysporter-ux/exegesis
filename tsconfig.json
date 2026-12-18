@@ -28,7 +28,9 @@
       "@world/*": ["src/world/*"],
       "@sim/*": ["src/sim/*"],
       "@core/*": ["src/core/*"],
-      "@cosmos/*": ["src/cosmos/*"]
+      "@cosmos/*": ["src/cosmos/*"],
+      "@chemistry/*": ["src/chemistry/*"],
+      "@planet/*": ["src/planet/*"]
     }
   },
   "include": ["src"]

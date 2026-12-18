@@ -16,6 +16,8 @@ export default defineConfig({
       "@sim": path.resolve(__dirname, "src/sim"),
       "@core": path.resolve(__dirname, "src/core"),
       "@cosmos": path.resolve(__dirname, "src/cosmos"),
+      "@chemistry": path.resolve(__dirname, "src/chemistry"),
+      "@planet": path.resolve(__dirname, "src/planet"),
     },
   },
   server: {

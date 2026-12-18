@@ -9,6 +9,8 @@ import {
   type AccretionSimulation,
   type AccretionBody,
 } from "./accretion";
+import { convexHull, ringPointsForShape, type Point } from "./hull";
+import { writePlanetHandoff } from "@planet/index";
 
 type ExtendedMode = Mode | "accretion";
 
@@ -176,17 +178,55 @@ function drawClassic(simulation: ReturnType<typeof createSimulation>): void {
     : "Select a body in the view.";
 }
 
+/** Renders a smooth path through a closed polygon by Catmull-Rom-ish
+ * quadratic-curve smoothing between midpoints -- turns the hull's
+ * straight facets into a soft, organic outline (an oblong hull reads
+ * as an oblong blob, not a faceted gem), without changing where the
+ * shape actually is. */
+function drawSmoothPolygon(ctx2: CanvasRenderingContext2D, pts: readonly Point[]): void {
+  if (pts.length < 3) {
+    if (pts.length > 0) {
+      const p = pts[0]!;
+      ctx2.beginPath();
+      ctx2.arc(p.x, p.y, 2, 0, Math.PI * 2);
+      ctx2.fill();
+    }
+    return;
+  }
+  ctx2.beginPath();
+  const mid = (a: Point, b: Point) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+  const first = mid(pts[pts.length - 1]!, pts[0]!);
+  ctx2.moveTo(first.x, first.y);
+  for (let i = 0; i < pts.length; i++) {
+    const current = pts[i]!;
+    const next = pts[(i + 1) % pts.length]!;
+    const m = mid(current, next);
+    ctx2.quadraticCurveTo(current.x, current.y, m.x, m.y);
+  }
+  ctx2.closePath();
+  ctx2.fill();
+}
+
+/** Computes the irregular outline hull directly from a body's real
+ * accretion history (every sub-particle's actual position/radius at
+ * the moment it joined), in world coordinates, then converts to screen
+ * points. A real chain-merge along a line genuinely renders oblong; a
+ * tight clump genuinely renders round -- the shape is read off real
+ * data, never randomized or invented for visual variety. */
+function hullPointsForBody(body: AccretionBody): Point[] {
+  const absoluteCircles = body.shape.map((p) => ({ x: body.x + p.dx, y: body.y + p.dy, radius: p.radius }));
+  const ring = ringPointsForShape(absoluteCircles, 10);
+  const hull = convexHull(ring);
+  return hull.map((p) => project(p.x, p.y));
+}
+
 function drawAccretion(simulation: AccretionSimulation): void {
   for (const body of simulation.bodies) {
     const color = body.id === 0 ? "#ffc66b" : chemistryColor(body);
-    for (const point of body.shape) {
-      const abs = project(body.x + point.dx, body.y + point.dy);
-      if (!Number.isFinite(abs.x) || !Number.isFinite(abs.y)) continue;
-      const scale = (Math.min(width, height) / 12) * Number(zoom.value);
-      ctx.beginPath();
-      ctx.arc(abs.x, abs.y, Math.max(1.5, point.radius * scale), 0, Math.PI * 2);
+    const screenHull = hullPointsForBody(body);
+    if (screenHull.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y))) {
       ctx.fillStyle = color;
-      ctx.fill();
+      drawSmoothPolygon(ctx, screenHull);
     }
     if (body.id === selected) {
       const centerPoint = project(body.x, body.y);
@@ -318,6 +358,25 @@ canvas.addEventListener("click", (event) => {
     }
   }
   draw();
+  // Pause + click a planet, in accretion mode, hands that one planet's
+  // real chemistry off to a dedicated tab that does nothing else --
+  // requested directly, so a formed planet's own ongoing chemistry can
+  // keep evolving with full computation dedicated to just it, rather
+  // than sharing cycles with the other 50+ bodies in this simulation.
+  if (!running && state.kind === "accretion" && selected !== null) {
+    const body = state.simulation.bodies.find((b) => b.id === selected);
+    if (body) {
+      const id = writePlanetHandoff({
+        resolution: 12, // ACCRETION_RESOLUTION -- see accretion.ts
+        channels: body.chemistry.channels,
+        paramsA: body.chemistry.paramsA,
+        paramsB: body.chemistry.paramsB,
+        mass: body.mass,
+        sourceLabel: body.id === 0 ? "star" : `accreted planet (${body.shape.length} particle${body.shape.length === 1 ? "" : "s"})`,
+      });
+      window.open(`?experiment=planet&id=${id}`, "_blank");
+    }
+  }
 });
 function resize(): void {
   const bounds = canvas.getBoundingClientRect();

@@ -3746,3 +3746,109 @@ a merge (the shape is frozen at the moment of merge, not itself
 simulated as a rigid or loose body afterward -- a real simplification,
 not a hidden one); no sweep of how final planet-chemistry diversity
 depends on starting particle count or seed.
+
+## Irregular (oblong) planet shapes + Planet Deep-Dive: dedicated continuous single-field simulation in a new tab
+
+Two more pieces of direct user feedback on the accretion-mode Gravitational
+Well lab from the previous entry: (1) the rendered planets, while already
+"clusters not circles," read as scattered same-size dots rather than
+genuinely irregular/oblong bodies; (2) pausing and clicking a formed planet
+should hand that one planet's real chemistry off to a brand-new browser tab
+dedicated to it alone, so its chemistry can keep evolving indefinitely with
+full computation, rather than sharing cycles with 50+ other bodies, aiming
+to surface "multiple interacting systems in one planet truly emergently."
+
+**Irregular shapes (`src/gravity/hull.ts`, new file, 8 tests):** a small,
+dependency-free geometry utility -- Andrew's monotone-chain convex hull
+(`convexHull`) plus `ringPointsForShape`, which expands each accreted
+sub-particle's real (position, radius) into a ring of points around its own
+circle (not just its center) before hulling, so the hull wraps around the
+actual circles instead of cutting into them at the cluster's edges. The
+hull's straight facets are then rendered as a smoothed, filled path
+(`drawSmoothPolygon` in `view.ts`, quadratic-curve interpolation through
+edge midpoints -- the same conceptual trick used for organic blob outlines
+generally) rather than a faceted polygon. Stated design choice: the
+irregularity comes entirely from each body's own real accretion history
+(where its sub-particles actually collided and at what radius), never from
+randomizing a silhouette after the fact -- a body formed by a chain of
+near-linear collisions genuinely renders oblong; a tight clump genuinely
+renders round. A body with a single sub-particle still goes through the
+exact same hull-of-a-ring path (not a special-cased circle-drawing branch),
+so single and merged bodies render consistently.
+
+**Planet Deep-Dive (`src/planet/index.ts` + `src/planet/view.ts`, new
+experiment, `?experiment=planet`, 6 tests):** a same-origin
+`localStorage`-based handoff (`writePlanetHandoff`/`readPlanetHandoff`,
+keyed by a fresh id put in the new tab's URL; channels serialized as plain
+number arrays since `Float64Array` does not survive `JSON.stringify`
+as written) lets the Gravitational Well lab's accretion-mode click handler
+open a new tab containing nothing but one planet's real chemistry. That tab
+drives the *exact* production Gray-Scott stepping rule
+(`stepAWithInterference` + `step`, both already used to generate every
+other field in this project) continuously, tick after tick, rather than
+running a fixed, pre-decided number of steps -- `stepAWithInterference` was
+changed from a private to an exported function in `src/ias/index.ts` for
+exactly this reuse (a one-line, additive, backward-compatible change).
+"Systems" shown on the page are not a bespoke definition invented for this
+feature: they are `individuateChannels`'s own real glob detection, run on a
+rolling window using the project's own `PERSISTENCE_CHECK_STEPS` snapshot
+-> compare-after-N-ticks convention (a candidate snapshot is taken every
+`PERSISTENCE_CHECK_STEPS` ticks and confirmed, or not, `PERSISTENCE_CHECK_STEPS`
+ticks later against the live field) -- the same persistence standard every
+glob anywhere else in this project is held to, not a lighter one for this
+page. Coupling (`mutualCoupling`, `interferenceKind`) is exposed as a live,
+adjustable control, defaulting to the same convention the field was already
+merged under during accretion (one-way, "feed") for continuity, but
+changeable mid-run so the user can directly explore how coupling changes
+what emerges. Four live channel-heatmap canvases (one per real channel:
+density, energy, cohesion, volatility) render the field at its native
+resolution, deliberately blocky (`image-rendering: pixelated`), not
+smoothed. A direct visit with a missing or invalid id (stale tab, cleared
+storage, direct navigation) says so plainly rather than fabricating a
+field.
+
+Stated, not hidden: a near-uniform field (e.g. the star's own chemistry,
+density ~0.999 everywhere) renders as a flat white or black square on these
+heatmaps -- this is the field's real, honestly near-saturated/depleted
+state, not a rendering bug.
+
+**Verification done:**
+- `npx tsc --noEmit` and `npx vite build`: both clean.
+- 14 new unit tests (8 for `hull.ts`: hull correctness on a known square,
+  collinear-point dropping, every input point provably enclosed, order
+  independence, ring-point generation and distance-from-center, a single
+  circle's ring hulling back to that same circle; 6 for `planet/index.ts`:
+  exact round-trip of a real field's channels and params through the
+  localStorage handoff, a missing id returning null rather than throwing,
+  exact channel reconstruction from a payload, many-tick finite-state
+  stability, a real confirmed systems snapshot appearing once enough ticks
+  have passed, determinism for identical starting payload + options). Full
+  suite: **321/321 passing** (up from 307 -- 14 new tests, zero
+  regressions).
+- **Live-browser confirmation** (puppeteer-core, temporary dev dependency,
+  removed afterward): built, served, and drove the actual installed Chrome
+  through mode C. Watched the lab run for real time and confirmed visibly
+  oblong/irregular (not just clustered-dot) shapes on screen -- elongated,
+  comma- and teardrop-shaped bodies, not uniform circles. Paused the
+  simulation, clicked a real 3-particle accreted planet (not the star), and
+  confirmed: (a) a new browser tab genuinely opened at
+  `?experiment=planet&id=...`; (b) its title correctly read "accreted
+  planet (3 particles)"; (c) its diagnostics showed the tick counter
+  advancing continuously while left running, confirming the field keeps
+  evolving independently of the paused source lab; (d) before enough ticks
+  had passed, the systems panel correctly reported it was still "collecting
+  the first persistence window" rather than fabricating a result. Also
+  separately confirmed the same handoff mechanism for the star itself (id
+  0), which correctly reported its own near-uniform real chemistry.
+
+**Not yet done:** no automated test exercises the actual `window.open(...)`
+call or the click-handler's gating on `!running` (verified live in a
+browser instead, per the project's established pattern for browser-only
+behavior, since jsdom/node test environments cannot meaningfully open real
+tabs); the "systems" persistence window (500 ticks) was only ever observed
+reaching its *first* confirmed snapshot's boundary live, not a sequence of
+several; no coupling-strength or `pulsedFeed`-specific behavior was
+exercised live beyond confirming the controls update `options` and are read
+on each step; the smoothed-polygon rendering has no dedicated visual
+regression test (verified by eye against a live screenshot, consistent
+with how canvas-only rendering has been verified throughout this project).

@@ -89,8 +89,14 @@ const PULSE_WIDTH = 8;
  * of the four structurally distinct forms was requested, optionally
  * combined with a continuously-present satellite field perturbing A's
  * feed rate. Isolated here so the production loop and the persistence-
- * check loop apply the exact same rule. */
-function stepAWithInterference(
+ * check loop apply the exact same rule.
+ *
+ * Exported (in addition to being used internally by
+ * generateOriginField/mergeOriginFields) so a caller that wants to keep
+ * a real field evolving indefinitely -- rather than for a fixed,
+ * pre-decided number of steps -- can drive the exact same production
+ * stepping rule, instead of re-implementing or approximating it. */
+export function stepAWithInterference(
   systemA: GrayScottState,
   paramsA: GrayScottParams,
   systemB: GrayScottState,

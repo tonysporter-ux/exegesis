@@ -5,6 +5,8 @@ if (experiment === "gravity") {
   void import("./gravity/view");
 } else if (experiment === "chemistry") {
   void import("./chemistry/view");
+} else if (experiment === "planet") {
+  void import("./planet/view");
 } else {
   void import("./cloud");
 }

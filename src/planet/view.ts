@@ -1,0 +1,186 @@
+import {
+  readPlanetHandoff,
+  createDeepDiveSimulation,
+  stepDeepDiveSimulation,
+  currentChannels,
+  type DeepDiveSimulation,
+  type DeepDiveOptions,
+} from "./index";
+import { PERSISTENCE_CHECK_STEPS } from "@ias/index";
+import type { FieldChannelName } from "@core/types";
+
+const app = document.querySelector<HTMLDivElement>("#app");
+if (!app) throw new Error("Missing app container");
+
+const params = new URLSearchParams(window.location.search);
+const id = params.get("id");
+const payload = id ? readPlanetHandoff(id) : null;
+
+if (!payload) {
+  app.innerHTML = `
+    <main>
+      <header><h1>Planet Deep-Dive</h1></header>
+      <p>No planet data found for this tab. Open this from a paused planet in the
+      Gravitational Well lab's Accretion mode (or the Planet Chemistry lab) by
+      clicking it while the simulation is paused -- that writes the planet's real
+      chemistry here before opening this tab. A direct link, a stale tab, or a
+      cleared browser storage will land here with nothing to show.</p>
+      <p><a href="?experiment=gravity">Back to the Gravitational Well</a></p>
+    </main>`;
+} else {
+  runDeepDive(payload);
+}
+
+function runDeepDive(payloadData: NonNullable<typeof payload>): void {
+  app!.innerHTML = `
+    <main>
+      <header>
+        <h1>Planet Deep-Dive${payloadData.sourceLabel ? `: ${payloadData.sourceLabel}` : ""}</h1>
+        <p>One planet's real chemistry, simulated continuously and exclusively -- the same
+        Gray-Scott stepping rule every other field in this project runs on, just with all
+        computation dedicated to this one field, indefinitely.</p>
+      </header>
+      <div class="layout">
+        <section class="view" aria-label="Four live chemistry channels">
+          <div class="channel-grid">
+            <div class="channel-cell"><canvas id="c-density" width="${payloadData.resolution}" height="${payloadData.resolution}"></canvas><span>Density</span></div>
+            <div class="channel-cell"><canvas id="c-energy" width="${payloadData.resolution}" height="${payloadData.resolution}"></canvas><span>Energy</span></div>
+            <div class="channel-cell"><canvas id="c-cohesion" width="${payloadData.resolution}" height="${payloadData.resolution}"></canvas><span>Cohesion</span></div>
+            <div class="channel-cell"><canvas id="c-volatility" width="${payloadData.resolution}" height="${payloadData.resolution}"></canvas><span>Volatility</span></div>
+          </div>
+          <p class="hint">Each pixel is one real simulated grid cell (resolution ${payloadData.resolution}×${payloadData.resolution}); rendered crisp/blocky on purpose, not smoothed.</p>
+        </section>
+        <aside>
+          <section>
+            <h2>Controls</h2>
+            <div class="buttons"><button id="play" type="button">Pause</button><button id="step" type="button">Single step</button></div>
+            <label for="speed">Ticks per frame <span id="speed-value"></span></label>
+            <input id="speed" type="range" min="1" max="20" step="1" value="1">
+            <label for="mutual">Coupling</label>
+            <select id="mutual">
+              <option value="one-way">One-way (A -> B only, as merged)</option>
+              <option value="mutual">Mutual (A <-> B, real feedback loop)</option>
+            </select>
+            <label for="kind">Interference form (when mutual)</label>
+            <select id="kind">
+              <option value="feed">feed</option>
+              <option value="kill">kill</option>
+              <option value="diffusion">diffusion</option>
+              <option value="pulsedFeed">pulsedFeed</option>
+            </select>
+            <p class="hint">Changing these mid-run genuinely changes this field's future, in real time -- it's the same stepAWithInterference rule every world is generated with, just handed different settings.</p>
+          </section>
+          <section><h2>System</h2><dl id="diagnostics"></dl></section>
+          <section><h2>Systems detected (real, persistence-checked)</h2><div id="systems">Collecting first persistence window (${PERSISTENCE_CHECK_STEPS} ticks)...</div></section>
+          <p class="disclaimer">"Systems" are individuateChannels's own real glob detection, run on a snapshot from ${PERSISTENCE_CHECK_STEPS} ticks ago compared against the field as it stands now -- the same persistence standard every glob in this project is held to, not a lighter one invented for this page.</p>
+        </aside>
+      </div>
+    </main>`;
+
+  const sim: DeepDiveSimulation = createDeepDiveSimulation(payloadData);
+  let running = true;
+  let options: DeepDiveOptions = { mutualCoupling: false, interferenceKind: "feed" };
+
+  function element<T extends Element>(selector: string): T {
+    const found = document.querySelector<T>(selector);
+    if (!found) throw new Error(`Missing element: ${selector}`);
+    return found;
+  }
+  const play = element<HTMLButtonElement>("#play");
+  const speed = element<HTMLInputElement>("#speed");
+  const mutual = element<HTMLSelectElement>("#mutual");
+  const kind = element<HTMLSelectElement>("#kind");
+  const output = element<HTMLDListElement>("#diagnostics");
+  const systemsEl = element<HTMLDivElement>("#systems");
+
+  const canvases: Record<FieldChannelName, HTMLCanvasElement> = {
+    density: element("#c-density"),
+    energy: element("#c-energy"),
+    cohesion: element("#c-cohesion"),
+    volatility: element("#c-volatility"),
+  };
+  const contexts: Record<FieldChannelName, CanvasRenderingContext2D> = {
+    density: canvases.density.getContext("2d")!,
+    energy: canvases.energy.getContext("2d")!,
+    cohesion: canvases.cohesion.getContext("2d")!,
+    volatility: canvases.volatility.getContext("2d")!,
+  };
+
+  function renderChannel(channel: FieldChannelName, data: Float64Array): void {
+    const ctx = contexts[channel];
+    const res = sim.resolution;
+    const image = ctx.createImageData(res, res);
+    for (let i = 0; i < data.length; i++) {
+      const value = Math.max(0, Math.min(1, data[i] ?? 0));
+      const gray = Math.round(value * 255);
+      image.data[i * 4] = gray;
+      image.data[i * 4 + 1] = gray;
+      image.data[i * 4 + 2] = gray;
+      image.data[i * 4 + 3] = 255;
+    }
+    ctx.putImageData(image, 0, 0);
+  }
+
+  function format(value: number): string { return value.toPrecision(5); }
+
+  function draw(): void {
+    const channels = currentChannels(sim);
+    renderChannel("density", channels.density);
+    renderChannel("energy", channels.energy);
+    renderChannel("cohesion", channels.cohesion);
+    renderChannel("volatility", channels.volatility);
+
+    output.innerHTML = `
+      <dt>Tick</dt><dd>${sim.tick}</dd>
+      <dt>Mass (inherited from source planet)</dt><dd>${format(payloadData.mass)}</dd>
+      <dt>Resolution</dt><dd>${sim.resolution}×${sim.resolution}</dd>
+      <dt>Params A (feed/kill)</dt><dd>${format(sim.paramsA.feedRate)} / ${format(sim.paramsA.killRate)}</dd>
+      <dt>Params B (feed/kill)</dt><dd>${format(sim.paramsB.feedRate)} / ${format(sim.paramsB.killRate)}</dd>`;
+
+    if (sim.lastSystems) {
+      const { atTick, globs } = sim.lastSystems;
+      systemsEl.innerHTML = globs.length === 0
+        ? `As of tick ${atTick} (confirmed through tick ${sim.tick}): no persistent systems individuated.`
+        : `<p>As of tick ${atTick} (confirmed through tick ${sim.tick}): ${globs.length} persistent system(s).</p>
+           <ol>${globs
+             .map((g) => `<li>#${g.id}: dominant ${g.dominantChannel}, size ${g.size} cells, centroid (${format(g.centroidX)}, ${format(g.centroidY)}), stability ${format(g.stability)}</li>`)
+             .join("")}</ol>`;
+    }
+  }
+
+  function setRunning(value: boolean): void {
+    running = value;
+    play.textContent = running ? "Pause" : "Play";
+  }
+
+  function readOptions(): void {
+    options = {
+      mutualCoupling: mutual.value === "mutual",
+      interferenceKind: kind.value as DeepDiveOptions["interferenceKind"],
+    };
+  }
+
+  play.addEventListener("click", () => setRunning(!running));
+  element<HTMLButtonElement>("#step").addEventListener("click", () => {
+    setRunning(false);
+    stepDeepDiveSimulation(sim, options);
+    draw();
+  });
+  mutual.addEventListener("change", readOptions);
+  kind.addEventListener("change", readOptions);
+  speed.addEventListener("input", () => {
+    element<HTMLSpanElement>("#speed-value").textContent = `${speed.value}×`;
+  });
+  element<HTMLSpanElement>("#speed-value").textContent = `${speed.value}×`;
+
+  function frame(): void {
+    if (running) {
+      const ticksPerFrame = Number(speed.value);
+      for (let i = 0; i < ticksPerFrame; i++) stepDeepDiveSimulation(sim, options);
+      draw();
+    }
+    requestAnimationFrame(frame);
+  }
+  draw();
+  requestAnimationFrame(frame);
+}
