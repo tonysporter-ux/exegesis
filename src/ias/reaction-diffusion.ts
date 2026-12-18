@@ -29,6 +29,32 @@ export interface GrayScottState {
   v: Float64Array;
 }
 
+/** Stamps one circular disturbance patch onto u/v in place: U drops to
+ * 0.5 and V rises to 0.25 everywhere inside the radius. This is the one
+ * and only place that shape is defined -- initial seeding
+ * (createGrayScottState), asteroid impacts and dispersal events
+ * (src/ias/index.ts) all call this rather than each re-implementing the
+ * stamp, so "what a fresh disturbance patch looks like" can't quietly
+ * drift between the three call sites. */
+export function stampDisturbancePatch(
+  state: GrayScottState,
+  cx: number,
+  cy: number,
+  radius: number,
+): void {
+  const { resolution, u, v } = state;
+  for (let dy = -radius; dy <= radius; dy++) {
+    for (let dx = -radius; dx <= radius; dx++) {
+      if (dx * dx + dy * dy > radius * radius) continue;
+      const x = (((cx + dx) % resolution) + resolution) % resolution;
+      const y = (((cy + dy) % resolution) + resolution) % resolution;
+      const i = y * resolution + x;
+      u[i] = 0.5;
+      v[i] = 0.25;
+    }
+  }
+}
+
 /**
  * Starts U uniform at 1 and V at 0 (the system's stable "empty" state),
  * then seeds a handful of small random patches of disturbance -- Gray-
@@ -38,29 +64,31 @@ export interface GrayScottState {
 export function createGrayScottState(
   resolution: number,
   rng: RngStream,
+  /** EXPERIMENTAL, default undefined (unchanged behavior): confines
+   * patch centers to `[min, max)` on the x-axis instead of the whole
+   * grid. This is what multi-origin zones (generateOriginField's
+   * `originZones` option) are built from -- see that option's comment
+   * for why confining initial placement, not anything about the
+   * ongoing physics, is the right lever for giving two regions
+   * independent starts. Omitted, this calls `rng.nextInt` with the
+   * exact same bounds as before, so every existing call site is
+   * byte-for-byte unaffected. */
+  xRange?: { readonly min: number; readonly max: number },
 ): GrayScottState {
   const size = resolution * resolution;
   const u = new Float64Array(size).fill(1);
   const v = new Float64Array(size).fill(0);
 
+  const state: GrayScottState = { resolution, u, v };
   const patchCount = 6 + rng.nextInt(0, 6);
   for (let p = 0; p < patchCount; p++) {
-    const cx = rng.nextInt(0, resolution - 1);
+    const cx = xRange ? xRange.min + rng.nextInt(0, xRange.max - xRange.min - 1) : rng.nextInt(0, resolution - 1);
     const cy = rng.nextInt(0, resolution - 1);
     const radius = 2 + rng.nextInt(0, 2);
-    for (let dy = -radius; dy <= radius; dy++) {
-      for (let dx = -radius; dx <= radius; dx++) {
-        if (dx * dx + dy * dy > radius * radius) continue;
-        const x = (((cx + dx) % resolution) + resolution) % resolution;
-        const y = (((cy + dy) % resolution) + resolution) % resolution;
-        const i = y * resolution + x;
-        u[i] = 0.5;
-        v[i] = 0.25;
-      }
-    }
+    stampDisturbancePatch(state, cx, cy, radius);
   }
 
-  return { resolution, u, v };
+  return state;
 }
 
 function laplacian(
@@ -88,6 +116,23 @@ export interface StepOptions {
    * system A's concentration is high.
    */
   readonly feedModulation?: Float64Array;
+  /**
+   * Alternative interference channel: perturbs kill rate (how fast V
+   * decays) instead of feed rate (how fast U replenishes). Structurally
+   * different from feedModulation -- feed interference changes how
+   * eagerly new structure grows, kill interference changes how fast
+   * existing structure is torn down. Mutually exclusive with
+   * feedModulation in practice (apply one per call).
+   */
+  readonly killModulation?: Float64Array;
+  /**
+   * Alternative interference channel: perturbs V's own diffusion rate
+   * multiplicatively instead of perturbing either reaction term. This
+   * changes pattern *wavelength/coherence length* rather than the
+   * growth/decay balance -- a third structurally distinct kind of
+   * interference. Clamped so diffusion never goes negative.
+   */
+  readonly diffusionModulation?: Float64Array;
   readonly couplingStrength?: number;
 }
 
@@ -103,7 +148,9 @@ export function step(
   const nextU = new Float64Array(size);
   const nextV = new Float64Array(size);
   const coupling = options.couplingStrength ?? 0;
-  const modulationField = options.feedModulation;
+  const feedModulationField = options.feedModulation;
+  const killModulationField = options.killModulation;
+  const diffusionModulationField = options.diffusionModulation;
 
   for (let y = 0; y < resolution; y++) {
     for (let x = 0; x < resolution; x++) {
@@ -114,11 +161,20 @@ export function step(
       const lapV = laplacian(v, resolution, x, y);
       const reaction = uVal * vVal * vVal;
 
-      const modulation = modulationField ? (modulationField[i] ?? 0) * coupling : 0;
-      const f = params.feedRate + modulation;
+      const feedMod = feedModulationField ? (feedModulationField[i] ?? 0) * coupling : 0;
+      const f = params.feedRate + feedMod;
+
+      const killMod = killModulationField ? (killModulationField[i] ?? 0) * coupling : 0;
+      const k = params.killRate + killMod;
+
+      const diffusionMod = diffusionModulationField ? (diffusionModulationField[i] ?? 0) * coupling : 0;
+      // Multiplicative and clamped: additive could drive diffusion
+      // negative, which has no physical meaning and blows up the
+      // simulation.
+      const dV = Math.max(0, params.diffusionV * (1 + diffusionMod));
 
       nextU[i] = uVal + dt * (params.diffusionU * lapU - reaction + f * (1 - uVal));
-      nextV[i] = vVal + dt * (params.diffusionV * lapV + reaction - (f + params.killRate) * vVal);
+      nextV[i] = vVal + dt * (dV * lapV + reaction - (f + k) * vVal);
     }
   }
 

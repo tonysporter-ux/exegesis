@@ -138,3 +138,3512 @@ Open gaps, not yet designed: the exact environment field set and
 coupling constants; how stability of the Gray-Scott bands interacts with
 a longer-running IAS if it is ever unfrozen; per-tick cost at larger grid
 sizes and how it fits the two-tier simulation.
+
+## IAS interference options (mutualCoupling, interferenceKind,
+## asteroidImpacts, satellite): explicit world-authoring choice, never
+## a default
+
+`generateOriginField` (src/ias/index.ts) grew several additive, default-
+off options beyond the base one-way System A -> System B coupling:
+`mutualCoupling` (with `interferenceKind`: feed/kill/diffusion/
+pulsedFeed), `asteroidImpacts`, and `satellite`. Empirically (large-
+sample seed scans, see scripts/ in this repo's history), none of these
+is a strict improvement over the one-way default:
+
+- Kill-rate mutual coupling raises the *population* average durable-
+  niche count (2.87 -> 3.45 mean, 48.7% -> 52.3% "strong candidate"
+  worlds across 300 seeds) but does this by compressing variance, not
+  creating viability from nothing: it rescues worlds that were dead
+  under one-way coupling (39% of them) while actively costing worlds
+  that were already strong (-0.67 mean durable niches among the
+  already-strong). A specific, concrete case: seed 514 bootstraps the
+  first biology rung (substrate -> LUCA, see src/biology/luca.ts)
+  cleanly under plain one-way generation, but has zero LUCA-candidate
+  niches — total failure to bootstrap — once kill interference is
+  applied to the same seed.
+- Asteroid impacts and a satellite are similarly double-edged: the
+  satellite reliably increases niche-type diversity (5/5 tested seeds)
+  but usually at a real cost to durable-niche count; asteroids are
+  seed-dependent and can trigger total niche-type collapse (entropy
+  driven to exactly 0) in an already-fragile world.
+
+Decision: the plain one-way default stays the default for ordinary
+world generation, unchanged — it's what the rest of the project was
+designed and tested against, and it's the only one of these regimes
+that doesn't sacrifice some fraction of otherwise-good worlds for a
+population-level average. The interference options remain available,
+but only as an explicit, visible choice a world-author makes for a
+specific world/region with a narrative or design reason (parallel to
+how PATTERN_PRESETS are an explicit mechanism, not a hidden one) —
+e.g. "this region's origin was geologically violent" — never invoked
+automatically by default world generation. Revisit this if a future
+use case specifically wants the population-level trade (more worlds
+viable on average, at the cost of some individual worlds that would
+have been fine on their own).
+
+## Biology ladder rate-tuning findings (LUCA/LECA/multicellular/
+## sexual-reproduction)
+
+Large-sample seed scans (hundreds to ~1000 seeds per condition) to see
+what actually moves the real (not proxied) bootstrap rate of each
+implemented biology rung (src/biology/*.ts):
+
+- Resolution is the single biggest lever for the LECA rate, bigger
+  than any interference option: at resolution 32 under plain defaults,
+  ~4.8% of worlds that reach LUCA go on to LECA; at resolution 48 alone
+  (no interference change) that's 12.5%; resolution 48 + kill
+  interference together reached 21.0%, the best found. This makes
+  sense once you look at what LECA actually checks (leca.ts): a
+  core/shell radial split within one niche's disk footprint, which
+  needs enough physical grid cells to be measurable at all — a
+  measurement-granularity effect, not really a "tuning trick."
+- Sexual-reproduction (src/biology/sexual-reproduction.ts — requires
+  at least two *separate* multicellular organisms within a looser
+  "encounter" range of each other) did not occur even once across
+  ~850 real trials spanning resolution 48/64/80 (all + kill
+  interference), 4x the default step count, and kill interference
+  combined with 3 asteroid impacts per world. The implementation was
+  checked against a hand-built synthetic two-organism layout and does
+  correctly fire when the geometry genuinely calls for it, so this is
+  a real property of what the IAS produces, not a bug. Diagnosing why:
+  every world that reaches multicellular forms exactly *one* cooperating
+  cluster; any additional LECA niches beyond that cluster are always
+  either absorbed into it or left stranded well outside even the
+  looser encounter range — never a second cluster of their own. None
+  of the levers tried (more resolution, more time, more disturbance)
+  changed that qualitative pattern; they only changed how many niches
+  end up in the one cluster. Open gap: producing two independently-
+  viable clusters likely needs a mechanism that deliberately seeds two
+  separated regions of activity (e.g. two independent origin points,
+  or an asteroid-like disturbance strong/early enough to found its own
+  durable niche rather than just perturbing the existing one) rather
+  than anything that scales the whole field uniformly.
+
+## Dual-origin composition (src/biology/dual-origin.ts): the mechanism
+## that does reach sexual-reproduction, as a world-design choice rather
+## than a single-field tuning knob
+
+Following up on the single-field finding above: since no single-field
+knob produces two independent multicellular clusters, src/biology/
+dual-origin.ts tests the alternative directly -- run two separate,
+causally-independent `generateOriginField` calls (two different seeds)
+and splice their already-computed glob/LECA results into one shared,
+wider canvas at a chosen gap. This is a worldbuilding composition, not
+a new physics step: each half's LUCA/LECA candidates are computed
+against that half's own real, correctly-normalized channel data,
+never recomputed against a blended channel array (which would silently
+distort the z-score elevation tests both rungs depend on). Proximity
+checks (multicellular.ts, sexual-reproduction.ts) only read
+`resolution`/`globs`, never `channels`, so composing at the glob-
+position level is sound.
+
+Two real bugs turned up and were fixed (both caught by synthetic
+positive-control tests, not just inferred):
+- Naively inflating the combined canvas's single `resolution` value to
+  fit the cross-field gap also inflates the Y-axis wraparound modulus,
+  silently breaking each field's own internal Y-wraparound-dependent
+  proximity. Fixed by generalizing `toroidalDistance` to take an
+  independent `height` (defaulting to `width`, so every existing
+  square-grid call site is unaffected) and giving the composed canvas
+  `height = each field's own original resolution` rather than the
+  inflated width.
+- Orienting an organism to face the seam by rotating on its MEAN x is
+  unsafe: if the target lands near the 0/resolution seam, one member
+  can wrap around individually while another doesn't, splitting a
+  real, cohesive pair into two halves that spuriously straddle the
+  seam. Fixed by rotating based on the organism's full x-span (min/max)
+  with a margin, so every member stays on the same side.
+
+Real measured result (`scripts/dual-origin-rate-scan.ts`): scanning
+2000 seeds at resolution 48 + kill interference found 62 independent
+multicellular worlds (3.10%, consistent with the earlier LECA-tuning
+numbers). Pairing them up as genuinely independent, non-cherry-picked
+consecutive pairs (pair 1 = hits #1+#2, pair 2 = hits #3+#4, ...),
+rotating each to face the other, and composing at a *fixed*, not
+per-pair-searched, gap of 15: 20 of 31 pairs (64.5%) reached sexual
+reproduction.
+
+**Follow-up honesty check (`scripts/dual-origin-honesty-check.ts`),
+important correction**: rotating "to face each other" was compared
+against rotating to face *away* from each other and against no
+rotation at all, on the same 31 pairs. Facing away actually scored
+*higher* (23/31, 74.2%) than facing toward (20/31, 64.5%) -- which
+means "facing" was never the mechanism. `composeOriginFields` reserves
+a `gap`-wide buffer on *both* sides of the seam (so the torus doesn't
+create a false short wraparound -- see above), which means the
+composed canvas has two equally-wide seams, not one: an organism near
+*either* edge of its own field is close to *some* seam, and thus has a
+real shot at the other field regardless of which edge. Both rotation
+directions just force edge-adjacency; which specific edge barely
+matters. The actually-fair number, with **zero deliberate orientation
+whatsoever** (fields placed exactly as their own RNG produced them):
+**6 of 31 (19.4%)**. That's the number that isn't inflated by an
+after-the-fact engineering choice, and it's still a solid, non-trivial
+rate -- composing two independently-real multicellular worlds at a
+plain fixed gap, no orientation games, reaches sexual reproduction
+about 1 time in 5. Selecting for "already independently multicellular"
+is a legitimate worldbuilding choice (akin to deciding two already-
+viable regions sit near each other); deliberately orienting organisms
+toward each other adds little beyond what simple edge-proximity (which
+can go either way) already provides, and the unrotated rate is the
+one worth citing.
+
+**Single-run alternative (`originZones`, `scripts/origin-zones-scan.ts`,
+`scripts/origin-zones-diagnose.ts`)**: rather than splicing two completed
+runs together, `generateOriginField` can confine System A's and System
+B's *initial* disturbance patches to separate x-axis bands within ONE
+continuous run (`originZones: { count, margin }`), leaving diffusion,
+coupling and interference completely untouched -- a more defensible
+"two lineages arose in different regions of the same world" framing
+than post-hoc composition. The diagnostic confirms the mechanism does
+what it's supposed to: at resolution 100 / margin 10, one real world
+(seed 136) genuinely individuated two separate multicellular organisms
+in opposite zones (x-spans 33-46 and 77-87) with zero recomputation
+against blended data -- proof the zoning isn't just decorative. But at
+that margin the organisms land near the *center* of their own wide
+zones, nowhere near the shared boundary, so they're almost always too
+far apart for the (deliberately strict, untouched)
+`ENCOUNTER_RADII_MULTIPLIER` check: 0/150 reached sexual reproduction.
+Narrowing both the margin and the field (resolution 70, margin 5, 250
+seeds) brought real organisms close enough to their zone boundary often
+enough to measure a genuine, non-zero, non-engineered rate: **2/250
+(0.80%)** (seeds 229 and 235). That's roughly 25x rarer than the
+dual-origin composition's honest 19.4% figure -- consistent with the
+single-run approach giving up the artificial "already independently
+multicellular, placed deliberately close" guarantee that composition
+provides, in exchange for a mechanism that needs no splicing at all.
+Both numbers are real, measured, un-cherry-picked results from the same
+untouched LUCA/LECA/multicellular/sexual-reproduction thresholds; which
+one is the "right" rate is a worldbuilding-design choice (rare-but-
+organic single-run emergence vs. deliberately-composed meeting of two
+already-viable regions), not an engine bug to fix.
+
+**Third single-run alternative (`dispersalEvent`,
+`scripts/dispersal-scan.ts`, `scripts/dispersal-diagnose.ts`)**:
+`originZones` fixes two starting regions before anything has happened.
+`dispersalEvent` instead lets ONE lineage establish normally (unzoned,
+whole-grid initial seeding, same as the production default), then at a
+chosen mid-run tick stamps fresh disturbance patches onto *both* System
+A and System B at once, at a site offset (in x) from wherever System
+A's own structure currently peaks -- read off the live simulation state
+(`findPeakCell`, an argmax, not a wraparound-prone weighted average) --
+modelling a lineage sending a colony out to a distant, empty region of
+the same world. Confirmed by direct test that the mechanism has a real,
+measurable effect (perturbs the field relative to no-dispersal; produces
+a genuine second cluster of elevated glob density near the requested
+offset). The diagnostic surfaced the actual tension directly rather
+than leaving it theoretical: at resolution 70 / tick 400 / offset 30,
+one real world (seed 136) produced two genuinely separate multicellular
+organisms, but their closest cross-organism glob pair sat at distance
+~31.1 against an encounter threshold of ~30.3 -- a near-miss by less
+than 3%, not a design failure, just this pair happening to land barely
+outside the (deliberately strict, untouched) `ENCOUNTER_RADII_MULTIPLIER`
+window. That specific near-miss motivated testing smaller offsets, which
+is exactly where the predicted trade-off showed up: offset 30 → 0/250,
+offset 20 → **1/250 (0.40%)**, offset 15 → 0/250 again -- not a clean
+monotonic curve, consistent with the single-field architectural finding
+above (closer dispersal sites more often get pulled back into the first
+lineage's basin of attraction rather than individuating independently,
+so there's a real narrow band, not a dial to turn up). The honest
+headline number for dispersal is **~0.4%** (1/250 at the best offset
+tried) -- same order of magnitude as `originZones`' 0.80%, both far
+below dual-origin composition's 19.4%, and for the same underlying
+reason: a single continuous run has to *earn* two independent lineages
+against the architecture's own rich-get-richer coupling dynamic, while
+composition sidesteps that by only ever combining worlds that already
+cleared LUCA/LECA/multicellular independently and completely.
+
+
+**Fourth alternative (`regional` stats option on `findLucaCandidateNiches`/
+`findLecaCandidateNiches`, `scripts/regional-stats-scan.ts`,
+`scripts/regional-stats-control.ts`) -- negative/inconclusive result,
+reported honestly as such**: LUCA and LECA both measure "elevated"
+against the WHOLE grid's own mean/std (`luca.ts`'s `globalMean`/
+`globalStd`). At much larger resolution this is a real non-local effect:
+one strong locus inflates the grid-wide statistic for the entire field,
+so a second, independently-real but weaker locus elsewhere can fail
+"elevated above the grid's own mean" purely because of how strong the
+FIRST locus is. The hypothesis was that measuring each candidate niche
+against a REGIONAL window (a disk of radius `windowRadiusMultiplier`
+times its own radius, excluding the niche's own footprint from that
+background) instead of the whole grid would let a single large run host
+multiple independently-qualifying niches with no zoning or dispersal at
+all -- the cleanest-sounding of the four alternatives, if it worked.
+
+Confirmed real (not a no-op): a direct test shows regional stats
+measurably change which niches qualify relative to the global-statistic
+default across a real seed sample. But across every variant actually
+tried -- self-inclusive window vs. background-only annulus, resolution
+100 vs. 150, window multiplier 6 -- **sexual reproduction never once
+fired: 0/100, 0/100, 0/200 across three regional-stats configurations**,
+and even multicellular stayed at 0-1%. A same-seed, same-resolution
+control run with the ordinary global-statistic default (no regional
+option) also scored 0% multicellular at resolution 150 -- so the
+regional-stats mechanism is not obviously worse than the baseline at
+this resolution, but it is not demonstrably better either: neither
+approach gets a large single-run world anywhere near sexual
+reproduction. The likely confound, flagged rather than hidden: IAS's
+initial patch count (`6 + rng.nextInt(0,6)`, i.e. 6-12 patches) doesn't
+scale with resolution, so a 150x150 grid starts with roughly the same
+absolute disturbance as a 48x48 one spread across ~10x the area --
+sparser initial seeding may be suppressing multicellular rates at large
+resolution regardless of how elevation is measured, which would mean
+this alternative was never given a fair test at the sizes tried.
+Scaling patch count with area (untested here) is the natural next
+experiment if this direction gets revisited, but as implemented and
+tested, **this is the one alternative of the four that did not produce
+a working path to single-run sexual reproduction** -- recorded as a
+real negative result, not reframed as a success.
+
+
+**Combining alternatives -- also a negative result**: tried layering
+regional-window detection on top of each of the two single-run
+mechanisms that scored a real hit on their own (same seeds, so a
+direct comparison): `dispersalEvent` (offset 20) alone scored 1/300
+(0.33%, seed 100); combined with regional stats, 0/300 -- the known hit
+disappeared. `originZones` (margin 5) alone scored 2/300 (0.67%, seeds
+229/235); combined with regional stats, 0/300 -- same result. Both
+times multicellular rate dropped too, not just sexual reproduction.
+This is the opposite of the combination hypothesis (regional stats
+rescuing a second colony masked by the first lineage's stronger global
+statistics): the regional-window test's own background sample is
+smaller and noisier than the whole grid's, which makes it a net
+*stricter* test overall, not a selectively more forgiving one for a
+second lineage. Regional-window detection is accordingly a dead end
+both on its own and in combination, with the current implementation --
+not revisited further without first addressing the patch-density
+confound noted above.
+
+
+**Dispersal offset sweep, finer-grained follow-up (`scripts/dispersal-scan.ts`,
+resolution 70, tick 400, 200-300 seeds per offset)**: the earlier 3-point
+sweep (15/20/30) suggested a possible narrow "sweet spot" near offset
+20-22, motivated by a diagnosed near-miss at offset 30 (distance ~31.1
+against a threshold of ~30.3). A finer sweep across offsets 18, 20, 22,
+24, 26, 28 does NOT confirm a clean peak:
+
+```
+offset: 15    18    20    22    24    26    28    30
+sex:    0/250 0/200 1/300 1/200 0/200 0/200 0/200 0/250
+rate:   0.0%  0.0%  0.33% 0.50% 0.0%  0.0%  0.0%  0.0%
+```
+
+At a true rate anywhere in the 0.1-0.5% range, 200-300 trials gives an
+EXPECTED hit count of well under 1 -- seeing 0 or 1 at any given offset
+is unremarkable Poisson noise, not evidence that a particular offset is
+better or worse than its neighbors. Reported honestly: this sweep does
+not establish a real sweet spot, only that *some* offset in the
+mid-range (roughly 18-30) occasionally produces a hit at a rate on the
+order of ~0.2-0.5%, consistent with the original single-point estimate.
+Resolving whether there's a genuine peak (vs. a flat rate across the
+whole range) would need roughly an order of magnitude more trials per
+offset (~1500-2000) than were run here -- not attempted, given the cost
+scales linearly and dual-origin composition already provides a far
+higher, already-confirmed rate (19.4%) for anyone who just wants this
+outcome to be reachable, as opposed to characterizing exactly how rare
+it is via a single continuous run.
+
+
+## Morphotype — first cut at biotic diversity (src/biology/morphotype.ts)
+
+Built directly from the morphology survey above, not from an invented
+trait list: `classifyMorphotype` sorts any real multicellular organism
+into `b-dominant`, `a-dominant`, or `mixed`, based purely on LECA's own
+already-computed core-system fact for each member niche. The original
+survey (179 organisms, 6000 seeds, resolution 48, run as two independent
+3000-seed batches that agreed with each other) found:
+
+- **b-dominant** (every member's LECA core is System B): 77.7% of real
+  organisms, avg niche size ~22.5, stability ~0.86, and the ONLY
+  lineage that ever grew past 3 niches (up to 6 observed).
+- **a-dominant** (every member's LECA core is System A): 14.5%, about
+  half the niche size (~11.1), capped at 3 niches in every sample
+  across both independent batches -- never grew larger.
+- **mixed** (both A-core and B-core niches cooperating in one
+  organism): 7.8%, rarest, least stable (~0.79) -- cross-lineage
+  cooperation is the exception, consistent with the architecture's own
+  rich-get-richer coupling dynamic found throughout the earlier
+  sexual-reproduction work.
+
+`classifyMorphotype` is tested against a fresh real sample (not just
+the recorded survey numbers) and reproduces the same qualitative
+pattern: b-dominant is the real majority, and averages a larger niche
+size than a-dominant, on an independently-generated 250-seed sample.
+
+Deliberately not named "plant" / "animal" in code: `core/types.ts`
+documents the channel names (`density`/`energy`/`cohesion`/
+`volatility`) as pre-physical and non-Earth-physics by design, so which
+metaphor (if any) to hang on "B-core" vs "A-core" is a worldbuilding
+choice for each world, not a fact the simulation asserts. What's real
+and asserted is the structural classification and its measured
+signature (size, stability, growth ceiling) -- the actual precondition,
+in this project's own posit -> plot -> revise method, for calling two
+organisms genuinely different kinds of thing.
+
+Open next steps, not yet done: this classifies ORGANISMS that already
+exist: it says nothing yet about reproduction, growth over in-world
+time, or how many distinct morphotypes a single world ends up hosting
+side by side (the survey pools organisms across many separate worlds,
+one per seed -- it hasn't yet asked whether one world can produce both
+a b-dominant AND an a-dominant organism together, which is really the
+question "biotic diversity within one world" asks).
+
+
+## Biodiversity within a single world: originZones vs. dispersalEvent (scripts/biodiversity-survey.ts)
+
+A separate question from the morphotype split above: not "what fraction
+of organisms, pooled across many worlds, are each type" but "does any
+ONE world end up hosting 2+ real organisms together, and if so, are
+they different morphotypes." A baseline check of ordinary (no zoning,
+no dispersal) worlds found this is almost as rare as sexual reproduction
+itself: of 176 worlds with any real organism, only 3 ever had 2+
+organisms, and only 1 had 2+ *different* morphotypes.
+
+Surveyed both single-run alternatives head to head for this specific
+property (any world with 2+ real organisms, classified by morphotype),
+first at N=1500 seeds each, then extended to N=6500 seeds each
+(resolution 70, zones margin=5, dispersal offset=20/tick=400):
+
+- **originZones**: 54 multi-organism worlds out of 6500 seeds (0.83%),
+  **12 with 2+ distinct morphotypes together**.
+- **dispersalEvent**: at the original N=1500 sample, 4 multi-organism
+  worlds and 0 with 2+ distinct morphotypes -- zero cross-morphotype
+  hits in that sample.
+
+originZones is the clearly better mechanism for biodiversity
+specifically, not just an equally-mediocre alternate path to sexual
+reproduction. Hypothesis (stated, not separately verified): zoning
+gives both lineages a symmetric, equal-footing start, while dispersal's
+second colony is founded from material scooped up near the first
+lineage's own basin, biasing it toward the same morphotype -- observed
+directly in an earlier dispersal example (seed 100), where both
+resulting organisms were a-dominant.
+
+**Richest candidate found: seed 2723** (originZones, margin=5,
+resolution=70) -- 3 real organisms, 2 distinct morphotypes (two
+a-dominant, one b-dominant), reaching sexual reproduction (distance
+15.95). This is the first world found combining BOTH a higher organism
+count (seed 703 had 3 organisms but all one morphotype) AND genuine
+cross-morphotype diversity (seed 1333 had 2 morphotypes but only 2
+organisms) together. Internal structure, confirmed via direct dump of
+the real computed glob/LECA/organism data (not narrated):
+
+- Organism 1 (a-dominant): 2 niches, sizes 12.0 and 10.0, avg stability
+  0.917 -- straddles the world's toroidal y-wraparound (y=0.8 and
+  y=68.3 on a 70-cell grid).
+- Organism 2 (a-dominant): 2 niches, sizes 9.0 and 11.0, avg stability
+  0.753.
+- Organism 3 (b-dominant): 2 niches, sizes 19.0 and 20.0, avg stability
+  0.772, spread radius 5.99 -- both the largest niches and the most
+  spread out of the three organisms, consistent with the general
+  b-dominant "larger and more spread out" pattern from the morphotype
+  survey above.
+
+Confirmed again via a direct `evolveOneRung` walk (same honesty
+discipline as every other candidate this session) that seed 2723 halts
+correctly at "sexual-reproduction" with no hidden further progress --
+calling the function again on the terminal state returns it unchanged.
+
+
+## Biodiversity survey, widened further (13,500 seeds total, originZones only)
+
+Extended the originZones survey from 6,500 to 13,500 seeds (margin=5,
+resolution=70) looking specifically for something that beats seed 2723
+(3 organisms, 2 morphotypes) on BOTH axes together. Honest result: no
+new candidate beat seed 2723's combined (organismCount x
+distinctMorphotypes) score of 6 -- it remains the top candidate after
+roughly 2x more seeds searched. Two notable runners-up, reported for
+what they are rather than reframed as new records:
+
+- **Seed 8494**: 4 organisms (new max organism count seen, beating
+  seed 2723's and seed 703's 3), but all 4 are b-dominant -- 1 distinct
+  morphotype, reaches sexual reproduction. Confirms higher organism
+  count and higher morphotype diversity are still not moving together;
+  the richest-count world found so far is also the least diverse.
+- **Seed 11941**: ties seed 2723's score (3 organisms, 2 distinct
+  morphotypes) but its triple is [b-dominant, mixed, b-dominant] --
+  the first candidate found that includes an actual "mixed" organism
+  (the rarest morphotype, 7.8% in the original survey) as one of its
+  multiple organisms, rather than two of the three single-lineage
+  types. Lower total biomass than seed 2723 (38.0 vs 40.5), so it
+  doesn't displace it by the tiebreak used here, but it's a materially
+  different kind of rich world (cross-lineage cooperation present
+  alongside lineage-pure organisms), not just a smaller duplicate.
+
+Across all 13,500 seeds: 123 multi-organism worlds total (0.91%), 23
+with 2+ distinct morphotypes (0.17%) -- both rates essentially
+unchanged from the 6,500-seed sample, consistent with these being
+real, stable (if low) rates rather than early-sample noise.
+
+
+## Reproduction — the first generative rung (src/biology/reproduction.ts)
+
+Every rung through sexual-reproduction.ts is RECOGNITION: a rule for
+detecting a pattern already present in computed field/glob data.
+"What does sexual reproduction actually produce" has no such pattern
+to detect -- `BiologyState` is just `{ rung: BiologicalRung }`, a
+single label with no genome or trait vector, and sexual-reproduction.ts's
+own comment already says plainly that it models no recombination or
+genetic exchange. `reproduction.ts` is the first rung that has to
+GENERATE new structure instead of finding it, and is documented as
+such rather than presented as another discovery.
+
+Design choices were made to follow existing precedent rather than
+invent new rules from nothing:
+
+- **Offspring material comes from the real contact point.**
+  `findSexualReproductionCandidates` already identifies the closest
+  pair of niches between the two encountering organisms -- this is
+  re-derived (not changed in the existing, already-tested detection
+  module) and used as the two literal parents, not an average over
+  every niche either organism has. Confirmed via a synthetic test that
+  an organism with one near niche and one far niche contributes only
+  the near one.
+- **Position**: the real toroidal midpoint of the two parent niches
+  (new `toroidalMidpoint` helper added next to `toroidalDistance` in
+  multicellular.ts), which wraps around a grid edge when that's the
+  shorter path -- the same path `toroidalDistance` itself would have
+  measured as the encounter distance. A naive `(a+b)/2` would place
+  some offspring on the far side of the grid from both parents whenever
+  the encounter happened across a wraparound edge; confirmed on seed
+  2723's own real encounter (parents at x=2.45 and x=56.68 on a 70-wide
+  grid -- naive midpoint x=29.6 is nowhere near either parent; the real
+  wrapped midpoint x=64.6 sits just past the larger parent, the correct
+  side).
+- **Size and stability**: plain arithmetic mean of the two parent
+  niches' own values -- no invented weighting, since nothing in the
+  data argues for favoring one parent over the other on those two
+  quantities.
+- **Core system**: inherits from whichever parent niche is LARGER,
+  mirroring leca.ts's own already-established "stronger signal wins"
+  rule for assigning coreSystem in the first place
+  (`coreA >= coreB ? "A" : "B"`) rather than a coin flip or a fixed
+  side. Ties break on stability, then deterministically on the lower
+  glob id -- confirmed via a synthetic test that flipping which parent
+  is larger flips which core system the offspring gets.
+
+Explicit scope limit, stated in the module comment: this produces an
+`Offspring` descriptor only. It is not inserted back into the live
+`OriginField`, doesn't re-run any IAS pipeline step, and isn't itself
+classified as a multicellular "organism" (it's one niche, not a
+group) or allowed to reproduce again. Feeding a produced offspring
+back into a continuing simulation is a separate next step, not done
+here.
+
+Applied to seed 2723's real (and only) sexual-reproduction candidate
+-- organism 2 (a-dominant, niches 17+21) meeting organism 3
+(b-dominant, niches 22+25) at distance 15.95 -- the actual computed
+result: contact niches are 21 (a-core, size 11) and 22 (b-core, size
+19); offspring is a single new niche at (64.6, 33.8), size 15.0 (avg
+of 11 and 19), stability 0.811 (avg of 0.727 and 0.895), core system B
+(niche 22's core, since it's the larger of the two parents). All 8 new
+unit tests pass (synthetic contact-point selection, core-inheritance
+direction, size/stability averaging, toroidal wraparound midpoint, and
+determinism on this exact real seed-2723 encounter); full suite is 69
+tests passing, clean typecheck.
+
+
+## Feeding an offspring back (src/biology/reproduction.ts, feedbackOffspring)
+
+A separate, explicit step from `produceOffspring`: `feedbackOffspring`
+appends the offspring as a real glob (fresh id = max existing id + 1)
+and a matching LECA candidate into a field/LECA pair, returning new
+copies (neither input is mutated). `shellSystem` is assigned as simply
+the opposite of `coreSystem` -- not a new invented rule, since every
+real LECA niche already satisfies `coreSystem !== shellSystem` by
+construction (leca.ts's own filter requires it), so this gives the
+offspring the one shape every real niche already has. Deliberately
+kept as a separate function from `produceOffspring` rather than always
+auto-committing: producing a descriptor and deciding to commit it to a
+continuing world are different choices.
+
+Applied to seed 2723's real (only) encounter, and reported here
+honestly rather than reframed as a success: **feeding the offspring
+back does not grow the population from 3 organisms to 4.** It reduces
+it to 2. The offspring is placed at the real toroidal midpoint of its
+two parent niches (21 and 22, one from organism 2 and one from
+organism 3) -- which puts it close enough, under the same proximity
+rule `groupIntoOrganisms` uses everywhere else, to bridge BOTH
+original parents into one single 5-niche organism (`[17,21,22,25,50]`)
+rather than standing apart as an independent third organism. That
+merged organism's morphotype is "mixed" (it now contains both A-core
+and B-core niches) -- organism 1 ([0,48], a-dominant) is untouched and
+stays separate. Re-running `findSexualReproductionCandidates` on the
+augmented field finds **zero** candidates: organism 1 isn't close
+enough to the newly-merged organism, so this doesn't open a second
+round of reproduction -- the lineage doesn't keep going from this
+particular encounter.
+
+Checked (not assumed) whether this bridging is a general guarantee of
+midpoint placement: it isn't. Before an encounter is even detected,
+the two parent niches must already be farther apart than
+`PROXIMITY_RADII_MULTIPLIER x (rA+rB)` (else they'd already be one
+organism) but no farther than `ENCOUNTER_RADII_MULTIPLIER x (rA+rB)`
+(the looser 2x threshold sexual-reproduction.ts uses). The offspring
+sits at exactly half that original distance, with its own radius set
+by the AVERAGE of the two parents' sizes -- and because radius scales
+as sqrt(size), an average-of-two-sizes radius is not generally large
+enough to guarantee bridging at the far end of that distance range
+(it depends on how unequal the parents' sizes are). Seed 2723 happens
+to bridge; a different encounter at the edge of the detectable range,
+with more size-mismatched parents, might not. Not yet tested across a
+wider sample -- worth doing before treating "reproduction merges its
+own parents" as a general property of this design rather than a
+single observed case.
+
+8 new tests cover `feedbackOffspring` (no mutation, fresh id
+assignment even with non-contiguous ids, correct glob/LECA shape,
+determinism, and the real bridging behavior confirmed via
+`groupIntoOrganisms` on a synthetic close-parents case). Full suite:
+75 tests passing, clean typecheck.
+
+
+## Bridging survey: is "reproduction merges its own parents" general? (scripts/bridging-survey.ts)
+
+Surveyed all 103 already-known sexual-reproduction seeds (found via
+the earlier biodiversity-survey.ts runs across seeds 0-13500,
+originZones margin=5) rather than blind-scanning fresh seeds, since
+the exact seeds that reach sexual reproduction were already recorded.
+For each, regenerated the real field, produced the offspring, fed it
+back, and checked whether the resulting group (via the ordinary
+`groupIntoOrganisms` proximity rule) includes niches from one parent,
+both, or neither:
+
+- **bridges-both**: 93/103 (90.3%) -- the offspring reconnects its own
+  two parent organisms into one, as seed 2723 did.
+- **joins-one-only**: 9/103 (8.7%) -- the offspring merges with one
+  parent organism but not the other, leaving two organisms total
+  (same count as before reproduction, not fewer).
+- **solitary**: 1/103 (1.0%) -- the offspring joins neither parent,
+  genuinely standing apart as an independent new organism (seed 7556).
+
+So seed 2723's outcome is the typical case, not a coincidence of that
+one seed -- bridging dominates heavily. What actually distinguishes the
+exceptions, checked directly rather than assumed: **encounter distance**
+is the dominant factor, more than parent size mismatch. Average
+original encounter distance was 21.46 for bridges-both, 25.81 for
+joins-one-only, and 33.21 for the single solitary case -- the closer
+to `ENCOUNTER_RADII_MULTIPLIER`'s upper bound the original two parents
+were, the less likely the offspring (sized as their average, midway
+between them) is to be close enough to reconnect with either. Parent
+size ratio also trends up for the exceptions (1.68 average for
+bridges-both vs. 2.17 for joins-one-only) but with more scatter than
+distance shows -- a highly size-mismatched pair at a short distance can
+still bridge, as several bridges-both cases with ratio > 2 confirm in
+the raw data.
+
+Open implication, not yet acted on: if the goal for a later rung is
+offspring that are more often genuinely new, independent organisms
+(closer to what biological "reproduction producing new population
+members" usually means) rather than a mechanism that overwhelmingly
+re-welds existing organisms back together, the current midpoint
+placement rule is working against that by construction -- it was
+chosen because it was the most neutral, least-invented choice
+available (see this file's earlier reproduction.ts entry), not because
+it was designed to produce separation. A placement rule that offsets
+the offspring to one side rather than sitting exactly between the two
+parents is the natural next thing to try, but hasn't been.
+
+
+## Offset-past-winner placement: a real alternative to midpoint (reproduction.ts)
+
+Added a second placement option to `produceOffspring`, via a new
+`options.placement` parameter ("midpoint" stays the default,
+unchanged -- confirmed via a test that omitting options produces an
+identical result to explicitly passing "midpoint"): `"offset-past-winner"`
+places the offspring by reflecting the LOSING parent (the one whose
+core system did not win) through the WINNING parent, via a new
+`toroidalReflect` helper added next to `toroidalMidpoint`. This isn't
+an independent new rule -- it reuses the exact winner/loser already
+computed for coreSystem inheritance, rather than adding a second,
+separate notion of "favored side." The result sits the same distance
+past the winner as the loser was before it, in the same direction.
+
+Re-ran the full 103-seed bridging survey with this placement instead
+of midpoint. The outcome distribution reverses almost completely:
+
+| outcome | midpoint | offset-past-winner |
+|---|---|---|
+| bridges-both | 93 (90.3%) | 1 (1.0%) |
+| joins-one-only | 9 (8.7%) | 58 (56.3%) |
+| solitary | 1 (1.0%) | 44 (42.7%) |
+
+Checked case-by-case (not just in aggregate) that this is a real
+per-seed reversal, not two unrelated distributions: of the 93 seeds
+that bridged under midpoint placement, 55 become joins-one-only and 37
+become solitary under offset-past-winner -- only 1 stays bridged. So
+the hypothesis from the bridging survey was correct: midpoint placement
+was a merge mechanism by construction, and moving the offspring to one
+side (grounded in the same winner computation already used for
+coreSystem, not a new invented criterion) makes standing apart as a
+new or partially-new organism the common outcome instead of the rare
+one. It's not a clean swap to "always solitary" -- 56.3% still join
+the winning parent's organism (the offspring lands close enough to the
+winner, by construction, since it's placed relative to it) -- but
+genuine independence (42.7%) goes from essentially never happening to
+nearly half the time.
+
+7 new tests (`toroidalReflect`'s own geometry, offset placement's
+distance/position relative to midpoint, that size/stability/coreSystem
+inheritance is unaffected by the placement choice, and that omitting
+`options` exactly preserves the old default). Full suite: 80 tests
+passing, clean typecheck.
+
+
+## Long-run check: no mutation, no drift, by design (not by sample size)
+
+Before running anything, checked the code directly: `reproduction.ts`
+has zero uses of randomness anywhere (`grep -n "Math.random|rng\."`
+returns nothing). `produceOffspring` is a pure function of its three
+inputs -- same candidate, same field, same LECA data always yields the
+exact same offspring. This matters for what follows: it means no
+amount of running the simulation longer can ever surface a mutation,
+because nothing in the design has an entropy source to produce one
+from. This was true before any test ran; the tests below confirm the
+consequence, not the premise.
+
+Extended the offset-past-winner multi-generation survey (previous
+entry) from 15 to 60 generations, and added morphotype-composition
+tracking at each generation, across the same 103 known seeds. Result:
+statistically identical to the 15-generation run (2.50 avg final
+organism count either way, 96.1% still reproducing at whichever cap is
+set, only 4/103 ever collapse to <=1) -- average generations run before
+stopping rose from 14.49 (at cap 15) to 57.74 (at cap 60), meaning most
+worlds genuinely ride the longer cap out rather than settling into a
+terminal "no candidates" state. But composition across all organisms,
+pooled over all 103 seeds, barely moves: b-dominant 85.8% -> 86.4%,
+a-dominant 10.1% -> 9.3%, mixed 4.1% -> 4.3% from generation 1 to the
+final generation. Only 2/103 seeds ever see a "mixed" organism appear
+where none existed at generation 1.
+
+The two findings explain each other, not two separate coincidences:
+the system settles into a STATIC REPEATING LOOP within the first 2-3
+generations (visible directly in individual trajectories -- e.g. seed
+703's organism count is 3 at generation 1 and stays exactly 3 through
+generation 15), where the same organisms keep re-encountering and
+producing the same *kind* of offspring indefinitely. Once a pair
+settles into a stable encounter pattern, nothing can perturb it,
+because variation was never wired into `produceOffspring` in the first
+place. Running longer doesn't surface drift because there is
+structurally nothing that could accumulate -- this is a design absence,
+not a sample-size problem, and it holds regardless of which placement
+rule (midpoint or offset-past-winner) is used.
+
+Open next step, not yet designed: if a later social-system rung needs
+genuine evolutionary variation rather than stable, repeated
+recombination of the same lineages, that requires adding an actual
+perturbation step to offspring traits -- a new ingredient, not a
+longer run of what exists. Consistent with how every other source of
+randomness in this engine already works, that perturbation should flow
+through `createRng`'s seeded child streams, not `Math.random()`, to
+keep the whole pipeline deterministic per-seed.
+
+
+## Genetics mode: real diversity and mutation (reproduction.ts, options.genetics)
+
+Direct answer to the gap the long-run survey surfaced: `produceOffspring`
+was a pure deterministic function with no entropy input, so no amount
+of running the simulation longer could ever produce variation. Added
+`options.genetics: { rng: RngStream, mutationMagnitude? }` as an
+opt-in mode (omitted = the exact original deterministic behavior,
+confirmed via a test) that makes offspring genuinely a function of
+*both* parents interacting probabilistically, not a fixed formula:
+
+- **coreSystem** is no longer "larger parent always wins". It's a
+  probabilistic draw weighted by each parent's own already-computed
+  size: `P(parent wins) = that parent's size / (sizeA + sizeB)`. A
+  bigger parent is still favored, proportionally, but no longer
+  guaranteed -- this is where real diversity comes from: the identical
+  two parents can now produce either core system. Checked directly
+  (not assumed) via a 400-trial test that the observed win rate lands
+  near the expected size-weighted probability (0.75 expected for a
+  30-vs-10 size pair; test asserts strictly between 0.6 and 0.9) and
+  is never deterministic (never hits exactly 0% or 100%).
+- **size and stability** are each an independently weighted blend of
+  the two parents (a random split, not always 50/50) plus a bounded
+  random perturbation -- the mutation. Flagged explicitly in the module
+  comment: unlike the core-system weighting (grounded in real size
+  data), the mutation's MAGNITUDE (default 0.15, i.e. +/-15%) is an
+  invented free parameter -- nothing in the data specifies a "correct"
+  mutation rate, and that is said plainly rather than dressed up as
+  derived. The blend DIRECTION is still grounded in real parent values;
+  only the perturbation's size is a judgment call.
+- All randomness flows through an `RngStream` the caller supplies, via
+  named child streams per decision (`rng.child("core-inheritance")`,
+  etc.) -- the same pattern every other source of randomness in this
+  project already uses, never `Math.random()`. Same rng seed always
+  reproduces the same offspring; different seeds from the identical
+  two parents produce genuinely different ones (confirmed directly: 30
+  different seeds against one fixed parent pair never collapse to
+  fewer than 6 distinct size/stability/coreSystem combinations).
+- **Placement is deliberately unaffected by genetics mode.** Offset-
+  past-winner still uses a deterministic, size-based "placement
+  winner" purely as a geometric anchor -- confirmed via a test that two
+  different rng seeds under genetics mode produce the identical
+  offspring position, only different traits. Where an offspring sits
+  and what it inherits are kept as separate concerns.
+
+Demonstrated on seed 2723's real (only) encounter: the original
+deterministic call always gives size=15.00, stability=0.811, core=B.
+Ten different rng seeds against the identical two real parent niches
+produced ten visibly different outcomes (size ranging 11.48-18.76,
+stability 0.658-0.878, core split 3xA/7xB across the ten draws --
+roughly tracking the real size-weighted expectation of parent B's
+19-vs-11 size advantage, ~0.63 expected P(B), 0.70 observed at n=10).
+
+7 new tests (default-unchanged, rng-seed determinism, cross-seed
+diversity, size-weighted core probability, bounds under mutation,
+mutation-magnitude actually changing variance, placement independence
+from genetics). Full suite: 87 tests passing, clean typecheck.
+
+Not yet done: re-running the multi-generation/bridging surveys with
+genetics mode turned on, to see whether population dynamics (which
+plateaued into a static repeating loop under the purely deterministic
+version) behave differently once each generation's offspring can
+genuinely vary.
+
+## IAS-grounded reproduction: three failed designs
+
+The motivating idea: instead of drawing an offspring's traits from an
+injected RNG stream (the `genetics` option above), could diversity and
+mutation come from the real substrate -- literally re-running Gray-Scott
+reaction-diffusion on data derived from the two parents, deterministically,
+with no RNG at all? This would be more consistent with the project's
+standing principle that a rung should recognize structure the substrate
+already computed, rather than invent a new rule state doesn't contain.
+Scoped to work at every generation (not just a real-niche encounter in
+generation 1), which meant offspring would need to carry forward enough
+of their own real-derived data to seed further reproduction.
+
+Three designs were tried, against seed 2723's own real sexual-reproduction
+candidate (niches of size 11 and 19, real distance 15.95, under this
+seed's own real params -- resolution 70, mutualCoupling true, interferenceKind
+"kill", originZones{count:2,margin:5}). All three are honest negative
+results, each with a different, concretely diagnosed failure mode -- not
+inconclusive shrugs.
+
+**Design 1: splice real field crops, hard edge.** Crop a small toroidal
+window of real channel data around each parent's niche (radius derived
+from the niche's own `size`, treated as a circle), paste the two crops
+side by side on an ambient-filled canvas (same side-by-side convention
+`dual-origin.ts` uses for composing two worlds, extended here to real
+channel grids rather than just glob positions), then run `step()`
+forward and re-individuate with a new exported `individuateChannels`
+(the exact same friction/region/persistence pipeline `generateOriginField`
+itself uses, not a second definition of "glob"). Result: regardless of
+how much ambient buffer separated the two crops (swept 2 to 32 cells),
+the composed grid fragmented into 11-19 mostly low-stability globs
+(mean stability 0.05-0.34) -- far more fragmented than any real world
+this project has seen. Diagnosis: the sharp discontinuity between real,
+already-formed pattern and perfectly flat ambient medium (U=1,V=0) at
+each crop's border registers as spurious cross-system friction in its
+own right, independent of gap size.
+
+**Design 2: splice real field crops, tapered edge.** Same as design 1,
+but each patch's outer rim (within its own margin, never touching the
+niche's real structure) is faded toward the ambient baseline before
+splicing, removing the sharp edge. Result: at taper width 1 cell,
+fragmentation persisted much as in design 1. At taper width >= 2 cells,
+System B's V field collapsed to ~0.00000 within about 50 steps, every
+time, regardless of gap. Traced directly: System B's own reaction
+(U*V^2, decaying against `killRate`) needs enough concentration to
+outpace its own decay; tapering pulled the patch's edge concentration
+below that threshold, and the whole patch decayed to the trivial fixed
+point rather than re-stabilizing. No taper width sat between "too sharp"
+and "too soft."
+
+**Design 3: re-stamp fresh disturbance patches from derived stats.**
+Abandoning real-grid splicing entirely: don't copy raw field data at
+all, just carry forward each parent's already-computed `size` (as a
+derived radius) and `dominantChannel`, and re-stamp a fresh circular
+disturbance patch (`stampDisturbancePatch`, the exact shape every
+world's own initial seeding, asteroid impacts, and dispersal events
+already use and already trust to ignite) at two positions on a fresh
+ambient canvas, under the dominant parent's own real params. This made
+"every generation" trivial to satisfy (a `GerminalPoint` -- radius,
+dominant channel, params -- is O(1) to carry forward, real niche or
+prior offspring alike), and sidestepped designs 1-2's splice-boundary
+problem entirely. But it surfaced a different, real problem: with the
+real one-way A-to-B coupling active (`feedModulation` from System A's
+energy field, `COUPLING_STRENGTH`), System B reliably collapsed to
+exactly zero regardless of stamp radius (tested 2-12) or how many
+stamps were clustered together (tested 1-8) -- confirmed, by testing
+System B's own params alone with no coupling, that B *can* sustain a
+pattern fine standalone (radius >= 3 plateaus at a real nonzero value);
+the coupling itself is what kills it when the patch is isolated and
+sparse. Turning the coupling off let both systems sustain, but then
+Gray-Scott's own pattern-forming growth spread each system across the
+*entire* 64-cell canvas over `DEFAULT_SIMULATION_STEPS` (2500, a number
+calibrated for a world already densely seeded with 6-12 patches across
+its whole area, not two sparse points on an otherwise-empty canvas),
+producing fragmented structure scattered everywhere, disconnected from
+either parent's actual position.
+
+**Where this leaves things.** Locality (structure staying near the real
+parents) and cross-system survival (both A and B remaining nonzero) kept
+trading off against each other across all three designs, and no setting
+found so far gets both. A fourth avenue -- coupling on, but a much
+shorter settle time than `DEFAULT_SIMULATION_STEPS`, tuned for this
+canvas's own sparser scale rather than reusing the full-world number --
+was identified but not tried. Rather than keep iterating alone, this was
+put to the user directly; the decision was to set IAS-grounded genetics
+aside for now and keep the RNG-based `genetics` option (already built,
+tested, and seed-reproducible) as the project's real mechanism for
+offspring diversity and mutation. The exploratory code for designs 1-3
+(a `channel-patch.ts` module) was deleted rather than left in the tree
+non-functional; `ias/index.ts`'s exports built for it
+(`deriveParams`/`deriveWorldParams`, `COUPLING_STRENGTH`,
+`PERSISTENCE_CHECK_STEPS`, `DEFAULT_SIMULATION_STEPS`,
+`individuateChannels`) were kept, since they are correct, independently
+useful, and would be the starting point for a future attempt (most
+promisingly, the untried fourth avenue above).
+
+## Multi-generation survey, genetics mode on
+
+Re-ran the same 103-seed, 60-generation survey as the deterministic
+long-run check above, with the RNG-based `genetics` option turned on
+(each generation drawing from its own child rng stream, seed ->
+"genetics" -> "gen-N", so each generation's draw is reproducible on its
+own but distinct from every other generation's). Compared directly
+against the existing deterministic 60-generation results file
+(apples-to-apples: same 103 seeds, same generation cap, same placement
+rule for the offset-past-winner comparison).
+
+**midpoint placement:** unchanged in substance -- 98.1% collapse to a
+single organism (vs 97.1% deterministic), average 1.83 generations
+before stopping (vs ~1.5 deterministic). Genetics mode doesn't rescue
+midpoint's collapse, which makes sense: that collapse is a geometric/
+positional consequence of where offspring get placed, not a trait-
+variation story, so varying the offspring's traits shouldn't be
+expected to change it.
+
+**offset-past-winner placement -- a real, mixed result, not a clean
+win:**
+
+|                              | deterministic | genetics on |
+|------------------------------|---------------|-------------|
+| collapsed to <=1 organism    | 3.9% (4/103)  | 6.8% (7/103) |
+| mean final organism count    | 2.505         | 2.359       |
+| final-count distribution     | {1:4, 2:48, 3:46, 4:5} | {1:7, 2:55, 3:38, 4:3} |
+| still reproducing at gen 60  | 96.1%         | 93.2%       |
+| morphotype mix, gen 1        | b=85.8% a=10.1% mixed=4.1% | same (shared starting state) |
+| morphotype mix, final gen    | b=86.4% a=9.3% mixed=4.3%  | b=82.7% a=9.5% mixed=7.8% |
+| seeds that newly developed a "mixed" organism | 2/103 | 8/103 |
+
+Genetics mode does NOT improve raw population growth or survival --
+if anything, both the collapse rate and the mean final organism count
+are very slightly worse than the deterministic default. The likely
+mechanism: the deterministic default always produces a dependable
+"fair average" offspring from a given parent pair, while genetics mode
+occasionally draws a smaller/weaker-than-average offspring by chance,
+and those unlucky draws don't appear to be offset by enough extra
+growth from lucky ones, at least across these 103 seeds.
+
+Where genetics mode DOES show a real, measurable effect is qualitative
+diversification: 4x as many seeds (8 vs 2) developed a genuinely new
+"mixed" morphotype organism that wasn't present at generation 1, and
+the population-wide mixed-organism share nearly doubled (4.1% to 7.8%,
+vs 4.1% to 4.3% under the deterministic default, which was already
+confirmed to be a near-static repeating loop). This is the kind of
+drift the deterministic version is structurally incapable of producing
+at all (zero entropy input, confirmed earlier by grep), so its presence
+here is a genuine, attributable effect of turning genetics on -- just
+not the population-growth effect one might have hoped for.
+
+## Fifth rung: sexual-reproduction -> sapience
+
+Built sapience.ts and wired it into evolveOneRung. The design question:
+every earlier rung's criterion is a one-shot structural snapshot of the
+static origin field (do enough of the right niches exist, close enough
+together); sexual-reproduction is already the hardest such snapshot in
+this chain, so a "sapience" criterion built the same way (just demand
+an even bigger/rarer static arrangement) would be arbitrary -- there's
+no principled stopping point for "how much bigger."
+
+What's genuinely different about sexual-reproduction is that it's a
+precondition for something that can HAPPEN, not just a pattern that IS.
+So sapience's criterion is process-based, not snapshot-based: run this
+world's own real reproduction machinery (produceOffspring +
+feedbackOffspring, the same pair every multigen survey this project has
+run uses) forward for up to 10 generations -- generous headroom past
+the empirically-confirmed point (2-3 generations) where offset-past-winner's
+outcome is already decided and stays flat -- and check whether the
+organism count actually grew beyond its starting value. Placement is
+hardcoded to "offset-past-winner" (the one rule shown not to collapse
+populations) and genetics mode is left off (shown, in the survey just
+above, not to help population growth here). Neither is configurable:
+a rung's criterion has to be one fixed rule, same as
+PROXIMITY_RADII_MULTIPLIER being a constant, not a parameter.
+
+**A real design flaw, caught before shipping, not after.** The first
+version of this criterion used a fixed absolute bar: "reached >= 3
+organisms," reasoning that sexual-reproduction already guarantees 2
+organisms, so 3 would be the smallest count that actually tests whether
+reproduction added something. That reasoning quietly assumed every
+world reaches sexual-reproduction with EXACTLY 2 organisms. Checked
+directly against this project's own 103-seed survey data before
+shipping: 11 of 103 seeds already start the rung at 3 or more organisms
+with zero reproduction having occurred -- seed 2723, this project's own
+richest known biodiversity candidate, is one of them (starts and stays
+flat at exactly 3 organisms for all 15 generations surveyed, per the
+earlier biodiversity-survey entries). A fixed ">= 3" bar would have
+credited all 11 of those seeds with "reaching sapience" from
+pre-existing structure alone -- precisely the "mere contact" this rung
+exists to rule out. Fixed by comparing each world against its OWN
+starting organism count instead of a shared absolute number:
+`reached = finalOrganismCount > startingOrganismCount`. Re-verified
+against seed 2723 directly (now correctly `reached: false`, since
+3 -> 3 is no net growth) and added as a permanent regression test
+(sapience.test.ts).
+
+**Real numbers, 103 known sexual-reproduction seeds, offset-past-winner,
+10-generation cap:** 45/103 (43.7%) reach sapience -- a substantial
+minority, not a rubber stamp and not a wall, consistent with every
+earlier rung's own "most worlds fail the next one, but not all" pattern.
+Of the 11 seeds that already start at 3+ organisms, 8 are correctly NOT
+marked reached (no net growth past their starting count) and 3 do show
+further real growth beyond their already-elevated starting point and
+are correctly marked reached.
+
+What this rung does NOT claim: nothing here models cognition,
+communication, tool use, or culture -- what's asserted is strictly
+demonstrated reproductive succession under a world's own real dynamics,
+in the same deliberately narrow spirit as every earlier rung
+(multicellular.ts: "the structural precondition for coordination, not
+coordination itself"). A sapient, story-telling lineage remains the
+project's eventual goal, not a claim this rung makes about what it has
+found. Nothing is designed past sapience yet -- there is no further
+value in BiologicalRung to stub.
+
+## Organism drives (biology/drives.ts)
+
+Per the user's own framing: before asking whether organisms develop
+abstract thought through interaction, there has to be something
+concrete answering "which way would this organism's own needs point it
+right now" -- not an invented want-list, but a direct read of what
+already explains, elsewhere in this project, whether a region grows,
+decays, or gets absorbed. `computeDrive(organism, field, lecaCandidates)`
+is a pure, stateless function returning that, broken into three
+independently-inspectable components:
+
+1. **Sustenance** -- the organism's own LECA core system (A or B,
+   already computed) determines which two real channels
+   (`SYSTEM_A_CHANNELS`/`SYSTEM_B_CHANNELS`, luca.ts) locally sustain
+   it; sustenance is the real toroidal finite-difference gradient of
+   those channels at each member's own position, summed size-weighted
+   across members. Grounded directly in an empirical finding from the
+   IAS-grounded-genetics investigation above: regions really do decay
+   to the ambient state when their own sustaining channel concentration
+   drops below a threshold, so "which way is more of my own channel"
+   is a real, not hypothetical, need. A "mixed" organism's members can
+   genuinely disagree (some A-core, some B-core) and are left to
+   actually partially cancel rather than special-cased. Only computed
+   when the field carries real channels (a true `OriginField`); an
+   `AugmentedField` from `feedbackOffspring` has none, so this
+   component is explicitly `undefined`, never zeroed or estimated, in
+   that case.
+
+2. **Integrity** -- stability has no meaningful spatial gradient (it's
+   a property of a whole individuated region, not a per-cell field), so
+   this is deliberately not "gradient-following." What is grounded: an
+   organism with uneven stability across its members has a real
+   direction -- toward its own most stable member, away from its least
+   stable -- with magnitude exactly equal to the organism's own
+   restlessness (`1 - avgStability`), not the raw inter-member
+   distance. An organism whose members are equally stable gets exactly
+   zero integrity drive (a real, observed case: seed 235's second
+   organism below).
+
+3. **Social** -- reuses `findSexualReproductionCandidates` directly
+   rather than inventing a second, separate proximity check. An
+   earlier draft used its own organism-centroid-based distance/radius
+   threshold, which was a mismatch with the real criterion
+   (sexual-reproduction.ts checks the closest *niche* pair between two
+   organisms, using each niche's own radius, not an organism-level
+   aggregate) and could diverge from it in either direction -- caught
+   and fixed before shipping. A further realization while fixing it:
+   every pair `findSexualReproductionCandidates` returns is already, by
+   that function's own definition, "close enough to plausibly
+   interact" -- there is no further subset of "nearby but not a
+   candidate" to split on (an earlier draft tried to split attraction
+   vs. repulsion on exactly that distinction, which turned out to be
+   vacuous). The only real asymmetry left is size, reusing the same
+   comparison `produceOffspring`'s own winner/loser rule already treats
+   as significant: repel from a larger real-encounter-range neighbor
+   (avoid being the structurally disadvantaged side), attract toward a
+   same-or-smaller one (the only way this organism's own reproduction
+   can happen at all).
+
+**Honest finding from real seeds** (235, 2723, 229, 1731; full values
+in drives.test.ts for seed 235): sustenance magnitude is consistently
+tiny (0.0002-0.022) next to integrity (0-0.26) and social (0-4.55).
+This makes physical sense rather than signaling a bug: a LECA niche
+exists where it does *because* it already sits on a locally
+stable/high-concentration region of its own sustaining channel -- the
+gradient right at an existing niche's own position is naturally close
+to flat. Sustenance would matter more for a position *between* niches,
+which this function doesn't yet evaluate (see below).
+
+**A real design flaw caught before shipping** (not a user correction):
+the first version of the social drive used a separately-invented
+organism-centroid proximity check instead of reusing
+`findSexualReproductionCandidates`'s own niche-pair-based criterion,
+and treated "is a reproduction candidate" as a distinct condition from
+"is nearby" when, given how encounter range actually works, the two
+are the same thing. Both were caught and fixed by re-reading
+sexual-reproduction.ts's actual distance computation before writing
+tests, not by running the code and noticing wrong output -- a check
+made before relying on an assumption, the same discipline this
+session's sapience.ts fix (seed 2723) used after an assumption had
+already been shipped.
+
+**What this does NOT do: move anything.** `computeDrive` answers
+"which way would this organism's own needs point it right now," not
+"where does it end up after one more tick." It is evaluated once, at
+an organism's current real position; nothing in this project has a
+notion of a niche's position actually updating over time in response
+to a drive. Building an actual position-updating, multi-tick agent
+loop on top of this -- and then surveying how organisms develop
+differently depending on which drive dominates, per the user's own
+framing of "seeing how they interact... over time" -- is a separate,
+larger architectural decision (does a niche's position in the channel
+grid get treated as movable at all) that has not been made yet.
+
+## Emergent drives: a multi-tick movement/interaction loop (biology/emergence.ts)
+
+Per the user's own framing: "once the entities have the biological
+ability for abstract thought, we have to see if they develop it...
+by seeing how they interact with each other and their environment."
+drives.ts answers "which way does this organism's own needs point it
+right now" for a single still snapshot; `simulateEmergence` is the
+multi-tick loop that was explicitly left undone when drives.ts
+shipped -- it lets a drive accumulate into real movement, lets
+organism membership change as a real (not scripted) consequence of
+that movement, and triggers real reproduction via the same already-
+tested `produceOffspring`/`feedbackOffspring` machinery `checkSapience`
+uses, so "which drive dominates" can be checked against what actually
+happens to an organism rather than just measured once.
+
+**What moves, and what doesn't.** Each tick: every organism (>=2
+members) gets one `computeDrive` call; all of its member globs are
+translated the same fixed distance in that one direction, as a rigid
+body (an organism's own internal member geometry doesn't reshape
+itself); `groupIntoOrganisms` is then re-run from scratch on the new
+positions, so merges and splits are a genuine emergent consequence of
+movement, not scripted; `findSexualReproductionCandidates` is checked
+on the new positions, and exactly one reproduction event runs if any
+candidate exists (same one-per-tick precedent `checkSapience` already
+set). A glob's size, stability, dominantChannel and LECA coreSystem are
+carried forward FIXED as it moves -- they are never re-derived from
+the frozen real channel grid at its new position. This is a deliberate
+scope boundary, not an oversight: re-running the real elevation/
+friction-based LUCA/LECA detection against an arbitrary moved position
+is exactly the "is a synthetic position real" question the
+channel-patch.ts investigation already found fragile and inconclusive,
+and the channel grid itself is never re-simulated here (no Gray-Scott
+stepping happens in this loop at all). Only sustenance's gradient READ
+is genuinely live each tick (it just samples the frozen grid at the
+glob's current cell via finite differences, which needs no detection
+logic). An offspring's own traits are whatever `produceOffspring`
+derived at its creation, permanently -- the same precedent
+reproduction.ts already set for offspring in general.
+
+**Two free parameters, both flagged rather than dressed up as
+derived.** `DRIVE_STEP_SIZE = 1`: a drive's direction is trustworthy
+(built entirely from already-grounded quantities), but its raw
+magnitude mixes units with no shared physical scale (a channel
+gradient, a 0-1 restlessness scalar, a size ratio) -- there is no
+principled conversion from that magnitude to "cells per tick," so this
+is a flat, modest, explicitly undeeded choice. `EMERGENCE_TICK_CAP`:
+set from a real 103-seed sweep (below), not guessed.
+
+**Real survey, 103 known sexual-reproduction seeds, tick cap 150**
+(scripts/emergence-survey.ts, scripts/emergence-survey-results.json):
+
+| | result |
+|---|---|
+| organism count still changing (never hits 0) by tick 150 | 100% (expected -- see below) |
+| collapsed to <=1 organism by tick 150 | 91.3% (94/103) |
+| net grew past its own starting organism count | 1.0% (1/103) |
+| had at least one real reproduction event | 99.0% (102/103) |
+| total reproduction events across all 103 seeds | 5002 |
+| dominant-drive organism-ticks: sustenance / integrity / social | 421 / 11171 / 10434 |
+| last tick organism count actually changed: p50 / p90 / p99 / max | 33 / 85 / 139 / 140 |
+
+**Honest reading, not forced into a tidy story:**
+
+- A shorter run (60 ticks) looked much less collapse-prone (67.0%
+  collapsed, 5.8% net grew) -- simply because most seeds hadn't
+  finished collapsing yet. The true long-run picture, confirmed by
+  re-running at 150 ticks, is that the overwhelming majority of real
+  worlds eventually merge down to a single organism: nothing in this
+  version of social drive opposes continued convergence once two
+  same-system-favoring organisms are already attracting each other
+  (the synthetic test `emergence.test.ts`'s own symmetric-fixture case
+  demonstrates this directly and simply). Net population *growth* is
+  rare (1%) even though reproduction itself is nearly universal (99%)
+  -- most reproduction events are a step on the way to eventual
+  re-merging, not a lasting increase.
+- "Still changing at tick 150" is 100% not because nothing ever
+  settles, but because a single surviving organism's position keeps
+  drifting forever under its own residual drive -- there is no
+  stopping condition for that in this design, and there doesn't need
+  to be one for `EMERGENCE_TICK_CAP` to be well-justified: the
+  `lastChangeTick` distribution (when organism COUNT, not position,
+  last changed) is what actually matters, and it has settled for the
+  overwhelming majority of seeds well before the cap (p99 = 139 of
+  150).
+- Social dominates early in a trajectory (when organisms are still
+  distinct and close enough to attract or repel each other); integrity
+  edges ahead of social only once the run is taken out to 150 ticks,
+  consistent with most organisms having already collapsed down to one
+  by then, at which point social goes to zero (nothing else nearby)
+  and only an organism's own internal stability imbalance is left to
+  move it. Sustenance is consistently negligible (421 organism-ticks
+  out of ~22,000 total) across the whole run, not just at a single
+  snapshot -- the same finding drives.ts's own real-seed demonstration
+  already showed, now confirmed to hold across time as well: a LECA
+  niche already sits near a local peak of its own sustaining channel,
+  so its gradient stays close to flat wherever it happens to wander
+  with the identity it was born with.
+
+**What this does NOT do:** let an organism's channel-affinity identity
+(coreSystem) drift as it migrates into different real territory, or
+re-simulate the channel grid itself. Both are plausible further
+extensions, deliberately not attempted here, for the same reason this
+whole project has treated synthetic/un-detected positions with
+suspicion since the IAS-grounded-genetics investigation above.
+
+## Looking at drives directly in the "good candidate" seeds (survivors of the collapse)
+
+The 103-seed survey above found that 91.3% of real worlds eventually
+collapse to a single organism. The 9 that didn't -- plus `recordDrives`
+(an opt-in `simulateEmergence` option added for this investigation,
+carrying a full per-organism drive breakdown each tick instead of just
+aggregate dominant-drive counts) -- make it possible to see *why* they
+didn't, rather than only that they didn't.
+
+**A real, coherent mechanism, not a bug:** in every one of these 9
+seeds, one organism accretes nearly every reproduction event tick
+after tick (several reach 100+ members by tick 150) while a separate
+small organism (2-3 members) stays essentially unchanged in size.
+Tracing the actual social-drive terms explains this directly from
+rules already documented above, not a new one:
+
+- The small organism sees the big one as `otherSize > mySize` ->
+  repulsion (flee).
+- The big organism sees the small one as `otherSize < mySize` ->
+  attraction (approach, a safe reproduction opportunity) -- same rule,
+  opposite side.
+- Both move the same fixed `DRIVE_STEP_SIZE` per tick (direction only
+  is grounded, see above), so if the big one is chasing in the same
+  direction the small one flees, the GAP between them does not grow
+  from speed alone.
+- Critically, the big organism's own *radius* --
+  `sqrt(totalSize / pi)`, which already determines its real encounter
+  threshold in `findSexualReproductionCandidates` -- grows as it
+  accretes more members. Its real "catchment" radius widens every time
+  it reproduces, which is exactly the condition under which it
+  reproduces again. Once an organism starts winning more reproduction
+  events than it loses, its own growing mass makes it structurally
+  easier, not harder, to keep catching the organism fleeing it. 7 of
+  the 103 surveyed seeds (6.8%) show this taken to its extreme: a
+  reproduction event on literally every one of the 150 ticks, with the
+  small organism never escaping.
+
+**One real escape, not a contradiction of the mechanism:** seed 4988
+is the single seed (of 103) that net-grew past its own starting
+organism count. Its drive trace shows exactly one reproduction event
+(around tick ~140, after ~140 ticks of the same accretion dynamic
+above) landing its offspring far enough from the accreting giant to
+survive as a genuinely separate third organism, rather than being
+immediately re-absorbed next tick the way most such events are. This
+is consistent with `produceOffspring`'s own "offset-past-winner"
+framing (reproduction.ts): landing outside both parents' proximity
+range is "more likely, not guaranteed" -- here it is a rare event (1
+success in roughly 150 x 9 = ~1350 opportunities across the
+non-collapsing seeds alone), not a designed outcome.
+
+**A real property of the social metric worth flagging, confirmed not
+to distort movement in these cases:** `social.magnitude` is not
+normalized against the size ratio it carries (`ratio = otherSize /
+mySize`, unbounded as the gap grows) -- traced values reach into the
+tens in several of these seeds (up to ~71 for seed 11488 by tick 149).
+This looks alarming in isolation, but for the common two-organism case
+it does not distort the actual movement: with only one other organism
+in range, the net social vector is `sign * unitVector * ratio`, a
+positive scalar multiple of a single direction, which normalizes back
+to exactly that direction regardless of how large `ratio` gets --
+confirmed directly from the code, not assumed. Where it DOES matter is
+in combination with the other two components: a large ratio can make
+social overwhelmingly dominate the organism's *net* direction over
+sustenance/integrity's much smaller values, which is the documented,
+intended behavior of a drive built as a plain vector sum, not a flaw
+introduced here -- but it is worth remembering when reading
+`dominantDriveCounts` that "dominant" can mean "100x the runner-up,"
+not merely "slightly ahead of it."
+
+## Correction: none of the "good candidate" worlds actually persist -- 150 ticks was just too short to see it
+
+The previous section treated the 9 seeds that hadn't collapsed by tick
+150 as genuinely promising, and seed 4988 (the only net-grower) as a
+standout. Running them further (scripts/long-run-probe.ts, tick caps
+up to 2000) shows this was premature: **every one of the 9 eventually
+collapses to exactly 1 organism too.** Seed 4988 itself collapses by
+around tick 200 -- barely 50 ticks past where the earlier survey had
+stopped looking. The real distinction between these 9 seeds was never
+"escapes collapse vs. doesn't" -- it was only ever "collapses slowly
+vs. quickly," and 150 ticks happened to land inside that slow tail for
+exactly these 9.
+
+Two of the nine (seeds 3005 and 11488) are the genuinely slowest: both
+were still reproducing on literally every tick at the 600-tick mark
+(the self-reinforcing accretion/pursuit dynamic documented above,
+running longer than in any other seed), and did not collapse until
+somewhere between ticks 692 and 1200. That is still a collapse, not a
+different outcome -- just a much longer-lived instance of the same
+mechanism.
+
+**Honest conclusion:** within the current design -- fixed
+`DRIVE_STEP_SIZE`, a social drive with no force that gets stronger as
+organisms separate, and an encounter radius that grows with an
+organism's own accreted mass -- nothing observed so far reaches a
+genuinely stable multi-organism configuration. The pursuit dynamic
+either resolves quickly (most seeds) or slowly (these 9), but always
+resolves toward one organism, because nothing in the social drive's
+current rules opposes it indefinitely: repulsion only pushes at a
+constant rate, while the pursuer's reach grows with its own success.
+A real stable equilibrium would need something this design does not
+currently have -- e.g. a repulsion term that strengthens as organisms
+get closer (not just a fixed per-tick step regardless of distance), or
+a cap on how much an organism's own mass can widen its encounter
+reach. Neither has been built; this is a documented gap, not a claim
+that one is needed -- the next direction is the user's call, not an
+assumption to build on unasked.
+
+## massInertia: chasing the gap -- a real delay, not a fix (biology/emergence.ts)
+
+The documented gap above (nothing persists indefinitely; a pursuing
+organism's reach grows with its own accreted mass while its speed
+stays flat) suggested a concrete, grounded intervention: make an
+organism's own already-computed radius govern its *speed* too, not
+just its *reach* -- `massInertia` option, `DRIVE_STEP_SIZE /
+organismRadius` instead of a flat `DRIVE_STEP_SIZE` for everyone. It
+touches nothing else: `computeDrive`'s own direction/magnitude output
+is unchanged (confirmed directly, not assumed -- see
+`emergence.test.ts`), and the real reproduction-eligibility threshold
+(`findSexualReproductionCandidates`'s own radius formula) is untouched.
+
+**On the 9 known slow-collapse seeds (run to 300 ticks), a genuinely
+mixed result, not a clean win:** 5-6 of the 9 showed inertia clearly
+delaying or preventing collapse within the window, as the mechanism
+predicts. One (seed 3005) showed the *opposite*: it collapsed *faster*
+with inertia (tick 138) than without it (still unresolved at tick
+300) -- slowing the pursuer changed the exact trajectory geometry
+enough to produce a qualitatively different, not merely slower,
+outcome. Two showed no visible difference either way. This was
+reported as-is rather than only the favorable cases, consistent with
+how the earlier "9 survivors" overclaim was itself a selection-bias
+mistake this project had just finished correcting.
+
+**Full 103-seed survey, the real test (not cherry-picked seeds):**
+
+| tick cap | collapsed to <=1 (no inertia, baseline) | collapsed to <=1 (massInertia) | net grew (no inertia) | net grew (massInertia) |
+|---|---|---|---|---|
+| 150 | 91.3% (established baseline) | 35.0% | 1.0% (established baseline, measured at 150 only when first run) | 5.8% |
+| 400 | (not re-run) | 51.5% | (not re-run) | 2.9% |
+
+**Honest conclusion:** `massInertia` is a real, substantial, measured
+*delay* -- cutting the 150-tick collapse rate from 91.3% to 35.0% is
+not a rounding error. But the collapse rate keeps climbing as the tick
+cap is extended (35.0% -> 51.5% from 150 to 400 ticks) and the net-
+growth rate keeps eroding in the same direction it did for the
+baseline mechanism (5.8% -> 2.9%) -- the exact same shape of finding
+that already corrected the original "9 survivors" overclaim. The
+mechanistic reason to expect this is direct: inertia slows a pursuing
+organism's speed by `1/radius`, but its reach still grows by
+`sqrt(size)` without any ceiling, and size itself grows without bound
+through repeated reproduction -- slowing the chase does not remove the
+asymmetry that was causing it, it only stretches the timescale over
+which that asymmetry plays out. Whether every seed eventually collapses
+under `massInertia` too, the way all 9 "survivors" did under the flat-
+speed baseline, was not run out far enough to confirm (400-tick,
+103-seed surveys already cost several minutes; the individual-seed
+checks that go further get expensive fast once member counts climb
+into the hundreds) -- this is reported as a genuinely open question,
+not resolved in either direction, rather than extrapolated past what
+was actually measured.
+
+## liveField: letting sustenance read off a genuinely moving field (ias/index.ts keepLive, biology/emergence.ts liveField)
+
+The user asked directly: "do you think we can tweak the IAS to give us
+entities that have real drives" -- i.e. is sustenance (biology/drives.ts)
+genuinely emergent from the IAS's own continuous process, or just a
+formula read off a frozen snapshot of it? Until now, every call site
+froze `channels` forever at generation time; nothing downstream ever
+re-stepped Gray-Scott.
+
+This is NOT a repeat of "IAS-grounded reproduction: three failed
+designs" above. That investigation tried to bootstrap NEW structure on
+small, derived/cropped canvases outside the scale this physics was
+tuned for, and failed two distinct ways (fragmentation, or System B
+collapsing to zero). This instead keeps stepping the SAME full-
+resolution, already-settled field the world itself already is -- the
+exact state `PERSISTENCE_CHECK_STEPS` already proves stays stable for
+500 further real steps under its own real coupling. Continuing it
+further is the same kind of step already trusted, not a new one.
+
+**What was built.** `generateOriginField`'s new `keepLive` option
+(default off, fully additive -- confirmed by test that `channels`/
+`globs` are byte-identical with or without it) returns a `live` handle:
+`channels` (a live getter, re-read fresh after every step since
+`step()` replaces arrays rather than mutating them) and `step()`
+(advances System A/B one more real timestep under the field's own real
+mutualCoupling/interferenceKind). It resumes from the point AFTER the
+persistence check (more settled than the detection-time snapshot
+`channels` holds, not less) and deliberately does not carry forward
+satellite/asteroid/dispersal scheduling -- only the ongoing real
+coupling dynamics every world already runs. `simulateEmergence`'s new
+`liveField` option (also default off) steps it once per emergence tick
+and reads sustenance off whatever it currently holds, instead of the
+frozen snapshot.
+
+**Confirmed real, not just plumbing.** Direct inspection
+(scripts/live-field-debug.ts) across five real seeds shows sustenance's
+own dx/dy/magnitude numerically differ between a live and a frozen
+field for the same organism at the same tick -- e.g. seed 601 organism
+1: frozen magnitude 0.00387, live 0.01060, a real direction change, not
+noise at the float-precision floor.
+
+**Honest finding: no detected macro-level effect yet.** A 14-seed
+survey (seeds with >=1 real organism, 60-tick horizon) found 0/14
+diverged in organism-count trajectory between liveField and frozen.
+The mechanism is real but doesn't yet visibly change anything at the
+level this project has been measuring (merges, splits, reproduction
+timing). The likely reason, diagnosed rather than assumed: an
+organism's position is, by construction, inside a glob that was
+selected for persistence -- i.e. the part of the field *least* likely
+to have changed between detection time and now. Combined with
+sustenance already being the smallest-magnitude drive component by a
+wide margin next to integrity/social (see "Organism drives" above),
+a real but small change to the smallest input, probed at the most
+stable location, is not expected to flip which tick a proximity
+threshold gets crossed within a 60-tick horizon. Not run further than
+60 ticks or more seeds yet -- whether a longer horizon or more seeds
+would surface any divergence is open, not ruled out, just not found so
+far.
+
+**Where this leaves the user's question.** Step 1 (read sustenance off
+a live field) is built, tested, and empirically inert at the macro
+level so far -- a real mechanism with no yet-detected consequence. The
+harder half of "real drives" -- organisms actually perturbing the field
+back (consumption/depletion) -- is still untried, and is the part that
+structurally resembles the three failed designs' risk profile (a
+local, repeated perturbation to an established pattern), not this
+step's low-risk one.
+
+## Targeted liveField check: the effect IS real where it should be, but it's still just a delay (scripts/liveField-targeted-survey.ts, scripts/live-long-run-probe.ts)
+
+Follow-up to the "no detected macro-level effect" finding above. Instead
+of arbitrary seeds, this targeted the 10 real seeds (from
+scripts/emergence-survey-results.json, the canonical 103-seed frozen-
+channel survey) where sustenance was ALREADY the dominant drive
+component at least once -- exactly where the earlier diagnosis said a
+real-but-small sustenance change should be most likely to matter, since
+it isn't swamped by integrity/social there.
+
+**Result: 5/10 diverged in organism-count trajectory by tick 150**
+(versus 0/14 for arbitrary seeds) -- confirming the diagnosis. This is
+a genuinely different, more informative result than the broad survey,
+not a bigger sample of the same null finding.
+
+**But checked out further (tickCap 800), all 5 still collapse to
+exactly 1 organism, same as their frozen counterparts** -- seed 10076
+looked the most dramatic at tick 150 (frozen collapsed by tick 41,
+live still at 2 organisms) but by tick ~400 it collapses too; seed 4988
+collapses at ~300 instead of ~200. One seed (10842) even collapsed
+*faster* under liveField (fewer total reproductions, 105 vs 126) --
+not a uniform direction of effect. This is the exact same character as
+massInertia's own finding above: a real, measurable delay in some
+cases, never an escape from the collapse dynamic, in either mechanism
+tried so far.
+
+**Performance note, not yet a blocker:** stepping Gray-Scott live costs
+real time -- 2000 ticks on a 70x70 field took ~16s with liveField
+versus ~1.2s frozen in one run. Fine for investigation scripts; would
+matter for anything realtime.
+
+**Where this leaves things.** Two independently-built mechanisms
+(massInertia: speed scales with mass; liveField: sustenance reads a
+moving field) each produce a real, measurable delay to the same
+collapse, never a stable multi-organism equilibrium. That's two
+separate pieces of evidence for the same conclusion, not one. The
+collapse dynamic itself (fixed-rate repulsion vs. a pursuer's reach
+growing with accreted mass -- see "Correction" entry above) has not
+yet been directly addressed by either; both acted on speed/signal
+strength, not on the actual mechanism that lets mass keep outgrowing
+repulsion. The two structural fixes flagged back when the gap was
+first found -- repulsion that strengthens with closeness, or a cap on
+how much accreted mass can widen an organism's encounter reach --
+remain untried.
+
+## Structural fix attempt #1: closeness-scaled social force -- negative result, a new failure mode, not a fix (drives.ts DriveOptions.closenessScaledSocial, emergence.ts closenessScaledSocial)
+
+The first of the two structural fixes flagged in the liveField entry
+above. Diagnosis, confirmed directly in code: social's repulsion/
+attraction magnitude (computeSocial) was `ratio` (relative size) alone
+-- completely blind to actual distance, as long as a pair is inside
+real encounter range at all. A fleeing smaller organism gets the exact
+same push whether it just entered range or is already nearly caught.
+Both massInertia and liveField only ever delayed collapse because
+neither touched this.
+
+**What was built:** `closenessScaledSocial` (opt-in, default off,
+every prior test/survey number unchanged -- confirmed by running the
+existing 21 drives.test.ts/emergence.test.ts tests unmodified).
+Multiplies the existing size-ratio magnitude by `closeness = contactSpan
+/ candidate.distance`, where `contactSpan` is built from the SAME
+ENCOUNTER_RADII_MULTIPLIER threshold that already gates candidacy
+(re-exported from sexual-reproduction.ts for this specific reuse, not
+an invented new distance scale) and `candidate.distance` is the real
+measured closest-niche-pair distance findSexualReproductionCandidates
+already computes. closeness ~1 at first candidacy, grows above 1 (un-
+bounded) as a pair actually closes in.
+
+**Result, run on the same 103-seed canonical list out to 800 ticks
+(scripts/closeness-social-check.ts):** 93/103 collapse to exactly 1
+organism, unchanged from baseline -- for the large majority this force
+law change made no qualitative difference at all.
+
+**The other 10/103 do NOT collapse -- but inspection
+(organismDrives/recordDrives on real seeds 887, 3005, 3156, 9063,
+11488, 11649, 11669, 12509, 12860, 13437) shows this is not stable
+persistence.** In every one, one organism's exact member-glob-id set
+stays completely frozen tick after tick (e.g. seed 887's smaller
+organism: literally `[10, 14]`, unchanged for 30+ ticks) while the
+other organism accretes exactly one new member every single tick,
+unbounded (`totalReproductions` is exactly `tickCap` -- reproduction
+fires every tick, never more, never less). The closeness-scaled force
+found a standoff distance where attraction and repulsion exactly
+balance each pair into a fixed orbit: close enough to keep registering
+as a reproduction candidate every tick, never close enough (or with
+the right dynamics) to actually merge. This is a numerical fixed point
+of the new force law, not a biologically meaningful equilibrium -- the
+"surviving" organism never stops growing (hundreds of members
+projected over a full run) and the "surviving" pair partner never does
+anything at all.
+
+**Verdict: this specific fix does not work.** It doesn't prevent
+collapse for the large majority, and where it changes the outcome at
+all, it replaces bounded collapse with unbounded, computationally
+worse runaway growth locked to a frozen partner -- arguably a worse
+outcome than honest collapse, not a better one. Left in the codebase
+as a documented, off-by-default, tested characteristic (not deleted --
+future-self might want to look directly at WHY this fixed point exists
+rather than just avoiding it), but this is a closed, negative result,
+not a step toward stable multi-organism populations. The second
+flagged candidate (a cap on how much accreted mass can widen an
+organism's encounter reach, rather than changing repulsion's strength)
+remains untried.
+
+## Structural fix attempt #2: aggregate-reach candidacy -- same negative result, different shape (sexual-reproduction.ts FindCandidatesOptions.aggregateReach)
+
+The second of the two structural fixes flagged in the liveField entry.
+Diagnosis: `findSexualReproductionCandidates`'s real candidacy check is
+per-member-niche-pair -- every member of organism A is checked against
+every member of organism B, closest wins. More members means more
+independent chances for some pair to be close, regardless of whether
+any individual niche grew -- a combinatorial, not geometric, source of
+growing "reach."
+
+**What was built:** `aggregateReach` (opt-in, default off, confirmed
+unchanged via the existing 47 sexual-reproduction/drives/emergence/
+sapience/dual-origin tests run unmodified). When true, candidacy
+instead compares each organism's AGGREGATE size-weighted centroid and
+sqrt(totalSize/pi) radius (same organismRadius formula massInertia
+already uses) -- one check per organism pair, reach growing with the
+square root of accreted size instead of combinatorially with member
+count. Threaded through both `computeSocial` (via drives.ts's new
+`aggregateReach` DriveOption) and emergence.ts's own per-tick
+reproduction trigger, so social's reactions and actual reproduction
+agree on the same notion of "in range."
+
+**Result, same 103-seed list, 800 ticks
+(scripts/aggregate-reach-check.ts):** only 2/103 avoid collapsing to 1
+organism -- fewer than closenessScaledSocial's 10/103, not more.
+
+**Inspected directly, same scrutiny as before: neither is real
+persistence.** Seed 3005 reproduces the EXACT same degenerate pattern
+as closenessScaledSocial's seed 887 -- one organism's membership
+(`[1, 4, 6]`) frozen completely from tick 5 to tick 39, the other
+accreting without bound (9 -> 43 members). Seed 11821 is a different
+shape of the same underlying problem: BOTH organisms keep growing,
+taking turns (one holds at 42 members for ~120 ticks while the other
+grows to 163, then reverses), sizes still climbing at tick 360 (179 vs
+186, total membership tracking cumulative reproduction count) with no
+sign of leveling off. Neither seed shows reproduction ever actually
+stopping or the pair ever fully merging or separating -- just
+perpetual growth distributed differently.
+
+**Verdict: this fix does not work either, and for the same underlying
+reason as attempt #1.** Both interventions changed WHEN/WHERE social
+force or candidacy triggers, not the fact that `simulateEmergence`
+allows reproduction to fire every single tick a pair remains in range,
+forever, with nothing that ever throttles repeat reproduction between
+the same two organisms or forces a pair to either fully merge or
+genuinely separate. That -- not the force law, not the candidacy
+geometry -- is now the better-supported hypothesis for the real
+structural cause, having survived two independent, differently-shaped
+attempts at a fix. Untried: capping/throttling repeat reproduction
+between the same organism pair, or making a successful reproduction
+event itself update membership in a way that forces one of merge/
+separation rather than leaving both organisms free to reproduce again
+unchanged next tick.
+
+## Game of Life: crowding death — the first genuinely non-degenerate result
+
+Both structural fix attempts above independently hit the exact same
+wall: reproduction fires every single tick forever because nothing in
+this codebase has ever removed a member glob once added. Every rung
+and all of `emergence.ts`'s accretion is strictly append-only. The
+user's own suggestion was to look at Conway's Game of Life for
+inspiration. GoL's actually-relevant feature for this problem isn't
+its birth rule (`produceOffspring`/reproduction already plays that
+role) — it's the DEATH rule: local-neighbor-count-driven removal,
+something this project has never had anywhere.
+
+**Literal Conway thresholds are catastrophic here, verified not
+assumed.** Running `crowdingDeath` with the textbook survival window
+(fewer than 2 same-organism neighbors = dies of underpopulation, more
+than 3 = dies of overpopulation) on real seeds 235/229/887/3005
+collapsed every single one to **zero** organisms within 1-2 ticks.
+Diagnosis: GoL's thresholds were calibrated for an 8-neighbor discrete
+grid. This system's organisms are formed by proximity grouping
+(`groupIntoOrganisms`) in the first place, so a normal, healthy,
+freshly-formed 2-member organism has each member with exactly 1
+same-organism neighbor — that's "underpopulation" under literal GoL,
+but it's this system's ordinary minimal unit, not a pathology. Min=2
+kills it on sight.
+
+**Neighbor-count distribution, measured, not assumed.** A real
+neighbor-count sweep across several real seeds over increasing tick
+caps (using `countSameOrganismNeighbors`, same proximity threshold
+`groupIntoOrganisms` itself uses) showed counts start at a median of 1
+(tick 1) and climb *unboundedly*, tick over tick, as organisms
+accrete members that never die — median 2 at tick 5, 10 at tick 20, 21
+at tick 40. This directly confirms the diagnosis above: nothing
+throttles growth, so local density only ever goes up.
+
+**Chosen window: min=0, max=3 (empirically derived, not literal
+GoL).** Min=0 effectively disables underpopulation death — organisms
+are proximity-grouped by construction, so an isolated 0-neighbor
+member inside a >=2-member organism essentially can't occur; the
+"underpopulation" half of GoL turns out not to be a meaningful concept
+in this system, which is itself an honest finding rather than a
+design choice. Max was swept empirically (3, 5, 8, 12, 20 on a 25-seed
+subset, 150 ticks): max=3 gave the best persistence rate of the
+values tried, so the literal GoL number survives here on its own
+merit, not by unexamined transplant.
+
+**Full 103-seed canonical survey, 800 ticks (`scripts/crowding-death-check.ts`,
+results in `scripts/crowding-death-check-results.json`):**
+- 15/103 (14.6%) seeds have `finalOrganismCount > 1` at tick 800 — a
+  better persistence rate than both prior structural-fix attempts
+  (closenessScaledSocial: 10/103; aggregateReach: 2/103).
+- 4/103 (3.9%) go fully **extinct** (0 organisms) — a failure mode
+  neither prior attempt had. In every extinct case `totalDeaths >
+  totalReproductions`: crowding death occasionally overshoots and
+  wipes an organism out faster than reproduction replenishes it.
+  Honestly reported as a real risk of this mechanism, not glossed
+  over.
+- 84/103 (81.6%) still collapse to exactly 1 organism, same as
+  baseline — crowding death does not rescue most seeds.
+
+**Direct inspection — confirmed genuinely different from the prior
+degenerate pattern, not just a new surface number.** Given this
+session's established pattern of surface-level "survivors" turning
+out to be degenerate fixed points on inspection (both prior structural
+fixes), every "survived" seed was checked with the same rigor via
+`recordDrives`/`organismDrives` tick-by-tick membership snapshots:
+- A cluster of low-activity seeds (703, 4631, 7892, 11898, 13273:
+  total reproductions in the low single digits to low twenties over
+  800 ticks, nowhere near `tickCap`) reach a configuration early and
+  then stay byte-identical (both organisms, not just one) for 750+
+  ticks straight. Genuine quiescent stasis — not the prior pattern's
+  "one side frozen, one side growing forever," since *both* sides are
+  frozen here.
+- Seed 10565 (repro=747, deaths=743 over 800 ticks — activity near
+  `tickCap`) is a genuine **homeostatic cycle**, confirmed tick by
+  tick: the two steady organisms (sizes 3 and 2) are joined by a third
+  that's born via reproduction, grows to 3 and then 4 members over two
+  ticks, then gets crowding-pruned back down to exactly the steady
+  2-organism state — and the cycle repeats on a ~5-tick period,
+  observed unbroken across ticks 700-714. Reproduction creates
+  structure; crowding death prunes the overshoot back to a stable
+  point. This is the qualitatively new thing: self-regulating
+  population dynamics, not a one-sided fixed point.
+- Seeds 887 and 4433 show organism count and sizes genuinely varying
+  across the *whole* 800-tick run (887: gently drifts from 2 organisms
+  of size 2 toward 3 organisms by tick 799, never collapsing, never
+  blowing up; 4433: oscillates between 2 and 4 organisms, sizes
+  ranging 2-8, across ticks 50 through 799) — bounded, non-monotonic,
+  non-degenerate.
+
+**Verdict: this is the first genuinely positive result after three
+negative/inconclusive ones (liveField, closenessScaledSocial,
+aggregateReach).** It isn't unconditionally good — 81.6% of seeds
+still collapse to 1, and a new 3.9% extinction risk exists that
+neither prior fix had — but the mechanism it discovered (append-only
+accretion is the real structural gap; adding genuine removal produces
+genuine homeostasis, not another disguised fixed point) is the first
+one in this whole investigation that produces organisms persisting
+through active reproduction-and-pruning cycles rather than either
+collapsing or growing without limit.
+
+Untried: tuning max above/below 3 on the full 103-seed set rather
+than the 25-seed subset used for the sweep; whether a *rate* of
+crowding death (checking less than every tick) changes the
+extinction/persistence balance; whether min slightly above 0 (not
+literal GoL's 2, something smaller and system-specific) changes
+anything, given min=0 makes the underpopulation half of the rule
+largely inert here.
+
+## Real (discrete/Mendelian) inheritance, replacing blending as the model
+
+The existing `genetics` mode in `reproduction.ts` did continuous
+weighted blending of size/stability plus a guaranteed small
+perturbation on every offspring. That's not a style nitpick to avoid:
+blending inheritance is the specific model real genetics replaced,
+for a concrete, well-established reason -- under continuous averaging,
+every generation's offspring regresses toward the parental mean, so
+population variance shrinks generation over generation no matter how
+much mutation noise rides on top. Verified directly below, not assumed.
+
+**What changed.** `produceOffspring` now accepts
+`genetics.inheritance: "discrete"` (default stays `"blend"`, fully
+backward compatible, zero change to any previously-documented number).
+Under `"discrete"`, size, stability, and the linked (coreSystem,
+dominantChannel) pair are each independently assorted -- inherited
+WHOLESALE from one parent, chosen by the same size-weighted draw
+already established for coreSystem (`P(parent wins) = that parent's
+size / (sizeA+sizeB)`), reused rather than inventing per-trait weights.
+A trait is then left as an exact, unmutated copy UNLESS a genuine
+discrete mutation event fires for it (`mutationRate`, default 0.1,
+independently per trait, per offspring) -- most offspring, most
+traits, are exact copies of one parent. coreSystem's "mutation" is a
+literal A<->B flip (no continuous scale to perturb along). `genetics`
+was also, for the first time, wired into `simulateEmergence` itself
+(it was never passed before this). Doing so required care:
+`RngStream.child(label)` is pure (same label from the same parent
+always derives the identical child), so reusing one `rng` across many
+ticks with the same internal labels would make every reproduction
+event in a run draw the identical "random" outcome -- fake variation.
+Each tick instead derives `rng.child(\`tick-${tick}\`)` before calling
+`produceOffspring`, so distinct ticks get genuinely distinct,
+seed-reproducible draws.
+
+**Measured, not assumed: blending really does collapse variance
+here.** `scripts/genetics-variance-check.ts` and
+`scripts/genetics-multiseed-check.ts` ran real seeds under
+`crowdingDeath` (the only mode that produces hundreds of real
+generations without collapsing first) across three conditions: no
+genetics (the deterministic plain-average default this whole project
+has used until now), `blend`, and `discrete`. Stability std-dev across
+surviving organism members at the end of each run:
+
+| seed  | none    | blend   | discrete |
+|-------|---------|---------|----------|
+| 10565 | 0.0023  | 0.0000  | 0.0971   |
+| 887   | 0.0733  | 0.0294  | 0.0000   |
+| 4433  | 0.0010  | 0.0875  | 0.0573   |
+| 6853  | 0.0021  | 0.1403  | 0.0491   |
+| 11669 | 0.0034  | 0.0939  | 0.0406   |
+| 12272 | 0.0185  | extinct | 0.1023   |
+| 13372 | 0.0012  | 0.0621  | 0.0434   |
+
+The deterministic default (plain averaging, no "genetics" at all) is
+exactly what the theory predicts: variance collapses to near-zero on
+6/7 seeds. `blend` is inconsistent -- sometimes meaningfully higher
+variance than the default, but on seed 10565 it collapsed to EXACTLY
+0.0000 (stability saturated at its 1.0 boundary and stayed there --
+the absorbing-boundary failure mode of repeated blend-plus-noise), and
+it drove seed 12272 to total extinction. `discrete` is the most
+consistent: non-trivial variance on 6/7 seeds; seed 887 is the one
+exception (collapsed to 0.0000 there too, worth not hiding -- discrete
+inheritance resists variance collapse, it doesn't categorically
+prevent it, especially once an organism's membership itself narrows to
+very few individuals).
+
+**Honest side effect, not swept under the rug.** Turning genetics on
+at all -- blend or discrete -- changes which seeds persist, collapse,
+or go extinct under `crowdingDeath`, sometimes substantially (seed
+10565's documented homeostatic 2-organism cycle collapses to 1 under
+both genetics modes; seed 6853 goes from final=3 under "none" to
+final=6 under discrete; seed 12272 survives under "none" and discrete
+but goes fully extinct under blend). Genetic variation in size and
+stability feeds directly back into crowding-death's proximity-based
+survival rule and into which organism wins size-weighted
+reproduction/placement contests, so it is not a side channel -- it
+measurably couples into the population dynamics already documented
+above. Not characterized further here; a real finding for a future
+investigation, not something to generalize from the 7 seeds sampled.
+
+Untried: whether discrete inheritance changes the crowdingDeath
+survey's aggregate 15/103-persist / 4/103-extinct split from the
+"Game of Life" entry above at the full 103-seed scale (only 7 seeds
+checked here); tracking coreSystem lineage (A/B frequency) across
+generations, which would need exposing LECA data per glob snapshot --
+not done yet, only size/stability were measured since those are
+already on `IndividuatedGlob`.
+
+## Mutation events tracked directly, and checked over real hundreds-of-generation runs
+
+`Offspring.mutatedTraits` (new) and `EmergenceResult.mutationEvents`
+(new) record which trait mutated, on which tick, for which specific
+new glob id -- tracked at the point the decision is made inside
+`produceOffspring`'s discrete branch, not inferred afterward from
+comparing values. Inference is unreliable for `coreSystem` in
+particular: a mutated A->B flip is bit-identical to an ordinary,
+unmutated inheritance from a B parent, so "did this mutate" has to be
+recorded at decision time or it's simply not knowable from the result
+alone.
+
+**Checked, not assumed, against the mechanism's own prediction.**
+`scripts/dump-mutations.ts` ran all 7 of the previously-documented
+`crowdingDeath` + discrete-genetics seeds for 800 ticks each (2,620
+total real reproduction events across all seven) and counted actual
+mutation events per trait. With `mutationRate` at its default 0.1,
+independently per trait, 3 independent traits per offspring, the
+model's own prediction is ~10% of reproductions mutate each given
+trait. Observed: size 258, stability 263, coreSystem 236, against an
+expected ~262 each (10% of 2,620) -- within normal sampling noise of
+the mechanism's own stated rate, confirming the implementation does
+what its own doc comment claims rather than silently drifting from it.
+Per-seed mutation rates (fraction of offspring with >=1 mutated trait)
+clustered at 25-27% on every seed with a reasonable sample size (887,
+4433, 6853, 10565, 11669: all 25.0-26.0%, matching the theoretical
+1-(0.9)^3 = 27.1% for "at least one of three independent 10% draws"
+closely); the two seeds that deviated more (12272 at 17.4%, 13372 at
+50.0%) both had very few total reproductions (92 and 12 respectively),
+where binomial sampling noise at that N is large enough to explain the
+spread on its own.
+
+Visualized in `scripts/plot_mutations.py` ->
+`scripts/mutations-timeline.png`: a tick-by-tick scatter of every
+mutation event, per seed, split by trait, plus the aggregate
+observed-vs-expected bar chart above. Mutations are visibly spread
+across the whole run on every seed with enough reproductions to show
+a pattern -- not front-loaded, not absent in later generations,
+consistent with mutation being a real independent per-event draw
+rather than something that only fires early (e.g. while there are
+fewer organisms competing) or decays over time.
+
+## What kind of organisms actually come out: morphotype census after real generations
+
+Classified every organism alive at tick 799 of all 7 documented
+`crowdingDeath` + discrete-genetics seeds using `morphotype.ts`'s own
+established categories (A-dominant/B-dominant/mixed) directly --
+`classifyMorphotype`, not a new ad hoc taxonomy. One real bug found and
+fixed along the way: `organismDrives` snapshots are captured at the
+START of a tick (before that tick's own movement/reproduction/
+crowdingDeath), while `globSnapshot` is captured at the END of the same
+tick -- cross-referencing them at the same tick index can reference a
+glob id crowdingDeath killed in between (hit directly as a thrown
+error on seed 11669, not caught by inspection). Fixed by re-deriving
+organism membership fresh from the end-of-tick state with
+`groupIntoOrganisms`, the same function the real loop itself uses,
+rather than reusing a stale pre-tick snapshot.
+
+**Result: close to an inversion of the static-field baseline.**
+Aggregate across all 14 organisms alive at tick 799, all 7 seeds:
+
+| morphotype | static-field baseline (morphotype.ts survey) | 800 ticks, real reproduction + discrete genetics |
+|---|---|---|
+| b-dominant | 77.7% | 21.4% |
+| a-dominant | 14.5% | 0.0% |
+| mixed      | 7.8%  | 78.6% |
+
+This is not a contradiction between the two results -- they measure
+different things. The baseline survey classified organisms as they
+first form, from a one-shot static-field snapshot, never having
+undergone any reproduction. What's measured here is organisms after
+hundreds of real accretion/reproduction/crowding-death cycles, where
+discrete inheritance means a new member's core system is drawn,
+independently, from whichever of its two (generally unrelated, met-by-
+proximity, not by shared lineage) parents wins a size-weighted draw.
+An organism that has accreted members across many separate
+reproduction events with many different encounter partners is
+structurally likely to end up with members of both core systems --
+mixed becomes the typical LONG-RUN state, not the rare exception a
+one-shot snapshot would catch. A-dominant organisms (14.5% at
+formation) never survived as a pure category across hundreds of
+generations in this sample (0/14) -- consistent with A-dominant
+already being the baseline's weakest category (half the average size
+of B-dominant, capped at 3 niches in every baseline observation);
+real reproduction. Worth treating as a real, not a conclusively
+general finding, at only 14 organisms, 7 seeds.
+
+**One honest artifact, not glossed over.** Several organisms hit
+`avgStability` of EXACTLY 1.000 (seed 887's both organisms). Stability
+is clamped to [0,1] in `inheritTrait`; this looks like the same
+absorbing-boundary failure mode flagged for `blend` mode's stability
+(stuck at the 1.0 ceiling after enough generations of upward mutation
+draws), now also showing up under `discrete` mode in some lineages,
+not something that mode categorically escapes. Not investigated
+further here -- a real open question for whoever looks at this next,
+not swept into the headline finding above.
+
+Script: `scripts/census-organisms.ts` -> `scripts/organism-census.json`.
+
+## Do these organisms evolve? Checked directly, not just asserted
+
+"Mutation and reproduction are both running" is not the same claim as
+"these organisms evolve" -- evolution specifically means heritable
+variation (confirmed earlier) PLUS differential survival/reproduction
+that correlates with a trait, producing directional change in
+population trait distributions over generations, not just undirected
+accumulation of random variation (drift). Checked both parts directly
+across all 7 canonical `crowdingDeath` + discrete-genetics seeds.
+
+**Directional trend found.** Population mean size, tracked every 25
+ticks across 800-tick runs: DECLINED in 5 of 7 seeds (slopes: -0.0097,
+-0.0005, -0.0189, -0.0048, -0.0011), rose in only 2 (+0.0003, +0.0016,
+both smaller in magnitude than the declines). A 5/7 split in the same
+direction, with the minority's magnitude smaller, is not what pure
+seed-to-seed drift would predict (that would scatter roughly evenly
+and unpredictably in direction across independent seeds).
+
+**The causal mechanism confirmed directly, not inferred from the
+trend line alone.** `scripts/death-size-bias-check.ts` diffed
+consecutive tick glob snapshots (the only way a glob disappears
+between one tick and the next is `crowdingDeath` -- reproduction only
+ever adds a glob, nothing else removes one) and compared the size of
+every killed glob against the size of the population at the same
+moment, across all 7 seeds. Killed globs were larger than the
+surviving population in EVERY SINGLE SEED (seed-by-seed: 21.1 vs 9.3,
+17.0 vs 9.2, 18.0 vs 11.0, 10.1 vs 7.2, 13.9 vs 12.0, 16.3 vs 10.3,
+17.3 vs 11.8 -- aggregate 14.1 vs 9.6 across 2,032 real death events).
+The mechanism is the same geometric fact documented in the "Game of
+Life" entry above: `countSameOrganismNeighbors` uses
+`sqrt(size/pi)` as each member's own effective reach, so a larger
+member's proximity radius counts more others as neighbors, making it
+more likely to cross the overcrowding threshold (`max=3`) and die.
+Being large is a real, measured, causally-confirmed cost under this
+specific death rule -- this is genuine natural selection against size,
+not an artifact of aggregation.
+
+**Stability's trend is murkier, flagged as unresolved rather than
+claimed.** Mean stability rose in 5 of 7 seeds too, but the magnitudes
+are tiny (order 1e-5) and several organisms were separately found
+(the morphotype census entry above) pinned at the exact 1.0 stability
+ceiling -- a clamping/boundary artifact, not necessarily a real
+adaptive signal. Not run down further here; a real open question, not
+folded into the size finding's confidence.
+
+**coreSystem** was not checked for a directional/selective trend at
+all in this round -- no finding to report either way.
+
+Conclusion: these organisms evolve by the correct definition for at
+least one trait (size), with the causal mechanism directly confirmed,
+not merely plausible. That is a narrow, specific result -- one
+confirmed selected trait across 7 seeds -- not a general claim that
+complex or open-ended adaptation is happening here.
+
+Scripts: `scripts/evolution-trend-check.ts` ->
+`scripts/evolution-trend-results.json`;
+`scripts/death-size-bias-check.ts`.
+
+## Audit: other statistics standing in for a real simulated process
+
+Prompted directly by the question "are there any other mechanisms
+using statistics that need to be simulated instead?", asked before
+committing to a long evolutionary run. Checked by reading, not by
+assumption, every reproduction/death/movement code path plus a grep
+of `src/biology/*.ts` for "blend"/"average"/"weighted". Two real
+findings, one false alarm ruled out:
+
+1. **The bare/implicit reproduction default (no `genetics` option
+   passed at all) is itself a blending-inheritance shortcut** --
+   `size = (parentA.size + parentB.size) / 2`, `stability =
+   (parentA.stability + parentB.stability) / 2`, zero mutation. Same
+   category of problem as the old "blend" mode documented above, just
+   without noise on top. Every simulateEmergence call in this project
+   before this session used exactly this path, since `genetics` never
+   existed before this session. Not a bug -- it's an honest "genetics
+   off" baseline -- but a landmine: any run meant to show real
+   evolution MUST explicitly pass `genetics: { inheritance: "discrete"
+   }`; the default must never be relied on for that purpose.
+
+2. **Only one organism pair reproduces per tick, globally, even when
+   several are simultaneously eligible** -- `simulateEmergence` only
+   ever called `produceOffspring(candidates[0]!, ...)`, confirmed
+   directly via `grep -n "candidates\[0\]"`. `findSexualReproductionCandidates`
+   returns pairs in whatever order `groupIntoOrganisms`'s union-find
+   happens to produce that tick -- not sorted by distance, fitness, or
+   anything biologically meaningful. So when multiple real pairs were
+   in encounter range in the same tick, every pair but the incidental
+   first was silently skipped for that tick -- not "didn't encounter,"
+   just never simulated. This is the same category of problem as
+   blending (a shortcut collapsing a real multi-outcome process into a
+   single pick), just not a statistical one.
+
+   Fixed with a new opt-in `allowMultipleReproductionsPerTick` option
+   (default false, old `candidates[0]`-only behavior byte-identical
+   when omitted -- confirmed via a regression test and a full
+   `vitest run`, 147/147 passing). When true: all non-overlapping
+   eligible pairs reproduce in the same tick, processed
+   nearest-distance-first (the one grounded, non-arbitrary ordering
+   available -- real `candidate.distance`, not array position); an
+   organism that already reproduced once this tick is skipped for the
+   rest of it (reproducing with two partners in the same instant isn't
+   modeled -- no basis in this project's data for inventing that).
+   Measured real effect across the same 7 crowdingDeath seeds used
+   throughout this document, 200 ticks, discrete genetics on: total
+   reproductions roughly doubled-to-tripled (e.g. seed 10565: 136 ->
+   281; seed 13372: 12 -> 355), and final organism counts rose on most
+   seeds -- a substantial, not cosmetic, behavioral difference.
+
+   The RNG child-label scheme had to be kept careful here: the
+   pre-existing single-reproduction path keeps its exact old
+   `tick-${tick}` label (verified byte-identical to before this
+   option existed), while the new multi-reproduction path uses
+   `tick-${tick}-event-${eventIndex}` labels, reachable only through
+   the new opt-in flag -- otherwise every previously-computed genetics
+   result in this document would have silently shifted.
+
+3. **False alarm, ruled out by reading**: `drives.ts`'s
+   size-weighted centroid is legitimate center-of-mass physics, not a
+   process shortcut. `luca.ts`'s global-mean/std elevation thresholds
+   are RECOGNITION-layer statistics (classifying pre-existing field
+   data per the biology ladder's own documented
+   recognition-vs-generation split), not a stand-in for a generative
+   process. `multicellular.ts`'s toroidal-midpoint averaging and
+   `morphotype.ts`'s descriptive "on average" prose are likewise not
+   generative shortcuts. No further fixes made on this basis.
+
+Going forward, any long run aimed at observing real evolution uses
+both `genetics: { inheritance: "discrete", mutationRate: 0.1 }` and
+`allowMultipleReproductionsPerTick: true` explicitly -- never the
+bare defaults.
+
+## How far can this run? Checked directly: it hits a hard ceiling, not a gradual decline
+
+With the audit fixes above in place (`genetics: { inheritance:
+"discrete" }`, `allowMultipleReproductionsPerTick: true`,
+`crowdingDeath` on), every one of this document's established
+7-seed set plus one newly-found seed (229, the only seed out of a
+300-seed random scan at this resolution/origin-zone configuration
+that sustains two reproduction-eligible organisms) was run to
+tickCap 100,000 -- 100-1000x longer than any run documented before
+this entry.
+
+Result, no exceptions across all 8 seeds: every population converges
+to a small, completely static terminal state -- 1 organism in 7/8
+seeds, 2 in the remaining one (229) -- and the LAST real reproduction
+or mutation event in every seed happens well before tick 1,000
+(range: tick 65 to tick 887). From that point to tick 100,000, nothing
+further happens: no more reproduction, no more death, no more
+mutation. This isn't a slow decline measured and then extrapolated --
+it was directly observed by running two full orders of magnitude past
+where every previous result in this document stopped, and the
+terminal state was reached in well under 1% of that horizon in every
+case.
+
+Every terminal organism classifies as "mixed" morphotype (the project's
+own established category, module in `morphotype.ts`) -- 9 organisms
+total across the 8 seeds, 9/9 mixed, 0 b-dominant, 0 a-dominant. This
+sharpens, and is consistent with, the morphotype-inversion finding
+documented above at tick 799: it isn't a transient mid-run skew, it is
+the literal final state every tested seed converges to.
+
+Why this happens, read directly rather than inferred: once a
+population shrinks to 1 organism (via `crowdingDeath` or the
+org-structure of reproduction consuming members), there is no partner
+left within `findSexualReproductionCandidates`'s encounter range, so
+`candidates.length` stays 0 forever after -- `computeDrive`'s
+SUSTENANCE/INTEGRITY components still run (a lone organism still
+drifts along local field gradients), but with no candidates, no further
+reproduction, death, or mutation event can ever fire again regardless
+of tick count. A population of 2 (seed 229) is the one case observed
+where this doesn't immediately happen, but even there it has fully
+stopped generating new events by tick 65 and the population stays
+frozen at 2 through tick 100,000.
+
+Honest conclusion: under current dynamics, "how far can we run this"
+has a clean, measured answer -- effectively nowhere past roughly tick
+1,000; arbitrarily extending the run changes nothing. The system does
+not show open-ended evolutionary dynamics; it shows convergence to a
+small, static population within a short, bounded window. This is not
+reframed as a success or failure -- it's what was found. Reaching
+richer, sustained multi-generational dynamics (if wanted) would need a
+change further upstream from anything audited or fixed this session --
+e.g. a higher starting population size/density, a larger resolution or
+more origin zones so more partners are available for longer, or a
+softer `crowdingDeath` threshold -- none of which has been tried or
+validated yet.
+
+## Tracing the upstream cause of rare viable starting populations
+
+Direct stage-by-stage measurement (80 random seeds, resolution 70,
+2 origin zones -- the project's standing default) of where the
+population collapses, rather than guessing:
+
+| stage | avg/seed | seeds clearing it |
+|---|---|---|
+| globs formed | 44.3 | -- |
+| LUCA candidates | 5.8 | 53/80 (66%) |
+| LECA candidates | 0.39 | 15/80 (19%) |
+| multicellular groups | 0.05 | 2/80 (2.5%) |
+| organisms with 2+ members | 0.03 | 0/80 (0%) |
+| sexual-reproduction candidates | 0.00 | 0/80 (0%) |
+
+Glob formation and LUCA are not the bottleneck -- most seeds clear
+those. The collapse is LUCA -> LECA and LECA -> multicellular: LECA
+requires a genuine radial core/shell system reversal WITHIN a single
+glob (`leca.ts`'s own header already documents this as deliberately
+harder than LUCA, "most LUCA-qualifying worlds are expected to fail
+it" -- not a bug, a designed-in filter), and multicellular grouping
+on top of that is a second independent hard filter. Each rung was
+validated in isolation to be harder than the one before it (that's
+what `*.test.ts`'s own "is harder to satisfy than X" tests check) --
+but the COMPOUNDING effect of four independently-hard, largely
+uncorrelated gates stacked in series was never measured end-to-end
+before this. That compounding, not any single gate, is why a
+reproduction-ready population (2+ real organisms, in encounter range
+of each other) turns out this rare.
+
+**Tested the two natural "give it more room" fixes -- neither moved
+the needle:**
+
+- Origin zone count/margin (resolution 70 fixed): zones=2 margin=5
+  (0/100), zones=3 margin=5 (1/100), zones=4 margin=5 (0/100),
+  zones=6 margin=3 (2/100), zones=8 margin=2 (2/100), zones=4
+  margin=2 (1/100, though 2/100 reached 2+ organisms). More
+  independent starting regions gives more chances for a pair to both
+  qualify, but the effect is marginal (0 to ~2-3%), nowhere near
+  enough to make this common.
+- Grid resolution (zones=4, margin=5 fixed): res=100 (85 avg globs,
+  1/60 candidate seeds), res=128 (123 avg globs, 0/60), res=150 (161
+  avg globs, 0/60, 1/60 reached 2+ organisms). Nearly 4x more globs
+  at res=150 vs res=70 produced NO improvement in yield -- confirming
+  this isn't a spatial-room or raw-glob-count problem at all.
+
+**Conclusion, stated plainly rather than reframed**: the rarity is
+governed by the Gray-Scott reaction-diffusion chemistry itself (the
+feed/kill rate parameters in `deriveWorldParams`, which control how
+often a real core/shell reversal and multicellular grouping can form),
+not by world-generation geometry. Neither lever tested here is the
+fix. A real fix would mean sweeping the feed/kill-rate parameter space
+directly, targeting the LUCA->LECA and LECA->multicellular transition
+rates specifically -- the same kind of careful, validated, incremental
+work the rest of this biology ladder was built with (e.g. the LUCA
+regional-stats experiment already documented above), not a
+parameter tweak to try opportunistically. That would touch the exact
+parameters every already-documented result in this project (the whole
+morphotype baseline survey, every seed and finding in this file) was
+generated under, so it isn't attempted here without being flagged
+first.
+
+## Implementing the preset-bias fix, and the long run on a far richer pool
+
+Added `presetOverride` (opt-in, default undefined, byte-identical to
+before when omitted -- verified via a direct `deriveWorldParams`
+equality test and a full 152/152-passing suite) to
+`GenerateOriginFieldOptions`/`deriveParams`/`deriveWorldParams`,
+letting a caller force System A and/or B to a named preset instead of
+a free random draw. It changes only WHICH of the five already-
+validated presets gets used, not any feed/kill-rate value, and
+doesn't disturb the rng's own sequencing (confirmed directly: the
+jitter draws land in the identical position in the sequence whether
+or not a preset is forced).
+
+Scanned the first 898 seeds under `{ a: "holes", b: "coral" }` and
+found 40 with a real sexual-reproduction candidate (a ~4.5% hit rate
+here, consistent with the validated 8.7% organisms-2+ rate -- several
+even started with 3 organisms, versus a max of 2 ever seen under
+unbiased random generation).
+
+Ran all 40 to tickCap 100,000 with the same corrected mechanics
+(`genetics: { inheritance: "discrete" }`, `allowMultipleReproductionsPerTick:
+true`, `crowdingDeath` on). Result, fully powered this time (40 seeds,
+not 8): **39/40 converge to exactly 1 organism, 1/40 to 2 -- the same
+ceiling found on the original 8-seed set, now confirmed on a 5x
+larger and substantially richer-starting sample.** All 41 final
+organisms across all 40 seeds classify as "mixed" morphotype -- 0
+b-dominant, 0 a-dominant, no exceptions. The last real reproduction
+or mutation event in every seed happens by tick 2,462 at the latest
+(mean 417); over 27,000 total reproductions happened across the 40
+seeds combined before every population independently reached this
+same frozen state.
+
+**Honest conclusion, not reframed**: the preset-bias fix solved the
+problem it was built for -- viable starting populations are no longer
+rare (8.7% vs under 1%), and several seeds now start with 3 real
+organisms instead of 1-2. But it does NOT change the eventual
+outcome: every single seed still collapses to the same 1-2-organism,
+"mixed"-only frozen endpoint, just after more total reproduction/death
+churn along the way (up to 6,846 reproductions in one seed, versus a
+handful in others, before all of them land in the identical kind of
+terminal state). This means the real limiting factor on "how far can
+we run this and find what organisms evolve" was never the rarity of
+a starting population -- it's something in the ongoing dynamics
+themselves that drives every population down to 1-2 survivors within
+roughly the first 0.1-2.5% of any run, however long. The most likely
+candidate, not yet tested: the already-documented `crowdingDeath`
+size bias (`countSameOrganismNeighbors`'s `sqrt(size/pi)` effective
+radius makes larger members disproportionately likely to die), which
+was directly confirmed as a real selection pressure against size
+earlier in this document -- strong enough, it now appears, to also be
+what drains populations down to a lone survivor in nearly every case,
+not merely to shift their size distribution.
+
+## Correcting course: crowdingDeath was the wrong suspect -- the real cause is growth-driven merging
+
+Direct instrumentation (tracking real organism count AND total member
+count every tick, re-deriving organism membership fresh each tick via
+`groupIntoOrganisms` on the real end-of-tick glob/LECA state -- not
+inferred) on two independent seeds falsifies the crowdingDeath
+hypothesis outright:
+
+- **Seed 264, `crowdingDeathMax: 50` (effectively no crowding death --
+  death threshold raised far above anything a small organism could
+  realistically reach), 20,000-tick cap**: `totalDeaths: 0`. Not one
+  death the entire run. Still converged to exactly 1 organism by tick
+  65.
+- Sweeping `crowdingDeathMax` across {3, 8, 20, 50} on 10 richer-start
+  seeds: every single combination converged to `finalOrganismCount: 1`
+  regardless of max -- but total reproductions/deaths dropped sharply
+  as max increased (e.g. seed 127: 3124 repro/3061 deaths at max=3,
+  down to 65-183 repro/0-84 deaths at max=8/20/50). Looser crowding
+  death didn't prevent collapse; it just meant less overall churn
+  happened before the SAME collapse.
+
+Tracing seed 264 tick-by-tick (max=50, zero deaths) shows exactly what
+happens: organism count goes 3 -> 2 -> 1 while total member count only
+ever INCREASES (7, 8, 9, ... 28, 29, 30 ... 72) -- pure accretion, no
+member ever removed. One organism (the reproducing pair's "winner",
+per `produceOffspring`'s placement logic) keeps growing every
+reproduction (2 members at tick 0 -> 56 by tick 64), while its single
+partner organism sits unchanged (16 members, static since ~tick 20).
+At tick 65, `groupIntoOrganisms`'s PURELY POSITION-BASED, recomputed-
+fresh-every-tick proximity grouping suddenly reports ONE 72-member
+organism where there were two the tick before -- the growing
+organism's physical footprint (more members spread over more space)
+finally reaches the static organism's members, and they're grouped
+together. `totalReproductions` freezes at 65 from that tick forward,
+because a single organism can never be its own sexual-reproduction
+candidate. Confirmed again independently on seed 127 (4 organisms ->
+merge events at various ticks -> exactly 1 by tick 170, this time with
+84 real crowding deaths along the way, but the FINAL 2->1 transition
+is still a pure merge: member count 108->108 across the collapse
+tick, not a death).
+
+**The real mechanism, stated plainly**: this project's own `drives.ts`
+SOCIAL component (documented much earlier in this file) deliberately
+pulls an organism toward its real reproduction candidates -- the fix
+that made reproduction possible at all in an earlier session. But
+there is no persistent organism identity in this system:
+`groupIntoOrganisms` re-derives membership from scratch every tick,
+purely from current positions. So the same attraction that lets two
+organisms find each other to reproduce also, mechanically, eventually
+pulls them into the SAME proximity cluster -- at which point they
+aren't "two organisms that mated," they're one organism, by
+definition, and the only mechanism this system has for making new
+reproduction partners (another organism entirely) is gone. This has
+nothing to do with crowdingDeath's threshold; it would happen with
+crowdingDeath off entirely, as the zero-death case directly proves.
+
+## IAS-layer initial-condition sweep: none of the tested levers reliably delay or prevent the merge-to-1 collapse
+
+Following directly from the prior finding (merging, not crowdingDeath,
+causes the collapse), the user's explicit instruction was to keep the
+simulation fully deterministic and un-guided: no new mid-simulation
+mechanism (no persistent organism identity, no anti-merge rule, no
+budding/splitting). Any fix had to come from altering deterministic
+IAS-layer initial conditions instead. This entry reports the full sweep
+of initial-condition levers tried, and is a negative result: none of
+them reliably delay or prevent the collapse.
+
+**Levers tried, all under the `holes`/`coral` preset bias, resolution
+fixed at 70 unless noted, full long runs (`tickCap: 20000`,
+`crowdingDeath: true`, `genetics: discrete`,
+`allowMultipleReproductionsPerTick: true`):**
+
+1. **`originZones.margin`** (zone count fixed at 2): raw initial
+   separation distance between candidate organisms DOES increase
+   monotonically with margin (18.86 @ margin=5 -> 20.78 @ margin=10 ->
+   21.34 @ margin=15, diminishing returns), but the real simulated
+   outcome does not track it. n=20 qualifying seeds per margin:
+   - margin=5: avgLastMutationTick=526.8, avgTotalRepro=958.5,
+     maxFinalOrganisms=1 (20/20 collapse to exactly 1)
+   - margin=15: avgLastMutationTick=306.0, avgTotalRepro=462.5,
+     maxFinalOrganisms=1 (20/20 collapse to exactly 1) -- BOTH
+     metrics are *lower* than margin=5, the opposite of the
+     hypothesis that more starting separation buys more time. This
+     was unexpected and is reported as found, not explained away;
+     the most likely reading is that it's sampling noise (individual
+     seeds range from `repro: 1` to `repro: 6846`, so a 20-seed
+     average is noisy) rather than a real mechanism, but that has
+     not been confirmed with a larger n and the direction is real at
+     n=20.
+   - margin=25: scan for qualifying seeds was run but was taking
+     several times longer to find 20 candidates than margin=5/15
+     (yield dropping further as margin narrows usable zone width at
+     fixed resolution); killed before completion once the margin=15
+     result already showed the lever wasn't working in the hoped-for
+     direction, in favor of testing zone count instead.
+
+2. **`originZones.count`** (margin fixed at 5): more zones means more
+   independently-seeded starting disturbance patches, which could in
+   principle mean more starting organisms and more total merge events
+   needed to reach 1. n=15 qualifying seeds per zone count:
+   - zones=2: avgStartOrganisms=2.27, avgLastMutationTick=682.0,
+     avgTotalRepro=1233.2, maxFinalOrganisms=1 (15/15 collapse to 1)
+   - zones=3: avgStartOrganisms=2.07, avgLastMutationTick=192.3,
+     avgTotalRepro=309.2, maxFinalOrganisms=2 (14/15 collapse to 1,
+     **one seed ended at 2 organisms** -- the only run in this
+     entire investigation, across every lever tried, that did not
+     collapse all the way to 1)
+   - zones=4: avgStartOrganisms=2.00, avgLastMutationTick=490.0,
+     avgTotalRepro=1077.6, maxFinalOrganisms=1 (15/15 collapse to 1)
+   Both summary metrics are lower at zones=3 than zones=2 or zones=4,
+   mirroring the margin=15 anomaly -- again plausibly sampling noise
+   at n=15, not a trend (zones=4 doesn't continue zones=3's dip, it
+   reverts most of the way back to zones=2's level). The single
+   zones=3 seed that avoided total collapse is 1 result out of 85
+   seed-runs across this whole sweep (20+20+15+15+15); on its own
+   it isn't strong evidence that zone count is a reliable lever,
+   though it's the only positive data point found so far and worth
+   re-testing at a larger n if this is revisited.
+
+3. **Resolution (grid size)** was tested earlier in this
+   investigation (before this sweep) and separately re-confirmed
+   under the `holes`/`coral` bias: `resolution` is the one lever that
+   determines both the physical torus size organisms grow and move
+   in AND the reaction-diffusion pattern-formation density -- there
+   is no separate "world size" independent of it in this codebase.
+   Scaling it up (70 -> 140 -> 200, margin scaled proportionally)
+   sharply reduced the yield of viable-candidate seeds versus the
+   resolution=70 baseline, for the third time in this project
+   (previously confirmed under both the unbiased-preset and
+   `holes`/`coral`-biased conditions). Not reported as a full
+   long-run result because the yield collapse made it impractical to
+   gather a same-sized sample; the direction (bigger resolution hurts,
+   does not help) was already unambiguous from the scan phase alone.
+
+**Conclusion:** across every deterministic IAS-layer lever tried
+(preset pair, resolution, zone margin, zone count), none reliably
+delays or prevents the structural collapse to 1 organism. The
+`holes`/`coral` preset-pair fix (see the prior entry) solves the
+separate problem of viable-population *rarity* at the start, but once
+a population exists, its long-run fate under the current reproduction
+and organism-grouping rules is collapse to a single merged colony,
+and that fate does not appear to be sensitive to any of the initial
+spatial/pattern conditions tested. This reads as a structural property
+of the current rule set (finite toroidal grid + organism membership
+recomputed fresh each tick from proximity + a social drive that pulls
+organisms toward their reproduction partners), not a parameter-tuning
+problem solvable from the IAS layer alone -- consistent with the
+user's own observation that unbounded growth on a bounded grid makes
+some eventual merge mathematically inevitable. No further IAS-layer
+lever is proposed at this time; next steps are not yet decided.
+
+## A new, real lever: `steps` (Gray-Scott run length before freezing) — the first positive result in this sweep
+
+Continuing the IAS-layer lever search (preset pair, resolution, zone
+margin, zone count all tried above, none reliably helping): `steps`
+(how many reaction-diffusion timesteps run before the field is frozen
+and handed to the biology ladder) had never been tried in this
+project's history. It is a deterministic initial condition exactly
+like the others -- it changes nothing about the biology-ladder or
+reproduction rules, only how mature the Gray-Scott pattern is before
+the simulation reads it. Reaction-diffusion patterns are known to
+coarsen over time (fewer, larger structures as the system runs
+longer), so this was tested as a genuinely different kind of lever
+from resolution/margin/zones, which all only touch starting geometry.
+
+**Seed-scan yield** (holes/coral bias, resolution 70, zones=2,
+margin=5), looking for viable (sexual-reproduction-candidate) starting
+seeds:
+
+- steps=1250: 0/1500 scanned qualified (0%) -- too young; consistent
+  with this project's own documented finding that these presets were
+  only validated to hold real structure out to t=3000, well past 1250.
+- steps=2500 (current default): 20/468 scanned (4.27%),
+  avgStartOrganisms=2.20
+- steps=4000: 20/180 scanned (**11.11%, 2.6x the default's yield**),
+  avgStartOrganisms=2.25 (same average richness, found far more
+  easily)
+
+**Full long-run result** (tickCap 20000, same methodology as every
+other lever above), steps=4000, n=20 qualifying seeds, same
+margin=5/zones=2 as the steps=2500 baseline already measured:
+
+- avgLastMutationTick=686.9 (margin=5/steps=2500 baseline: 526.8 --
+  **+30%**)
+- avgTotalRepro=1387.2 (baseline: 958.5 -- **+45%**)
+- maxFinalOrganisms=2 (1/20 seeds; baseline was 20/20 at exactly 1)
+
+This is the first lever in this whole sweep to improve seed-scan
+yield AND both long-run delay metrics together, without the tradeoff
+seen in margin (separation up, delay down) or zone count (richer
+start, delay down). Reported plainly, not oversold: 19/20 seeds still
+collapse to exactly 1 organism, including several with very heavy
+reproductive activity before merging (9933, 6044, and 3513 total
+reproductions in three of the collapsed seeds) -- so this does not
+prevent the structural merge, it meaningfully delays it on average.
+The one seed that ended at 2 organisms (repro: 3, lastMutationTick:
+-1) had almost no reproductive activity at all; the most honest
+reading is that it stayed apart because the two organisms barely
+interacted, not because the mechanism actively sustained a
+reproductively active pair -- this should not be read as proof the
+lever prevents merging, only that it delays it in the typical case.
+Not yet tested: higher `steps` values (6000+) to see whether the
+2500->4000 improvement continues, plateaus, or reverses -- only two
+real data points exist so far (plus the degenerate 1250 zero-yield
+case), not enough to call this a confirmed monotonic trend.
+
+## Allorecognition: a heritable compatibility gate on organism fusion -- the first mechanism that actually breaks the collapse-to-1 pattern
+
+Direct follow-up to the user's correction of this project's own framing:
+every "fix" tried for the merge-to-1 collapse so far was required to be
+an "initial condition," on the reasoning that anything else would be a
+guided, mid-simulation patch. The user pushed back on that dichotomy:
+a general, deterministic rule -- defined once and applied the same way
+every tick based on the system's own existing state -- is not "guided"
+just because it wasn't present on day one; it's exactly as much an
+initial rule as proximity-based grouping already is. The real line is
+between a rule that's general and consistently applied versus a
+narrated, ad hoc patch invented to force one specific outcome. Real
+biology's actual answer to unconstrained growth-driven merging
+(allorecognition -- see this session's "why didn't this happen on
+Earth" discussion) is a heritable, mutable trait, which this project's
+genetics system (`options.genetics.inheritance: "discrete"`) already
+has the machinery for. So this isn't a new category of mechanism; it's
+a generalization of one already in the codebase.
+
+**Implementation** (all opt-in, zero change to any existing default):
+- `LecaCandidateNiche.compatibilityAllele?: number` (leca.ts) -- a
+  heritable marker, analogous to Botryllus schlosseri's Fu/HC locus.
+- `assignCompatibilityAlleles` (leca.ts) -- deterministically assigns
+  an original candidate's allele from a hash of (rootSeed, globId); no
+  new randomness source, pure function, fully tested (including a
+  genuine bug this function's own test caught: JS's `^` operator
+  always returns a signed int32 even on non-negative operands, so an
+  un-recoerced final XOR produced negative allele values on some
+  inputs -- fixed with an explicit final `>>> 0`).
+- `produceOffspring` (reproduction.ts) -- compatibilityAllele is
+  inherited wholesale from one parent (the same size-weighted draw
+  every other discrete trait already uses) and independently subject
+  to its own mutation roll (`genetics.compatibilityAlleleSpaceSize`);
+  on mutation it draws a genuinely fresh allele (no fixed complement
+  to flip to, unlike coreSystem's A<->B).
+- `groupIntoOrganisms` (sexual-reproduction.ts) -- new
+  `compatibilityGate` option: two proximate members only union if
+  their alleles match (or either lacks allele data at all, which is
+  always treated as compatible -- fully permissive when the caller
+  hasn't opted in). `simulateEmergence` threads this option through
+  every groupIntoOrganisms call it makes in a run, consistently.
+- All 15 new unit tests pass alongside the full existing 152-test
+  suite (167 total), confirming the option is a true no-op when
+  omitted.
+
+**A real design flaw found and fixed before trusting any result**: the
+first empirical test assigned an allele independently per INDIVIDUAL
+GLOB. This is not what real allorecognition does -- a colonial
+organism is clonal, one genotype throughout its whole body; only
+CONTACT BETWEEN SEPARATE colonies invokes the fuse-or-reject gate.
+Assigning alleles per-glob instead gated cohesion WITHIN an
+already-formed starting organism too, and the result showed it
+immediately: 8 of 20 seeds went extinct at tick 0 (startingOrganismCount:
+0), because two glob siblings that were already one physically
+contiguous colony happened to draw different alleles and were
+instantly split into singletons before the simulation could even
+begin. Confirmed directly on seed 4: globs 12 and 16 were one
+ungated starting organism, but independently drew alleles 1 and 3,
+and gating immediately un-grouped them. Fixed by assigning ONE allele
+per ORIGINAL (ungated) starting organism -- every glob already
+physically grouped into one founding colony at tick 0 shares that
+colony's single genotype, matching how a real colony's cells are
+genetically identical to each other.
+
+**Result, with the fix** (same seeds/methodology as every other lever:
+holes/coral bias, resolution 70, zones=2/margin=5, steps=4000 -- the
+best IAS-only lever found -- tickCap 20000, allele space size 4):
+
+- gate=false (re-confirms the steps=4000 baseline exactly):
+  avgLastMutationTick=686.9, avgTotalRepro=1387.2, 19/20 seeds collapse
+  to exactly 1 organism, 1/20 reaches 2.
+- gate=true: extinctAtStart=0 (the fix worked), avgLastMutationTick=
+  1517.3 (**higher** than baseline), avgTotalRepro=138.9 (much
+  **lower** than baseline -- reproduction is sparser once incompatible
+  pairs can no longer fuse), **maxFinalOrganisms=5**, and critically:
+  **19 of 20 seeds end with 2 or more organisms** (final counts: 1, 4,
+  3, 3, 5, 4, 3, 4, 2, 2, 4, 4, 3, 4, 3, 4, 3, 3, 3, 2) -- only ONE
+  seed still collapses all the way to 1.
+
+This is the first mechanism in the entire investigation (preset pair,
+resolution, zone margin, zone count, run-length/steps, and now this)
+to actually break the universal collapse-to-1 pattern rather than
+merely delaying it on average. Every other lever tried left
+19/20-20/20 seeds at exactly 1; this leaves 19/20 at 2-5. The honest
+trade-off: total reproductive activity drops sharply (an incompatible
+pair can never fuse at all, so many potential matches that would have
+produced offspring under the old rule now produce nothing), so this
+isn't "more of everything" -- it's fewer, more numerous, more
+persistent separate lineages instead of one all-consuming merged
+colony. Not yet checked: whether the surviving multi-organism
+populations are genuinely still reproductively active at the end or
+have simply frozen in a stable, non-merging standoff (the same
+distinction already drawn for the single margin=15 zones=3 outlier
+earlier in this investigation) -- lastMutationTick values up to 18787
+in this latest run suggest at least some are still active very late,
+but this hasn't been checked per-seed the way the zones=3 outlier was.
+
+## Do the compatibility-gated populations actually evolve? Checked directly, three seeds, a genuinely mixed answer
+
+Following the same standard this project already holds itself to (see
+"Do these organisms evolve?" above): "mutation and reproduction keep
+running" is not "these organisms evolve" -- that requires a sustained
+DIRECTIONAL trend in population trait distributions, not just
+undirected churn, ideally with the causal mechanism identified rather
+than merely correlated. Checked three of the surviving
+compatibilityGate seeds (52, 56, 108) directly via
+`recordGlobSnapshots`, sampling population mean size/stability and
+compatibilityAllele frequency every 25-100 ticks.
+
+**The honest result is mixed, not a clean yes or no, across just these
+three seeds:**
+
+- **Seed 52**: real activity through tick ~175 (organisms settle from
+  3 to 5, mean size rises 8.64 -> 11.83), then a long, completely
+  frozen plateau -- identical mean size, stability, and allele counts
+  for every single 25-tick sample from tick 175 to tick 3500 (one
+  single-event blip at tick 3525, then frozen again through 3775).
+  This is a standoff, not evolution: five separate, mutually
+  incompatible lineages found stable positions and simply stopped
+  reproducing almost entirely.
+- **Seed 56**: same shape -- real churn through tick ~1400 (organism
+  count swings 3->8->4, mean size rises then falls 10.40->8.99), then
+  frozen solid from tick 1400 through at least tick 2900 (checked).
+  This seed's full run (reported earlier) has `lastMutationTick:
+  18787` out of a 20000 cap, meaning at least one more real event
+  happens far beyond this checked window -- a long quiet plateau
+  punctuated by rare events, not permanent stasis, but not continuous
+  evolution either.
+- **Seed 108** (the one with by far the highest totalReproductions,
+  1671): genuinely, continuously active for the full ~2000-tick
+  window checked -- organism count fluctuates (4 up to 13 and back
+  down to 4), mean size shows a real, sustained DIRECTIONAL decline
+  (10.67 at tick 25 -> 7.22 by tick 1800, not noise -- consistently
+  downward across dozens of samples), mean stability trends upward
+  over the same span (0.89 -> 0.93), and allele frequencies genuinely
+  shift over time without any single allele going to fixation (all
+  four alleles persist, though their relative counts move
+  continuously) -- including one allele (3) that drops to zero
+  briefly around tick 50 and is rescued by a later mutation event
+  rather than staying extinct. By this project's own established
+  standard, this seed is evolving: a real, sustained, multi-hundred-
+  tick directional trend in a heritable trait, not merely churn.
+
+**Not yet done**: identifying the causal mechanism behind seed 108's
+size decline (the earlier size-decline finding was causally confirmed
+as crowdingDeath's known larger-dies-more-often bias, diffing
+consecutive tick glob snapshots directly -- that same check hasn't
+been re-run here, so the mechanism is plausible by analogy, not
+independently confirmed for these gated populations), and checking
+enough additional seeds to say what FRACTION of compatibility-gated
+populations end up in each regime (frozen standoff vs. punctuated
+quiet vs. continuously active) -- three seeds is enough to show the
+regime genuinely varies, not enough to generalize a proportion.
+
+## Seed 108's size decline, causally checked -- NOT the same mechanism as before, and the result is genuinely surprising
+
+Ran the same direct test used in "Do these organisms evolve?" above
+(`death-size-bias-check.ts`'s method: diff every consecutive tick's
+glob snapshots -- the only way a glob disappears is `crowdingDeath`,
+reproduction only ever adds -- and compare each killed glob's size
+against the population mean size at that same tick) against seed 108's
+full 1900-tick compatibility-gated run, rather than assuming the
+earlier ungated finding ("larger globs die more, 14.1 vs 9.6
+aggregate") transfers unchanged.
+
+**It does not transfer. The result is close to the opposite.** Across
+1,312 real death events: only 94 (7.2%) involved a glob larger than
+the population mean at that moment. Mean size of killed globs was
+7.80, against a population mean of 8.26 at those same ticks -- killed
+globs were on average SMALLER than the surviving population, not
+larger. That is the reverse sign from every one of the 7 seeds checked
+in the ungated finding (which ran 21.1 vs 9.3, 17.0 vs 9.2, etc. --
+large-biased in all 7).
+
+There is one partial exception visible in the raw tick-by-tick trace:
+a cluster of deaths very early in the run (ticks 6-7, 46-54) that
+specifically remove several size-21.00 globs at once while the
+population mean sits around 10-11 -- those particular events ARE
+above-mean, consistent with the old mechanism. But they are a small
+fraction of the total 1,312 events, not the dominant pattern.
+
+**Not yet understood, flagged rather than explained away**: why
+gating fusion on allele compatibility would flip the size-death
+correlation from strongly large-biased to roughly neutral-to-small-
+biased. One honest guess -- organisms that stay small longer because
+fusion keeps failing (incompatible neighbors) may be exactly the ones
+whose members still have few same-organism neighbors, so
+countSameOrganismNeighbors's overcrowding threshold is reached less by
+size and more by how densely a compatible cluster happens to pack --
+but this is a guess, not checked, and does not explain the early
+size-21 cluster. The honest state of this specific question: seed
+108's population mean size really does decline over the run (confirmed
+directional trend, see entry above), but the mechanism driving that
+decline is NOT the same large-dies-more selection pressure confirmed
+for the ungated system, and what it actually is remains open.
+
+This also corrects a claim in the entry immediately above, which
+guessed the old mechanism would hold "by analogy" before checking --
+it does not; that guess was wrong and the real answer is more
+complicated than either "the same mechanism" or "no mechanism."
+
+## Physics prototype: can real continuous forces replace the discrete threshold rules, and do they actually produce unpredictability?
+
+Directly prompted by the question "can we run a real physical simulation instead of statistical/numerical rules, so interactions are less predictable than pure math produces." Built a standalone prototype (`/tmp/physics-prototype.ts`, not wired into `src/` -- throwaway, proof-of-concept only) that replaces two of the current discrete rules with continuous pairwise forces on real starting glob data (positions/sizes pulled from the actual generated field, not synthetic):
+
+- **Replaces** the instant "within `PROXIMITY_RADII_MULTIPLIER` range = same organism" rule with a real force: continuous repulsion when two globs' physical radii (`sqrt(size/pi)`, the same formula already used everywhere else in this codebase) actually overlap, and mild cohesion within the old encounter range -- clustering now has to happen dynamically, it isn't declared by fiat.
+- **Replaces** the discrete `crowdingDeathMax = 3` same-organism-neighbor-count cutoff with a continuous "stress" accumulator (sustained overlap/compression relaxing slowly over time) that triggers removal once it crosses a threshold -- still a hand-picked number, but now a physical quantity (accumulated compression) instead of an integer count.
+- Fixed-timestep semi-implicit Euler integration, no RNG anywhere in the dynamics.
+
+**Determinism holds completely.** Two runs from the same start, byte-identical trajectories every time, across every configuration tried.
+
+**First two configurations were NOT what was wanted -- reported honestly rather than reframed.** A damped version (losing 15% of kinetic energy per tick, physically realistic drag) settled into a static force-balance equilibrium within ~125 ticks and then never changed again for the next 3,000 -- MORE predictable than the discrete rule system, not less. A fully conservative (zero-damping) version kept oscillating forever (kinetic energy never settles) but a 1e-6 initial perturbation on one glob produced *zero* amplification after 3,000 ticks -- the gap stayed exactly 1e-6.
+
+**That null result was diagnosed directly, not shrugged off.** The perturbed glob turned out to be in an isolated two-body subsystem (paired with exactly one other glob, nothing else in range). Two-body systems under any central force are mathematically guaranteed integrable -- never chaotic, regardless of how the force law is tuned. A scan of all 20 real seeds already used throughout this investigation for their tick-0 encounter graph found only **1 of 20** (seed 35) has even one real mutually-interacting triple of globs at the start; every other seed's starting population is too physically sparse to ever produce genuine multi-body dynamics, whatever the force law.
+
+**On that one real 3-body seed, chaos is real and dramatic.** Perturbing one glob's starting x-position by 1e-6 (a millionth of a field cell) and running 3,000 ticks of the identical conservative-force dynamics: every one of the 13 real globs ends up in a completely different position (max divergence 43.6 cells on a 70-cell field -- essentially total decorrelation), a *different* glob dies (id 20 in the unperturbed run vs id 10 in the perturbed one), and the death happens at a different tick (2193 vs 2362). Both runs are individually perfectly reproducible; they are also completely unrecoverable from each other given a practically-unmeasurable difference in starting conditions. This is the real thing -- deterministic chaos, not randomness -- and it is NOT something the current discrete rule system can produce: `crowdingDeathMax=3` makes the same integer comparison every time with no sensitivity to sub-threshold differences at all.
+
+**Honest scope of what this does NOT show**: this prototype is standalone and touches none of the validated `src/` mechanics (no compatibility gate, no genetics, no drives, no IAS field coupling). It shows the *mechanism* is real and reachable with this codebase's own existing data and conventions, not that it is ready to replace `emergence.ts`. It also does not show whether real multi-body clusters of 3+ would actually form DURING a run (via movement/reproduction) even on seeds that start too sparse for it -- only that the dynamics are capable of chaos once 3+ bodies are mutually coupled, which is common in real physical systems generally but was observed directly in only one of the 20 real starting configurations checked.
+
+Not yet decided: whether to build this into the real pipeline (a genuine rewrite of `multicellular.ts`'s proximity rule and `emergence.ts`'s crowdingDeath block), replacing already-validated mechanics with a fundamentally different one.
+
+## Physics stage 1: standalone force module, not wired in
+
+First implementation step of the physics scoping plan above. New file
+`src/biology/physics.ts` -- pure, standalone, zero changes to any
+existing mechanics or test behavior:
+
+- `nicheRadius(size)` -- the same `sqrt(size/pi)` convention already
+  duplicated across luca.ts/multicellular.ts/sexual-reproduction.ts/
+  emergence.ts/morphotype.ts, re-derived here rather than imported
+  (none of those modules export it; not a new inconsistency).
+- `stepPhysics(bodies, options)` -- advances every body one fixed
+  timestep under continuous pairwise forces: repulsion proportional to
+  overlap depth where physical radii actually intersect, mild cohesion
+  within `PROXIMITY_RADII_MULTIPLIER` encounter range short of
+  overlap, nothing beyond that. Pure (returns a new array, never
+  mutates), deterministic (fixed ascending-id iteration order, no
+  RNG). Every constant (`contactStiffness`, `cohesionStrength`,
+  `damping`, `stressRelaxation`, `ruptureThreshold`) is named in its
+  own doc comment as an undemonstrated free parameter, same category
+  as `crowdingDeathMax` before ITS empirical sweep -- not claimed as
+  derived from anything.
+- `findEncounterCluster(bodies, resolution, minSize)` -- the detector
+  a future hybrid mode would use to decide when to hand a cluster off
+  to physics, using the exact same encounter-range definition
+  (`PROXIMITY_RADII_MULTIPLIER`) `groupIntoOrganisms` already uses.
+  Finds a connected component, which is NOT the same thing as a real
+  mutual triangle (a chain A-B-C where A and C never touch is a
+  connected component of size 3 but not the mutually-coupled triple
+  the chaos finding actually depends on) -- documented explicitly via
+  a dedicated test, not left as an undocumented gap, since a caller
+  that specifically needs a triangle must check for one separately.
+
+18 new tests (determinism, purity, symmetric repulsion on equal-mass
+overlap, cohesion vs. repulsion regime, stress accumulation/relaxation,
+rupture, toroidal wraparound, momentum conservation under damping=1,
+energy dissipation under damping<1, encounter-cluster detection
+including the chain-vs-triangle distinction). Full suite: 185/185
+passing (167 pre-existing + 18 new), confirmed via `npx vitest run`,
+not assumed.
+
+Deliberately NOT done in this stage (see the scoping entry above for
+the staged plan): not wired into `emergence.ts`'s tick loop, no
+hybrid promote/demote logic, no decision yet on how `compatibilityGate`
+interacts with real repulsion, and none of this module's free
+parameters have been through a calibration sweep. This stage changes
+nothing about how any existing simulation runs.
+
+## Physics stage 2: wired into emergence.ts as an opt-in hybrid mode
+
+`physicsMode` (default false, unchanged existing behavior when omitted
+or false) on `SimulateEmergenceOptions`. Full design documented inline
+on the option itself in `emergence.ts` -- summarized here:
+
+- **Promotion**: a glob is promoted to physics-governed state the
+  first time it's part of a real mutual triangle (`findMutualTriangle`
+  -- not mere connectivity) OR the first time it drifts into encounter
+  range of an already-promoted glob (`expandToConnectedComponent`).
+  The latter is required for physical coherence, not optional: a
+  promoted cluster must stay closed under physical adjacency, or
+  forces would be computed against an incomplete picture of what's
+  actually nearby.
+- **Promotion is sticky** -- never demoted, even if a cluster
+  fragments back to 1-2 members. Flagged explicitly in the code as a
+  real, reversible design choice, not an obviously-correct default:
+  the alternative (demote on fragmentation) is equally defensible.
+  Chosen for mechanism-history simplicity and because 2-body systems
+  are already confirmed non-chaotic (physics.ts), so there's little
+  behavioral cost either way.
+- **A promoted organism is proven (directly, by test, not by
+  assumption) to be homogeneous**: every member of one
+  `groupIntoOrganisms`-identified organism is either entirely promoted
+  or entirely not, since organism membership requires the same
+  pairwise adjacency promotion's closure rule already covers.
+- **Physics replaces movement and death ONLY** for promoted globs --
+  they're excluded from the discrete drive loop and from
+  crowdingDeath's neighbor-count check, but still participate normally
+  in `groupIntoOrganisms` (compatibilityGate, organism counting) and in
+  reproduction eligibility.
+- **Offspring inherit promotion** from either parent, immediately,
+  starting at rest -- confirmed by a direct mechanism-level test (not
+  an aggregate inference): across every tick's `organismDrives`
+  snapshot, no id belonging to a promoted organism or any of its
+  offspring ever appears as drive-governed, only the untouched sibling
+  organism's own ids do.
+- `totalDeaths` now also counts physics ruptures, consistent with its
+  existing "member globs permanently removed" contract.
+- The original stop condition (`organisms.length === 0` -> break) was
+  widened to `organisms.length === 0 && promotedIds.size === 0`,
+  because a real edge case was identified (not hypothetical): if
+  `compatibilityGate` fragments a physically-cohesive promoted cluster
+  into several singleton "organisms" by allele mismatch, the old
+  condition would have silently discarded real, still-running physics
+  dynamics.
+
+7 new integration tests in `emergence.test.ts` (off-by-default
+regression on a real seed, determinism on a real seed, promotion
+producing a different trajectory than the discrete rules on an
+identical synthetic fixture, promoted organisms excluded from
+dominantDriveCounts, stickiness over 60 ticks, a physics rupture
+actually removing a glob and counting toward totalDeaths, and the
+offspring-inheritance mechanism check described above). Full suite:
+**201/201 passing** (167 original + 27 new in physics.test.ts + 7 new
+in emergence.test.ts), confirmed via `npx vitest run`, not assumed.
+
+Deliberately NOT done: no calibration sweep of the physics constants
+(stage 4 of the original scoping plan), and `compatibilityGate`'s
+interaction with physics is still exactly what it was before --
+allele-gated organism-identity bookkeeping layered on top of now-real
+forces, not yet changed to let incompatible contact itself generate
+repulsion (the "stage 3" idea from the scoping discussion). This stage
+makes the mechanism real and tested; it does not yet make it trusted
+the way crowdingDeathMax or steps=4000 are trusted.
+
+## Physics stage 3: how compatibilityGate interacts with real forces
+
+Decided and implemented: when `physicsMode` and `compatibilityGate` are
+both on, two promoted bodies whose `compatibilityAllele`s are both
+defined and differ -- exactly the pairs `groupIntoOrganisms` already
+refuses to union into one organism -- are flagged to `stepPhysics` via
+the new `incompatiblePairs` option (keyed with the new exported
+`pairKey` helper, recomputed fresh every tick from current allele
+data, never stale).
+
+Two separate things happen to a flagged pair, and they are NOT the
+same kind of decision:
+
+- **Cohesion is withheld between them.** This is not a free parameter
+  someone picked -- it's a forced consequence of what cohesion and the
+  gate already each mean. Cohesion models "these two want to stick
+  together"; the gate already asserts these two do not recognize each
+  other as the same organism. Applying cohesion to them anyway would
+  make physics directly contradict the bookkeeping decision sitting
+  right next to it. Ordinary overlap repulsion still applies regardless
+  of compatibility -- two physical bodies occupy space whether or not
+  they're genetically compatible, so that part is untouched.
+- **`incompatibilityRepulsion` (new stepPhysics option, default 0, no
+  behavior change) is available but deliberately left at 0.** This
+  WOULD be a real free parameter -- extra active-rejection force beyond
+  ordinary overlap repulsion -- and nothing computed in this project so
+  far justifies picking a nonzero value for it. Left undemonstrated and
+  named as such, the same way ruptureThreshold etc. were in stage 1.
+
+A member glob with no `compatibilityAllele` at all (the ~1/3-of-
+population gap flagged as unexplained in an earlier entry) is never
+flagged incompatible with anything, matching `groupIntoOrganisms`'s own
+permissive default for missing data.
+
+6 new tests: `physics.ts` gained `pairKey` plus 4 tests (order-
+independence, cohesion withheld for a flagged pair, the flag is pair-
+specific not global, incompatibilityRepulsion actually adds force when
+set and does nothing at its default of 0) -- 32/32 in that file now.
+`emergence.test.ts` gained 1 integration test building a real mutual
+triangle with a deliberately mismatched allele on one pair, confirming
+promotion still happens (alleles never gate promotion, only physical
+adjacency does) but the mismatched pair closes distance slower than an
+otherwise-identical all-compatible run. Full suite: **207/207 passing**
+(201 from stage 2 + 6 new here), confirmed via `npx vitest run`.
+
+Still not done from the original 5-stage plan: stage 4 (empirical
+calibration sweep of contactStiffness/cohesionStrength/damping/
+stressRelaxation/ruptureThreshold/incompatibilityRepulsion against this
+project's own seed data, the same way crowdingDeathMax got swept
+3/5/8/12/20 before being trusted) and stage 5 (this writeup covers
+stage 3's own decision, but the overall physics mechanism as a whole
+still has no top-level "is this trustworthy enough to turn on by
+default" writeup -- it remains strictly opt-in, same as every other
+mechanism in this project before its own validation work was done).
+
+## Physics stage 4: calibration sweep of the free physics constants
+
+Same discipline crowdingDeathMax's own sweep used: isolate the
+mechanism (physicsMode on, crowdingDeath and compatibilityGate both
+OFF, so the numbers below are physics's own behavior, not confounded
+by either other death/grouping mechanism), sweep one axis at a time on
+a fixed canonical seed set, measure persistence rate
+(`finalOrganismCount > 1`), and report whatever the data actually
+shows rather than assuming. Canonical set: the first 15 seeds (scanning
+1..150) with a real tick-0 sexual-reproduction candidate -- 12, 14, 35,
+39, 52, 56, 60, 66, 70, 80, 83, 90, 104, 108, 127 -- using the same
+resolution-70/steps=4000/holes-coral-preset/zones=2-margin=5 field this
+whole physics investigation has used throughout. 400-tick horizon for
+the sweep itself (cheap; a longer validation run was not yet run at the
+scale crowdingDeathMax's 103-seed/800-tick survey used -- see Untried).
+
+**First, a real correction to an earlier, too-narrow claim.** Stage 2's
+own rupture-wiring unit test needed non-default tuning (damping=0.3,
+ruptureThreshold=5) to make a rupture happen at all, and its comment
+reasoned this meant defaults make rupture "rare" under ordinary
+conditions. That reasoning doesn't survive contact with real seeds: run
+through the full pipeline (reproduction continuously placing new
+promoted offspring close to their promoted parent, not a single static
+hand-built overlap), ruptures fire substantially under pure defaults --
+**15/15 canonical seeds had totalDeaths > 0**, often in the hundreds
+over just 400-600 ticks. The unit test's fixture (a few bodies placed
+once and never replenished) just isn't representative of what real
+reproduction injects into a physics cluster. Corrected here rather than
+left standing.
+
+**Is that activity genuine homeostasis or degenerate churn? Checked
+directly, not assumed**, by diffing per-tick biology-population
+membership (same lecaSnapshot-filtering fix drift-check.ts needed) on
+two representative seeds:
+- **Seed 35**: 13 real globs sit completely quiescent (zero
+  reproduction, zero death) for ~85 ticks, then reproduction begins and
+  settles into a steady near-1-birth-1-death-per-tick pattern through
+  tick 150 -- population grows from 13 to 16, organism count 1 -> 2.
+  Not churn with no progress; genuine (if slow) net growth riding on
+  top of a balanced birth/death rate.
+- **Seed 108**: shows an actual repeating 4-tick cycle (population
+  12-12-11 repeating, organism count steady at 3) from roughly tick 13
+  to 40 -- the same qualitative shape as crowdingDeath's own confirmed
+  seed-10565 homeostatic cycle (there ~5-tick period) -- before
+  transitioning to a different, still-bounded, actively growing regime
+  (11 to 23 globs, organism count ranging 1-5) through tick 140.
+
+Neither looks like the Game-of-Life-style instant-collapse failure mode
+literal thresholds produced elsewhere in this project. No numerical
+blow-up anywhere: 0/15 seeds produced a non-finite glob position across
+any of the sweeps below.
+
+**ruptureThreshold sweep (10, 20, 40=default, 80, 160), ruptureThreshold
+being the exact continuous analog of crowdingDeathMax:**
+
+| ruptureThreshold | survive (>1 organism) | avg deaths | avg repro |
+|---|---|---|---|
+| 10  | 4/15  | 239.0 | 226.3 |
+| 20  | 8/15  | 303.5 | 301.7 |
+| **40 (default)** | **10/15** | 267.1 | 280.7 |
+| 80  | 2/15  | 73.1  | 104.6 |
+| 160 | 0/15  | 6.1   | 47.1  |
+
+A genuine interior optimum, same shape as crowdingDeathMax's own 3/5/
+8/12/20 sweep: too low kills too eagerly (10 and 20 each produced one
+full extinction among the 15 seeds -- a real risk, same honest
+trade-off crowdingDeath's own sweep surfaced); too high is nearly
+inert (160 never lets anything actually rupture, falling back toward
+the same unconstrained-accretion collapse every mechanism without a
+real death rule produces). **The existing default (40) is the best
+value in the tested range** -- the stage-1 prototype's ad hoc choice
+survives empirical scrutiny on its own merit, exactly as literal GoL's
+max=3 did for crowdingDeathMax. Left unchanged.
+
+**damping sweep (1.0=default, 0.99, 0.95, 0.9), holding
+ruptureThreshold=40:**
+
+| damping | survive (>1 organism) | avg deaths | avg repro |
+|---|---|---|---|
+| **1.0 (default)** | 10/15 | 267.1 | 280.7 |
+| 0.99 | 13/15 | 314.3 | 323.8 |
+| 0.95 | 14/15 | 327.5 | 331.4 |
+| 0.9  | 13/15 | 316.1 | 319.5 |
+
+**A real, quantified trade-off, not a free win.** Lower damping
+measurably improves persistence here (14/15 at 0.95 vs 10/15 at the
+default) -- plausibly because some energy dissipation lets a cluster
+resettle into a stable configuration after a rupture's recoil instead
+of bouncing apart and drifting out of range. But stage 1 already
+confirmed, directly, that damping below ~0.98 collapses the standalone
+system to a static equilibrium -- more PREDICTABLE, which is the
+opposite of this whole mechanism's entire motivating purpose (the
+user's own framing: "simulated interactions that cause reactions that
+would not show up with pure math because the physical space is less
+predictable"). Trading away the one property physics was built to
+provide, in exchange for a persistence-rate number nobody asked
+physics to optimize, would be optimizing the wrong metric. **damping
+is kept at 1.0** -- the real cost of that choice is now measured and
+on the record (roughly 25-40 percentage points of persistence-rate
+headroom left on the table in this seed sample), not hidden.
+
+**Untried**: cohesionStrength, contactStiffness, and stressRelaxation
+were not swept (only the two constants most directly tied to death and
+to the chaos-vs-stability tension were); no full-scale validation
+survey at crowdingDeathMax's scale (103 seeds, 800 ticks) has been run
+for physics yet, only this 15-seed/400-600-tick exploratory pass;
+incompatibilityRepulsion (stage 3) still has no sweep data at all and
+stays at its undemonstrated default of 0.
+
+## Physics stage 5: overall verdict — a real, tested mechanism, not yet a recommended default
+
+Closing out the 5-stage plan with the same kind of top-level verdict
+this project gives every other mechanism once its own validation work
+is done (see crowdingDeath's and compatibilityGate's own "Verdict"
+paragraphs).
+
+**What's actually been confirmed, directly, across stages 1-4:**
+- The motivating claim itself -- that continuous forces can produce
+  genuine deterministic chaos (sensitive dependence on starting
+  conditions) that the discrete threshold rules structurally cannot --
+  is CONFIRMED, not assumed: a 1e-6 perturbation on a real 3-body seed
+  produced 43.6 cells of divergence and a different death outcome after
+  3,000 ticks, while 2-body systems were separately confirmed
+  mathematically incapable of this (stage 1).
+- The hybrid wiring (promotion, sticky-never-demoted, movement/death
+  replacement only, offspring inheritance, compatibilityGate
+  interaction) is implemented, documented, and covered by 13 targeted
+  integration tests, with zero change to any pre-existing behavior when
+  off (stages 2-3; 207/207 full suite).
+- The existing hand-picked constants are not obviously wrong: the one
+  axis with a real sweep-able optimum (ruptureThreshold) already sits
+  at its empirical best value in the tested range, and no numerical
+  instability was found anywhere across ~100 real-seed runs (stage 4).
+- A real, load-bearing trade-off (damping: persistence vs. the chaos
+  property itself) was found, measured, and resolved in favor of the
+  property this mechanism was actually built to provide, rather than
+  silently optimized away.
+
+**What has NOT been shown, and is the honest reason this stays opt-in:**
+- Scale. Every physics-specific result in this investigation (stages
+  1-4 combined) used at most 20 seeds and at most a 600-tick horizon.
+  This project's other trusted mechanisms were validated at 103
+  seeds/800 ticks (crowdingDeath) or 20 seeds/20,000 ticks
+  (compatibilityGate). Physics has had nothing at that scale yet --
+  "no catastrophic failure in a 15-seed/400-tick sweep" is meaningfully
+  weaker evidence than what every other default-adjacent mechanism here
+  had to clear.
+- Most of the free-parameter space is still untouched. Only 2 of 6
+  physics constants (ruptureThreshold, damping) have any sweep data at
+  all; cohesionStrength, contactStiffness, stressRelaxation, and the
+  stage-3 incompatibilityRepulsion are exactly as ad hoc as they were
+  when physics.ts was first written.
+- The chaos property has only been confirmed as a technical phenomenon
+  (bodies end up in different places, a different glob dies), never
+  connected to anything this project actually exists to produce --
+  narrative content. Nobody has checked whether physics-governed runs
+  produce richer, more varied, or more interesting morphotype
+  distributions, survey outcomes, or narratable events than the
+  discrete rules already do. "The simulation is less predictable" was
+  the user's own stated goal, and that goal is met -- but
+  unpredictability in raw position/death data is not yet shown to
+  translate into anything EXEGESIS's actual output layer would surface
+  differently.
+- Promotion is permanent by design (stage 2) and was shown to spread
+  readily (18/19 sparse seeds develop a real triangle within a handful
+  of ticks via ordinary drift, from the stage-1 seed-curation check) --
+  meaning a sufficiently long run plausibly promotes most or all of a
+  population to physics-governed state over time. This has never been
+  checked at the long horizons (10,000+ ticks) this project's other
+  mechanisms were run to before being trusted; whether "eventually
+  everything is physics-governed" is fine, desirable, or a problem is
+  genuinely unknown.
+- Turning physics on by default would retroactively undercut this
+  entire session's own measured, trusted results (seed 108's size
+  decline, allele-frequency dynamics, the compatibility-gate evolution
+  checks) -- all measured under pure discrete rules. That's a concrete,
+  immediate cost of changing the default, not a hypothetical one.
+
+**Verdict**: physicsMode is a correctly-built, honestly-tested,
+zero-regression MECHANISM -- the engineering is sound and the central
+technical claim behind it is real. It is NOT yet a mechanism this
+project has grounds to recommend turning on by default, the way
+steps=4000 or compatibilityGate eventually were once their own survey
+work was done. Stays strictly opt-in. The path to changing that
+verdict is concrete, not vague: a crowdingDeathMax-scale validation
+survey, a sweep of the remaining 4 constants, a long-horizon check of
+how far promotion actually spreads, and -- the one most worth doing
+before the others -- actually looking at what physics-governed runs
+produce at the narrative/morphotype layer, since that's the only
+measure that would tell us this mechanism is worth using rather than
+merely worth having built.
+
+## Cosmos stage 1: a real N-body star/planet system — the actual light source light-sensitivity needs
+
+Direct follow-up to the user's own framing: these worlds will only
+produce interesting results once there's "some basic analogue to our
+own" -- a real physical source organisms could plausibly sense, not an
+arbitrary constant. Asked explicitly to choose the scope (light bolted
+onto the existing IAS field vs. a small real orbital mechanics layer
+vs. full stellar-astrophysics simulation), the user chose the middle
+option: a genuine N-body gravitational system (a star plus a handful
+of planets), bounded in scope, not a stellar-formation/accretion
+simulation.
+
+**New module, `src/cosmos/`, same isolation discipline as
+biology/physics.ts's own stage 1**: standalone, pure, fully
+deterministic (fixed ascending-id iteration, no RNG in the stepping
+itself), zero wiring into the biology layer yet.
+
+- `stepOrbits` -- pairwise Newtonian gravity (F = G·m₁·m₂/r², softened
+  to avoid a close-approach singularity), semi-implicit Euler, on an
+  UNWRAPPED 2D plane (deliberately not toroidal like the biology
+  field -- an orbital plane has no edges to wrap). Kept as a separate
+  module from physics.ts rather than sharing code with it: both are
+  "N-body with pairwise forces," but one models short-range
+  contact/cohesion on the biology field's own torus and the other
+  models long-range gravity on an entirely different spatial and time
+  scale -- sharing code would entangle two physically unrelated force
+  laws.
+- `createCircularOrbit`/`circularOrbitVelocity`/`orbitalPeriod` --
+  construct a physically consistent STARTING condition (the standard
+  v=√(GM/r) result) and predict its period (Kepler's third law), used
+  only to set up sensible initial conditions and tick-scale parameter
+  choices -- never assumed to keep a planet moving in a perfect circle
+  once real N-body forces (a second planet) are in play.
+- `insolationAt`/`subSolarLongitude` -- the actual light value: treats
+  the biology field's own x-axis as the planet's rotational longitude
+  (wrapping at the field's own resolution, so no unit conversion is
+  needed once this is wired into biology), computes day/night via a
+  cosine falloff from the current sub-solar point, and scales overall
+  brightness by the real inverse-square of the planet's current
+  distance from the star -- so insolation genuinely depends on the
+  live orbital state, not just a clock. Deliberately ignores axial
+  tilt/latitude (y has no effect) -- a named simplification, not an
+  oversight: real seasons-from-tilt is a separate later refinement if
+  a world's narrative design ever wants it distinct from "currently
+  closer to the star."
+
+**Every constant is an invented unit, named as such**: `g` (NOT real
+G -- real G at tick-scale timesteps would make every orbit here
+effectively motionless; chosen so reasonable masses/distances produce
+periods in the tens-to-thousands-of-ticks range), the softening
+length, and the day/season period ratio are all free parameters in
+exactly the same category physics.ts's constants were before their own
+stage-4 sweep -- none of these have been through that process yet.
+
+**Confirmed directly, not assumed, exactly the way physics.ts's own
+chaos claim was confirmed:**
+- A circular orbit stays within ~0.15% of its starting radius over a
+  full period and returns almost exactly to its starting position
+  (60.00, 0.00 → 60.00, 0.03 after one full period) -- the integrator
+  and the circular-velocity formula are actually correct together, not
+  just independently plausible.
+- A second, heavier planet added on a closer orbit measurably perturbs
+  the first planet's trajectory relative to an isolated two-body
+  baseline (divergence > 5% of orbital radius over one period) -- this
+  is genuine N-body gravity, not two independent scripted ellipses.
+- insolationAt peaks at exactly the sub-solar longitude, falls to the
+  configured night floor at the antipodal point, wraps toroidally
+  (longitude 0 and longitude=resolution agree), and scales with real
+  inverse-square distance (doubling distance quarters brightness) --
+  all checked directly against hand-computed expected values, not just
+  "the test passed."
+
+18/18 new tests, full suite 225/225 (207 before this stage + 18 here),
+confirmed via `npx vitest run`.
+
+**Deliberately NOT done yet** (the next, separate wiring stage, same
+staged discipline physics.ts used): no connection to the biology
+field's channels or to organisms at all. A heritable `lightSensitivity`
+trait (same pattern `compatibilityAllele` established: assigned once
+per starting colony, inherited with its own mutation roll) and a new
+drive component in `drives.ts` that reads `insolationAt` scaled by that
+trait are both still to come, along with deciding what the star/planet
+system's own tick-scale parameters (how many planets, which one is
+"the world," rotation/orbit period ratio) should actually be for a
+real biology run -- none of that has been chosen yet.
+
+## Light-sensing stage 1: a heritable `lightMetabolism` trait, wired into reproduction and into a fourth drive component
+
+User's actual request: "Would some organisms naturally begin to use
+light as food or to sense it... I need a world like that." This is the
+first concrete step toward that -- not the full answer yet. It adds
+the trait and the mechanism by which it could matter; it does NOT yet
+run the real multi-generation survey that would tell us whether light
+sensing actually pays off under this project's own selection pressures
+(crowdingDeath, physics rupture, encounter-range reproduction). That
+survey is the explicit next step, not done here.
+
+**Two distinct things the user's request named, kept deliberately
+separate rather than conflated:**
+- "Light as sensing" (phototaxis: biasing movement toward/away from
+  light) -- cheap, fits this project's existing drive-vector
+  machinery exactly, built in this stage.
+- "Light as literal food" (an energy-reservoir + starvation-death
+  mechanic organisms consume over time) -- NOT built here. This
+  project has no energy-reservoir/starvation mechanic for ANY
+  resource today (sustenance is a movement bias, not a consumable
+  store), so "light as food" would mean inventing that whole concept
+  from scratch, for every organism, not just light-sensitive ones --
+  a much bigger, separate, not-yet-decided undertaking. Flagged, not
+  started.
+
+**`lightMetabolism` (`leca.ts`)**: a continuous `[0,1]` heritable dial
+on `LecaCandidateNiche`, added the same way `compatibilityAllele` was
+-- optional, absent by default, only ever present when deliberately
+assigned. Unlike `compatibilityAllele` (a discrete identity trait with
+a real particulate-inheritance story), `lightMetabolism` is a
+continuous dial like `size`/`stability`, so it is ALWAYS blended on
+inheritance, never wholesale-drawn-from-one-parent, regardless of
+whether `genetics.inheritance` is "discrete", "blend", or unset.
+`assignLightMetabolism` uses the same non-cryptographic hash-and-
+scatter technique as `assignCompatibilityAlleles`, but with a
+different mixing salt (`0x27d4eb2f` vs `0x9e3779b9`) specifically so
+the two traits are never accidentally correlated for the same
+`globId` -- confirmed directly in a test, not assumed.
+
+**`reproduction.ts`**: `Offspring.lightMetabolism` is computed only
+when BOTH parent LECA niches already carry a value (missing-on-either-
+side stays undefined, never defaulted or guessed, same discipline
+`compatibilityAllele` uses) -- a weighted blend (`rng.child("light-
+metabolism-blend")`) plus a bounded multiplicative mutation jitter
+(`rng.child("light-metabolism-mutation")`), clamped to `[0,1]`, in
+EVERY genetics mode including discrete (confirmed directly: under
+discrete mode with `mutationRate: 0`, where size/stability/coreSystem
+all come wholly from one parent, `lightMetabolism` still shows real
+blend behavior, not a one-parent draw). With no `genetics` option at
+all, it falls back to a plain unweighted mean, the same convention
+`size`/`stability` use in that mode. `feedbackOffspring` carries it
+through to the new LECA candidate with the same conditional-spread
+pattern `compatibilityAllele` uses.
+
+**`drives.ts`**: a fourth, fully opt-in `Drive.components.light`
+component. Reuses `cosmos/index.ts`'s own `insolationAt` exactly as
+built there -- this stage adds nothing new about stars or orbits, only
+a gradient-following consumer of that existing output. Direction is
+always along x only (`insolationAt`'s own ascent direction; its own
+doc comment already says y/latitude is deliberately not modeled, so a
+y-gradient here would be manufactured noise, not signal). Magnitude is
+each contributing member's own `lightMetabolism` value, size-weighted
+across only the members that actually carry the trait -- a member with
+no value contributes nothing, not zero-as-fallback (0 would itself be
+a meaningful "has the trait but indifferent" value, a different thing
+from "doesn't have the trait"). A world where no organism has the
+trait produces `components.light === undefined` for every organism,
+byte-identical to a run before this mechanism existed -- confirmed
+directly, not assumed.
+
+**Stated simplification, not an oversight**: this passes a single
+FIXED `distanceToStar` per run (a fixed circular-orbit light model),
+not a live `stepOrbits()` integration re-run every biology tick.
+Biology ticks and orbital ticks are not the same clock in this
+project yet; wiring that up for real (so insolation actually changes
+as a planet's orbit genuinely progresses, and so planet count/mass
+could matter to climate) is a later refinement, not attempted here.
+
+**`emergence.ts`**: `SimulateEmergenceOptions.light` passes straight
+through to every `computeDrive` call, default `undefined` (fully
+opt-in, zero behavior change otherwise). `DriveKind` gains a fourth
+value, `"light"`, so `dominantDriveCounts` can actually report when
+light becomes an organism's single strongest drive on a given tick --
+previously impossible to observe even informally, since the component
+didn't exist.
+
+32 new tests across `leca.test.ts`, `reproduction.test.ts`,
+`drives.test.ts`, and `emergence.test.ts` (determinism, purity,
+absence-by-default, the "blended not wholesale-drawn" claim under
+every genetics mode, size-weighting, scaling with `lightMetabolism`
+magnitude, dy always 0, toroidal day/night tracking as tick advances).
+All new tests pass; full suite 251/251, confirmed via `npx vitest run`.
+
+**One real bug caught and fixed before the stage-2 survey below, not
+left standing**: the first version of `SimulateEmergenceOptions.light`
+passed the caller's `light` object to every tick's `computeDrive` call
+completely unchanged -- including its `tick` field -- which would have
+frozen the day/night cycle at whatever single instant the caller
+happened to pass in, for the entire run, instead of letting it actually
+advance as ticks pass. Caught before relying on it for anything, fixed
+by having `simulateEmergence` override `light.tick` with its own loop
+variable every iteration (the caller's `tick` field is now simply
+unused), and a dedicated test (`emergence.test.ts`, fast-rotation
+fixture) confirms directly that the light gradient at a fixed position
+actually changes as ticks advance, rather than assuming the fix worked.
+Full suite re-confirmed 251/251 after the fix.
+
+**Deliberately NOT done yet, in order of what's actually needed
+next**:
+1. A real empirical survey -- multiple seeds, genetics on, assigning
+   `lightMetabolism` via `assignLightMetabolism` at genesis -- checking
+   whether the trait's population-average value shows a sustained
+   directional trend over many generations under REAL existing
+   selection pressure (crowdingDeath survival, physics rupture,
+   reproduction-candidate proximity), not assumed from the mechanism
+   existing. This is the actual answer to "would organisms naturally
+   begin to use light," and hasn't been run yet -- see stage 2, next.
+2. Choosing real star/planet parameters for an actual run (how many
+   planets, rotation/orbit period ratio, where biology-tick count maps
+   onto orbital/rotational tick count) -- stage 1 of cosmos flagged
+   this as unchosen, and it's still unchosen.
+3. "Light as literal food" (the energy-reservoir/starvation mechanic)
+   -- not proposed to the user as an immediate build, only named as a
+   distinct, much bigger thing.
+4. Live per-tick `stepOrbits()` integration instead of the fixed-orbit
+   simplification above.
+
+## Light-sensing stage 2: does it actually confer an advantage? A real empirical survey, honest result: no
+
+Direct answer to the user's actual question ("would organisms
+naturally begin to use light... I need a world like that"), not
+assumed from stage 1's mechanism existing. Methodology: the same
+canonical 15-seed set (12, 14, 35, 39, 52, 56, 60, 66, 70, 80, 83, 90,
+104, 108, 127) stage 4's physics calibration sweep used, same
+canonical `fieldFor` (resolution 70, steps=4000, holes/coral preset,
+zones=2/margin=5). Each seed run 500 ticks with `crowdingDeath: true`
+(the one real death mechanism this project has -- without it there's
+no differential survival to measure at all), `genetics: { inheritance:
+"discrete", mutationRate: 0.05 }` (so `lightMetabolism` actually
+blends and mutates generation to generation, not held fixed), and
+`light` on with `lightMetabolism` assigned at genesis via
+`assignLightMetabolism`. Two independent measurements taken directly
+from `recordGlobSnapshots`/`lecaSnapshot` data (same per-tick-diff
+technique `drift-check.ts`/`physics-churn-trace.ts` already
+established, not a new assumption):
+
+1. **Population-level trend**: mean `lightMetabolism` among surviving
+   globs at tick 500 vs. the starting population mean, per seed.
+2. **Direct survival comparison**: mean `lightMetabolism` of globs
+   that were crowding-killed during the run vs. globs that were never
+   killed, per seed.
+
+**Honest result: no evidence of a beneficial trend, in either
+measurement.**
+- Population trend: mean delta across seeds = **+0.0062** (essentially
+  zero), positive in 8/14 seeds and negative in 4/14 (one seed, 35,
+  went fully extinct -- no survivors to measure) -- a coin-flip sign
+  pattern, the signature of neutral drift, not selection.
+- Survival comparison: mean delta (neverKilled − killed) = **-0.0426**,
+  negative in 8/12 seeds with usable data (3 seeds had zero
+  crowding deaths, so no comparison exists) -- if anything a mild,
+  noisy signal in the WRONG direction (crowding-killed globs trended
+  slightly higher in `lightMetabolism`, not lower), not the hoped-for
+  advantage.
+
+**This is the structurally expected result, not a surprise, once
+stated plainly**: nothing in this model mechanically couples light
+exposure to crowding, sustenance, or reproduction fitness.
+`lightMetabolism` only biases movement direction (phototaxis) --
+moving toward brighter regions has no built-in relationship to
+`crowdingDeath`'s same-organism-neighbor-count rule, to the real
+channel gradients sustenance reads, or to encounter-range reproduction
+candidacy. A trait can only be selected for if it changes something
+that actually affects survival or reproduction in the model, and light
+exposure currently changes neither. The mechanism (stage 1) is real
+and correctly built; it simply isn't connected to anything that would
+let natural selection act on it yet.
+
+**What would actually need to change for a real advantage to be
+possible** (not built, just the honest list of what's missing):
+- Coupling insolation to something that affects survival directly --
+  e.g. feeding `insolationAt` into `crowdingDeath`'s survival window,
+  or into sustenance's own channel gradient, so a well-lit position is
+  mechanically a BETTER position, not just a differently-biased one.
+- Or building the separate "light as literal food" energy-reservoir/
+  starvation mechanic flagged in stage 1 -- the only way "light as
+  food" (as opposed to "light as sensing") could be tested at all,
+  since no energy-reservoir mechanic exists for any resource yet.
+- Running a longer-horizon, larger-seed-count survey once either of
+  the above exists, since 15 seeds/500 ticks is this project's
+  standard calibration scale, not its full validation scale (see
+  physics stage 5's own caveat about untried long-horizon/full-scale
+  validation, which applies here too).
+
+No code changed in this stage -- survey only, run via a throwaway
+script, not added to the test suite (same convention stage 4's
+calibration sweeps used: one-off empirical findings go in this log,
+not in `*.test.ts`). Full suite remains 251/251 (confirmed above,
+after stage 1's `emergence.ts` tick-advancement fix).
+
+## Light-sensing stage 3: individual-level sampling across all simulated organisms -- confirms stage 2's null result, does not overturn it
+
+Stage 2 only reported aggregate population means, which can hide a
+real effect if it's concentrated in a few individuals rather than
+spread evenly. This stage samples every individual organism (not just
+population averages) across the same real, fully-simulated canonical
+15-seed set (872 organisms carrying `lightMetabolism` total, 500 ticks
+each, `crowdingDeath` + discrete genetics + light all on, same
+parameters as stage 2) to check two things directly, not assumed:
+
+1. **Is phototaxis even a real, observable behavior in the full
+   simulation** (as opposed to only correct in isolated unit tests
+   against synthetic fixtures)? Measured as the correlation between an
+   organism's own `lightMetabolism` and the mean `insolationAt` value
+   it actually experienced at its real position, averaged over its
+   whole lifetime.
+2. **Does any individual organism show a real advantage** -- surviving
+   `crowdingDeath` while also having spent most of its life well-lit,
+   at a rate above what pure chance would produce.
+
+**Result 1 is itself a finding worth flagging honestly**: the
+correlation is **-0.12**, not the expected positive value. Higher-
+`lightMetabolism` organisms spent *slightly less* time in bright
+positions over the full run, not more. The isolated unit tests
+(drives.test.ts) directly confirm the gradient's sign and scaling are
+correct in isolation, so this isn't a sign-flip bug; the likely
+explanation (not yet isolated further, flagged as an open question
+rather than resolved) is that `integrity`/`social` already dominate
+total movement magnitude in this project (an already-documented
+finding from the original drives survey), and layering in light mostly
+just *redirects* an organism's single fixed-size step away from
+whatever path those stronger drives were already on, rather than
+reliably adding a net pull toward brighter ground. The magnitude is
+small and the 872 samples are not independent (siblings/lineages
+within a seed share ancestry), so this should be read as "no
+detectable positive effect," not as confidently -0.12 in a rigorous
+statistical sense -- but it is certainly not the positive signal a
+real phototaxis advantage would require.
+
+**Result 2 is unambiguous**: of the top quartile of organisms by
+`lightMetabolism` (218 organisms), exactly **1** both survived
+`crowdingDeath` and spent most of its life at >0.5 insolation -- a
+0.5% rate, numerically identical to the 0.5% base rate for ANY
+organism regardless of `lightMetabolism` doing the same. No
+concentration of advantage in high-light individuals exists; the one
+case found (seed 60, glob 177) is exactly what pure chance predicts.
+
+**Conclusion: this confirms, at the individual level, what stage 2
+already found at the population level.** Sampling all currently-
+simulated organisms, none show a real inclination or advantage from
+using light -- not on average, and not as isolated standout cases
+either. This isn't a sampling-resolution artifact; it's the same
+underlying structural fact stated twice, from two different angles.
+
+**What this actually tells us, going back to stage 2's own "what would
+need to change" list**: the movement-bias-only version of light
+sensing has now been checked thoroughly (population trend, survival
+comparison, individual sampling) and found wanting every time, for the
+same reason each time -- nothing in the model besides an organism's
+*position* is affected by light, and position alone, absent a direct
+coupling to something that mechanically matters (crowding survival or
+the real sustenance channels), isn't enough for selection to find a
+foothold. The next real decision is whether to build that direct
+coupling (e.g. feeding `insolationAt` into `computeSustenance`'s own
+channel-reading so a well-lit position is mechanically a *better* one,
+not just a differently-biased one) -- not yet done, a genuine
+architecture change rather than another measurement, so not started
+without it being decided on.
+
+No code changed in this stage -- sampling script only, same
+throwaway-script convention as stage 2.
+
+## Planet chemistry merging: `mergeOriginFields` and `stepChemicalSystem`
+
+User's stated intent, verbatim: "I had built the simulation of planets
+with different chemistries rotating around a sun and colliding,
+merging at times. That was supposed to provide dynamic chemistry."
+Checked directly against the actual repo before building anything
+(`gh api` against pulls/branches/issues on `tonysporter-ux/exegesis`):
+no such mechanic existed anywhere -- the real "Gravitational Well" PR
+on GitHub (built by GitHub Copilot's coding agent, a separate tool from
+this session) is physics-only, gravity plus optional elastic contact,
+with no per-planet chemistry and no chemistry merging. This was a
+stated design intent to build, not something to go find, and the user
+was told that plainly before work began.
+
+Two real forks were resolved by asking the user directly (not guessed):
+1. **Collision outcome**: user chose **true merge** -- bodies combine
+   (mass adds, momentum is conserved, position becomes the mass-
+   weighted center) -- over the alternative of non-merging bombardment.
+2. **Chemistry mixing method**: user chose **re-run Gray-Scott on the
+   combined field** -- the two parent chemistries are mass-weighted
+   blended (channels and `GrayScottParams` both), then the blended
+   field is genuinely re-simulated forward with the real production
+   step loop so new structure can emerge causally -- over a cheaper
+   static average.
+
+This is explicitly a different regime from the three failed sparse-
+crop-splice designs documented above under "IAS-grounded reproduction:
+three failed designs." Those blended a tiny sparse disturbance patch
+into an otherwise-empty ambient canvas; this blends two already-dense,
+fully-formed fields. Different regime, not assumed to be safe on that
+basis alone -- flagged in the code's own doc comments as "a hypothesis
+to test, not an assumption to build on," and checked empirically
+below rather than taken on faith.
+
+**What was built:**
+- `mergeOriginFields` (`src/ias/index.ts`): takes two `MergeableField`s
+  (each a real field's channels + the real `GrayScottParams` that
+  produced it + a mass), mass-weight-blends both systems' channel
+  arrays and both systems' params, runs the real production step loop
+  (`stepAWithInterference`/`step`) for a caller-supplied `steps` count
+  (no default -- `DEFAULT_SIMULATION_STEPS` is tuned for fresh sparse
+  seeding, a different regime, so no principled default exists yet),
+  then calls the existing `individuateChannels` to report whatever
+  real structure results, honestly, either way.
+- `stepChemicalSystem` and `mergeChemicalBodies`
+  (`src/cosmos/chemical-bodies.ts`, new file): the physical half.
+  Collision detection uses `radius = radiusScale * mass^(1/3)`, an
+  invented constant-density-volume convention stated plainly as a
+  choice (there is no density concept anywhere else in this project to
+  derive it from instead). On contact, `mergeChemicalBodies` combines
+  mass/momentum/position per the user's "true merge" choice and calls
+  `mergeOriginFields` for the chemistry side using the same mass
+  weights. `stepChemicalSystem` runs one real orbital-physics tick via
+  the existing, unmodified `stepOrbits`, then repeatedly merges any
+  pair found within contact distance until none remain. Deliberately a
+  separate module from `cosmos/index.ts`, whose own doc comment states
+  it does not read or write IAS channels by design -- this is the
+  later cross-layer wiring stage that comment already anticipated, the
+  same pattern `biology/drives.ts` already established for insolation.
+
+**Verification done:**
+- `npx tsc --noEmit`: clean.
+- Unit tests: 6 new tests for `mergeOriginFields` (determinism, no
+  mutation of inputs, mass-weighting actually changes the result,
+  params blend is a real mass-weighted blend and not just one parent's
+  values, finite output after a real re-simulation, well-formed globs
+  reported honestly with no assumption about whether they individuate)
+  plus 14 new tests for `chemical-bodies.ts` (mass/momentum/position
+  conservation with the correct mass-weighted arithmetic checked
+  against the naive wrong answer, not just a vague inequality; id
+  tie-break rule; determinism; no input mutation; a three-way
+  simultaneous-contact case collapsing correctly to one body). Full
+  project-wide suite: **271/271 passing** (up from 251/251 before this
+  stage's work -- 20 new tests, zero regressions), confirmed via
+  `npx vitest run`.
+- **Real empirical check at production scale**, not just small
+  unit-test-scale runs: two genuinely different canonical worlds
+  (seed 90, forced preset holes/coral, mass 220; seed 127, forced
+  preset mitosis/worms, mass 95), each generated at resolution 140 /
+  4000 steps -- the same scale used elsewhere in this project for
+  real planet chemistry -- then merged and re-simulated for 2500
+  steps (chosen as the same order of magnitude as
+  `DEFAULT_SIMULATION_STEPS`, a stated starting guess, not a derived
+  value). Result: all four channels stayed finite and bounded in their
+  normal [0,1]-ish range throughout (no saturation, no collapse to a
+  flat/degenerate field); `individuateChannels` found **219 distinct
+  globs in the merged field**, more than either parent alone (164 and
+  108) -- i.e. the merge produced MORE individuated structure, not
+  less. This is the opposite of the three prior sparse-splice
+  failures' failure mode (System B collapsing to zero or spreading to
+  fill the canvas with no structure). **Honest caveat: this is one
+  data point at one mass ratio and one preset pairing, not a proof
+  that every merge stays well-behaved** -- it is evidence against the
+  most likely failure mode, not a guarantee across the full parameter
+  space.
+
+**Not yet done (at the time this entry was first written):** wiring
+`stepChemicalSystem` into an actual running multi-planet demo/UI (it
+existed as a tested library function, not yet exercised end-to-end the
+way the GitHub Copilot-built "Gravitational Well" demo is); sweeping
+other mass ratios or preset pairings to see whether the one checked
+combination above generalizes. See the entry below for the actual
+wiring into the Gravitational Well experiment.
+
+## Planet chemistry wired into a live browser lab (`?experiment=chemistry`)
+
+Follows directly from "Planet chemistry merging" above, which built
+`mergeOriginFields` and `stepChemicalSystem`/`mergeChemicalBodies` as
+tested library functions, not yet exercised end-to-end anywhere a
+person could watch. This stage wires them into an actual running,
+interactive demo, the same way GitHub Copilot's separate
+"Gravitational Well" PR wired `physics/index.ts` into a live page.
+
+**Before wiring anything in, the local working copy had to catch up
+to the real GitHub `main`.** This session's biology/cosmos/ias rewrite
+work had been developing on a local branch that forked from an older
+point in the project's real history; meanwhile GitHub Copilot's three
+separate PRs (particle lab, Gravitational Well, a Pages-deploy fix)
+had been merged to the actual `main` independently, adding
+`src/gravity/`, `src/physics/`, `src/cloud.ts`, and the Pages workflow
+-- none of which existed in this local copy. Fetched and fast-forward-
+merged onto the real `origin/main` first (a strict fast-forward, no
+divergent history, confirmed via `git log` before merging), stashing
+this session's uncommitted work and reapplying it afterward; the only
+real conflict was this same append-only file (both sides had appended
+different entries), resolved by keeping both, in order.
+
+**Why a new experiment rather than extending "Gravitational Well":**
+that demo is a star plus up to 150 near-identical-mass dust particles
+(an accretion-disk picture, with a "C: gas/dust" mode explicitly
+marked "not implemented" in its own UI). The user's stated design --
+"planets with different chemistries... colliding, merging" -- is a
+different, smaller picture: a handful of individually distinct named
+bodies, not a disk of uniform dust. Forcing that onto the existing
+disk model would also not have been tractable at the existing
+particle counts: each merge there would require a real Gray-Scott
+re-simulation, and running dozens of those per tick across 80-150
+particles is not real-time-feasible. A new `src/chemistry/` experiment
+was added instead (`?experiment=chemistry`, linked from the page nav
+alongside the other two), built directly on `cosmos/index.ts`'s real
+gravity and `cosmos/chemical-bodies.ts`'s tested merge machinery --
+not a fourth reimplementation of orbital mechanics.
+
+**What was built:**
+- `src/chemistry/index.ts`: `createChemistrySimulation(seed,
+  planetCount)` builds a star (mass 50000, itself carrying a real
+  generated chemistry field, not a placeholder) plus 2-8 planets
+  (mass 20-200) on circular orbits at increasing, jittered distances,
+  each with its own real `generateOriginField` chemistry at a forced,
+  randomly-chosen preset pair so planets are visibly distinct from the
+  start. `stepChemistrySimulation` advances one real tick via the
+  existing, unmodified `stepChemicalSystem`.
+- `stepChemicalSystem` itself (`chemical-bodies.ts`) gained an optional
+  `onMerge` callback, called once per actual pairwise merge with the
+  two original bodies and the combined result -- added because
+  reconstructing "who merged with whom" from only the before/after
+  body lists is genuinely ambiguous once more than one merge happens
+  in a tick (chain merges), so the lab's merge log is built from the
+  real event as it happens, not inferred after the fact.
+- `src/chemistry/view.ts`: a canvas UI matching the existing labs'
+  look (same style.css classes). Planets are colored directly from
+  their own current chemistry (mean density/cohesion/volatility ->
+  RGB), so color is a real reading of simulated data, not decoration.
+  Controls include planet count, seed, zoom, speed, and -- deliberately
+  exposed as a control rather than a hidden constant -- the chemistry
+  re-simulation step count used on merge, with a note that
+  `mergeOriginFields` has no principled default for this. A merge log
+  panel lists real merge events (which planet absorbed which, masses,
+  forced preset labels) from `onMerge`, not reconstructed.
+- Interactive-speed tradeoffs stated plainly: chemistry resolution is
+  24x24 (vs. 140x140 for the offline production-scale check above),
+  benchmarked directly (not assumed) at tens of milliseconds per
+  field generation or merge re-simulation in Node before picking it.
+
+**Verification done:**
+- `npx tsc --noEmit` and `npx vite build`: both clean.
+- 10 new tests for `src/chemistry/index.ts` (distinct chemistry per
+  planet, determinism, planet-count validation, increasing orbital
+  distances, tick advancement, a forced-contact case that actually
+  produces a logged merge with the correct combined mass, star id
+  stability, finite state after many ticks) plus 2 new tests for
+  `onMerge` itself (fires with the correct bodies/order; does not fire
+  when nothing collides). Full suite: **294/294 passing** (up from
+  271 -- 23 new tests, zero regressions).
+- **Live-browser confirmation, not just unit tests**: built the
+  project (`vite build`), served it, and drove the actual installed
+  Chrome with puppeteer-core (a temporary, unsaved dev dependency,
+  removed afterward) to load `?experiment=chemistry` and run it for
+  real. Screenshots show four visibly distinct colored planets
+  orbiting the star at tick 66; after 2000 more simulated ticks
+  (both in this live-browser run and separately in a faster
+  standalone script), two real merges occurred, correctly reducing
+  the planet count and producing masses that are the exact sum of
+  the two parents (e.g. 65.4 + 197.6 = 263.0) -- read from the running
+  page's own DOM, not asserted from the test suite alone.
+
+**Not yet done:** this local working copy's commits (the full session's
+biology/cosmos/ias rewrite, plus this wiring) have not been pushed to
+GitHub -- nothing here is live on the actual deployed GitHub Pages
+site yet, only confirmed to work locally; sweeping other mass ratios
+or preset pairings beyond the one checked in the prior entry; no
+visual indication in the UI when a merge is actively re-simulating
+(the chemistry-merge step counts used here are small enough that this
+has not been observed to cause a noticeable stall, but a longer
+re-simulation at a higher resolution could).

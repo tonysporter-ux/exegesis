@@ -27,7 +27,8 @@
       "@knot/*": ["src/knot/*"],
       "@world/*": ["src/world/*"],
       "@sim/*": ["src/sim/*"],
-      "@core/*": ["src/core/*"]
+      "@core/*": ["src/core/*"],
+      "@cosmos/*": ["src/cosmos/*"]
     }
   },
   "include": ["src"]

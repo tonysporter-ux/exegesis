@@ -1,7 +1,10 @@
 import "./style.css";
 
-if (new URLSearchParams(window.location.search).get("experiment") === "gravity") {
+const experiment = new URLSearchParams(window.location.search).get("experiment");
+if (experiment === "gravity") {
   void import("./gravity/view");
+} else if (experiment === "chemistry") {
+  void import("./chemistry/view");
 } else {
   void import("./cloud");
 }

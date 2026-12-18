@@ -9,11 +9,24 @@
  * if a sapient, story-telling lineage emerges from it without being
  * pushed there by a sapience-specific telos.
  *
- * Not implemented yet — stub only.
+ * Five rungs are implemented: substrate -> LUCA (luca.ts),
+ * LUCA -> LECA (leca.ts), LECA -> multicellular (multicellular.ts),
+ * multicellular -> sexual-reproduction (sexual-reproduction.ts), and
+ * sexual-reproduction -> sapience (sapience.ts) -- see those files for
+ * the actual criteria and their justification. Sapience is the last
+ * rung with a real criterion today; anything a future rung past it
+ * would need (cognition, communication, culture) is not yet designed
+ * and has no stub here, since there is nothing past "sapience" in
+ * BiologicalRung to stub.
  */
 
 import type { OriginField } from "@core/types";
 import type { RngStream } from "@core/rng";
+import { findLucaCandidateNiches } from "./luca";
+import { findLecaCandidateNiches } from "./leca";
+import { findMulticellularCandidateGroups } from "./multicellular";
+import { findSexualReproductionCandidates } from "./sexual-reproduction";
+import { checkSapience } from "./sapience";
 
 export type BiologicalRung =
   | "substrate"
@@ -32,10 +45,38 @@ export interface EvolveOptions {
   readonly rng: RngStream;
 }
 
-/** Placeholder — will step biology forward one rung at a time. */
+/**
+ * Steps biology forward one rung, where that transition is actually
+ * implemented. A world that doesn't satisfy a rung's criteria stays
+ * where it is -- that's a valid, expected outcome (see luca.ts), not a
+ * failure to route around.
+ */
 export function evolveOneRung(
   current: BiologyState,
-  _options: EvolveOptions,
+  options: EvolveOptions,
 ): BiologyState {
+  if (current.rung === "substrate") {
+    const candidates = findLucaCandidateNiches(options.originField);
+    return candidates.length > 0 ? { rung: "luca" } : current;
+  }
+  if (current.rung === "luca") {
+    const candidates = findLecaCandidateNiches(options.originField);
+    return candidates.length > 0 ? { rung: "leca" } : current;
+  }
+  if (current.rung === "leca") {
+    const groups = findMulticellularCandidateGroups(options.originField);
+    return groups.length > 0 ? { rung: "multicellular" } : current;
+  }
+  if (current.rung === "multicellular") {
+    const candidates = findSexualReproductionCandidates(options.originField);
+    return candidates.length > 0 ? { rung: "sexual-reproduction" } : current;
+  }
+  if (current.rung === "sexual-reproduction") {
+    const result = checkSapience(options.originField);
+    return result.reached ? { rung: "sapience" } : current;
+  }
+  // Nothing is past "sapience" in BiologicalRung -- see this file's
+  // and sapience.ts's module comments for what a next rung would need
+  // and why it isn't designed yet.
   return current;
 }
