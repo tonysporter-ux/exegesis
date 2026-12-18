@@ -120,6 +120,9 @@ For inspection only, a flood fill calls a low-amphiphile region enclosed
 when it cannot reach the grid edge through cells below occupancy 0.62.
 Cell overlap tracks identities between steps; on a topological split the
 largest matching region retains its ID and another gets a parent ID.
+The separation event records the food, amphiphile, waste and energy in
+the child's cells that overlapped the parent at that step; this is a
+spatial continuity measurement, not genetic inheritance.
 Merges, openings and threshold flicker can make this approximation
 ambiguous. No material is copied or offspring spawned. The phase-field
 can pinch a narrow neck in a deliberately initialized test geometry;

@@ -110,7 +110,8 @@ describe("protocell phase-field prototype", () => {
     expect(lab.compartments.some(c => c.id === parent)).toBe(true);
     expect(lab.compartments.some(c => c.parent === parent)).toBe(true);
     expect(totals(lab)).toEqual(before);
-    expect(lab.events.some(e => e.includes("separated"))).toBe(true);
+    expect(lab.events.some(e => e.includes("separated") && e.includes("overlap 6 cells") &&
+      e.includes("food 2.100") && e.includes("amphiphile 0.000") && e.includes("energy 1.200"))).toBe(true);
   });
 
   it("rejects malformed, oversized and non-finite snapshots", () => {

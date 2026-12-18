@@ -134,7 +134,14 @@ export function updateCompartments(lab: Lab): void {
     const best = [...overlaps[i]!.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0];
     const parent = best ? previous[best[0]]!.id : null;
     const id = lab.nextId++;
-    lab.events.push(`Step ${lab.step}: enclosure ${id} ${parent === null ? "detected" : `separated from ${parent}`}.`);
+    if (best) {
+      const inherited = cells.filter(cell => owner[cell] === best[0] + 1);
+      const inventory = (field: number[]): string =>
+        inherited.reduce((total, cell) => total + field[cell]!, 0).toFixed(3);
+      lab.events.push(`Step ${lab.step}: enclosure ${id} separated from ${parent}; overlap ${inherited.length} cells, food ${inventory(lab.food)}, amphiphile ${inventory(lab.lipid)}, waste ${inventory(lab.waste)}, energy ${inventory(lab.energy)}.`);
+    } else {
+      lab.events.push(`Step ${lab.step}: enclosure ${id} detected.`);
+    }
     return { id, parent, cells };
   });
   for (const old of previous) {
