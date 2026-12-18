@@ -202,6 +202,52 @@ Reference data and context:
 - [Nitrogen properties](https://fluidprops.com/fluids/nitrogen/)
   (saturated-liquid density and liquid heat capacity).
 
+## Reactive Surface field
+
+The separate **Reactive Surface** experiment demonstrates a reusable,
+bounded 2D reaction-transport field. It is an abstract mesoscopic model,
+not experimentally verified chemistry, molecular simulation, or another
+Gray–Scott visualization. A deterministic seed initializes local
+heterogeneity; each fixed step transports mobile A/B and applies local
+substrate dissolution and reversible AB precipitation. The operator
+order is diffusion, substrate dissolution, then net precipitation or
+deposit dissolution. Closed boundaries use zero-flux neighbors;
+reservoir boundaries use fixed A/B concentrations and record net exchange.
+
+Each cell stores mobile A, mobile B, solid substrate A, and solid deposit
+AB as mol/m². Dissolution transfers substrate A to mobile A. Precipitation
+transfers equal amounts of mobile A and B into AB; dissolution of AB
+returns equal amounts of A and B. These transfers conserve each component.
+The exported ledger tracks initial inventory plus signed boundary exchange,
+and reports balance errors. Molar masses convert component amounts to
+material mass; the displayed defaults correspond to Fe and O atomic masses
+for unit scaling, but the model deliberately does not name a chemical
+species or claim a particular real reaction.
+
+The explicit 2D five-point diffusion update requires
+`dt × max(D) / cellSize² ≤ 0.25`. Diffusion coefficients have units m²/s;
+mobile and solid inventories are mol/m². Substrate and deposit dissolution
+constants are s⁻¹, and the bimolecular precipitation constant is
+m²/(mol s). First-order reaction rates are limited to at most 20% of
+available material per step (with a conservative worst-case 400 K check
+for first-order constants); bimolecular precipitation is capped at 20% of
+each available mobile component per step. These positivity safeguards
+are stability bounds, not a proof of kinetic accuracy. Moisture
+is a unitless local multiplier. Temperature applies an assumed Q10 of 2
+per 20 K, bounded to 200–400 K; no heat transport, reaction enthalpy,
+fluid flow, stress, charge, or microscopic kinetics are simulated.
+Material densities and porosities turn conserved solid inventories into
+estimated thickness and bulk porosity, so dissolution lowers topography
+and precipitation raises it. Those parameters and process rules are
+stylized, not calibrated predictions.
+
+The fixed 48×48 browser view computes at most one simulation step every
+125 ms while playing, starts paused, supports single steps, and exports
+the current fields, parameters and balance ledger. Further process
+operators—such as explicit oxidation, phase separation, electrochemistry,
+crystal growth, heat transport and mechanics—need their own documented
+species balances, units and validations before being added.
+
 ## Project structure
 
 | Path             | Responsibility                                          |

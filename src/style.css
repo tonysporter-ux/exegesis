@@ -35,6 +35,7 @@ dt { color: #aab9ce; margin-top: 0.55rem; }
 dd { margin: 0.15rem 0 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .disclaimer { font-size: 0.8rem; margin: 0; }
 .collision-audit { overflow: auto; max-height: 75vh; padding: 1rem; border: 1px solid #34445c; border-radius: 8px; background: #080e19; white-space: pre-wrap; overflow-wrap: anywhere; }
+.view canvas.surface-grid { height: min(72vh, 760px); min-height: 320px; image-rendering: pixelated; cursor: crosshair; }
 @media (max-width: 760px) {
   .layout { grid-template-columns: 1fr; }
   canvas { height: 55vh; min-height: 280px; }
