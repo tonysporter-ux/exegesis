@@ -152,38 +152,40 @@ describe("atmosphere handoff (gas giants only)", () => {
   });
 });
 
-describe("the real physics-to-biology gate (habitability)", () => {
-  // Seed 0, mutualCoupling true, interferenceKind "kill", resolution 32,
-  // run for two real persistence-check windows (1000 ticks): found
-  // empirically (not guessed) to naturally reach a field structure that
-  // genuinely satisfies findLucaCandidateNiches's own real criteria --
-  // the same "known-good seed" approach this project's own biology
-  // tests already use (see luca.test.ts's seed 4182).
-  function qualifyingSim(habitability: { hasLiquidWaterSurface: boolean; note: string }) {
-    const seed = 0;
-    const field = generateOriginField({ world: { rootSeed: seed }, rng: createRng(seed), resolution: 32, mutualCoupling: true, interferenceKind: "kill" });
-    const { paramsA, paramsB } = deriveWorldParams(createRng(seed));
-    const sim = createDeepDiveSimulation({
-      resolution: 32,
-      channels: {
-        density: Array.from(field.channels.density),
-        energy: Array.from(field.channels.energy),
-        cohesion: Array.from(field.channels.cohesion),
-        volatility: Array.from(field.channels.volatility),
-      },
-      paramsA,
-      paramsB,
-      mass: 1,
-      sourceLabel: "t",
-      rootSeed: seed,
-      habitability,
-    });
-    for (let i = 0; i < PERSISTENCE_CHECK_STEPS * 2; i++) {
-      stepDeepDiveSimulation(sim, { mutualCoupling: true, interferenceKind: "kill" });
-    }
-    return sim;
+// Seed 0, mutualCoupling true, interferenceKind "kill", resolution 32,
+// run for two real persistence-check windows (1000 ticks): found
+// empirically (not guessed) to naturally reach a field structure that
+// genuinely satisfies findLucaCandidateNiches's own real criteria --
+// the same "known-good seed" approach this project's own biology tests
+// already use (see luca.test.ts's seed 4182). Module-scoped (not
+// nested in one describe block) since more than one describe below
+// needs it.
+function qualifyingSim(habitability: { hasLiquidWaterSurface: boolean; note: string }) {
+  const seed = 0;
+  const field = generateOriginField({ world: { rootSeed: seed }, rng: createRng(seed), resolution: 32, mutualCoupling: true, interferenceKind: "kill" });
+  const { paramsA, paramsB } = deriveWorldParams(createRng(seed));
+  const sim = createDeepDiveSimulation({
+    resolution: 32,
+    channels: {
+      density: Array.from(field.channels.density),
+      energy: Array.from(field.channels.energy),
+      cohesion: Array.from(field.channels.cohesion),
+      volatility: Array.from(field.channels.volatility),
+    },
+    paramsA,
+    paramsB,
+    mass: 1,
+    sourceLabel: "t",
+    rootSeed: seed,
+    habitability,
+  });
+  for (let i = 0; i < PERSISTENCE_CHECK_STEPS * 2; i++) {
+    stepDeepDiveSimulation(sim, { mutualCoupling: true, interferenceKind: "kill" });
   }
+  return sim;
+}
 
+describe("the real physics-to-biology gate (habitability)", () => {
   it("a world with a real liquid-water surface, run long enough to reach a genuinely qualifying field structure, actually advances past substrate", () => {
     const sim = qualifyingSim(LIQUID_WATER);
     expect(sim.biology.rung).toBe("luca");
@@ -233,5 +235,76 @@ describe("the real physics-to-biology gate (habitability)", () => {
     // Never demoted back to "substrate" -- rung is monotonic even though
     // nothing stops the real field's own structure from changing.
     expect(sim.biology.rung === rungBefore || sim.biology.rung === "leca" || sim.biology.rung === "multicellular" || sim.biology.rung === "sexual-reproduction" || sim.biology.rung === "sapience").toBe(true);
+  });
+});
+
+describe("population/metabolism tracking is gated to real-cell rungs (leca and beyond)", () => {
+  it("stays the untouched empty population while biology is stuck at substrate or luca -- there are no real cells yet for metabolism.ts to attach to", () => {
+    const stuck = qualifyingSim(NO_WATER);
+    expect(stuck.biology.rung).toBe("substrate");
+    expect(stuck.population.organisms).toEqual([]);
+
+    const reachedLuca = qualifyingSim(LIQUID_WATER);
+    expect(reachedLuca.biology.rung).toBe("luca");
+    expect(reachedLuca.population.organisms).toEqual([]);
+  });
+
+  it("once biology reaches leca, a further step computes a real population without throwing, using this exact window's own real globs/channels", () => {
+    const sim = qualifyingSim(LIQUID_WATER);
+    expect(sim.biology.rung).toBe("luca");
+    // Force the rung forward for this test -- exercising the gated
+    // wiring itself (hasRealCells/stepMetabolism get called and never
+    // throw), not re-testing evolveOneRung's own real leca criteria,
+    // which leca.test.ts already covers directly. Whether this
+    // particular field happens to have any real LECA-candidate niches
+    // at this exact tick is a separate, valid-either-way fact (same
+    // "empty is a valid outcome" standard every rung in this project
+    // is held to) -- not what this test is checking.
+    sim.biology = { rung: "leca" };
+    expect(() => {
+      for (let i = 0; i < PERSISTENCE_CHECK_STEPS; i++) {
+        stepDeepDiveSimulation(sim, { mutualCoupling: true, interferenceKind: "kill" });
+      }
+    }).not.toThrow();
+    expect(Array.isArray(sim.population.organisms)).toBe(true);
+    expect(typeof sim.population.nextId).toBe("number");
+  });
+
+  it("a real world that naturally reaches leca (no forcing) ends up with a genuinely tracked organism", () => {
+    // Seed 9, same resolution/coupling/interference as qualifyingSim,
+    // found empirically (not guessed, same discipline as qualifyingSim's
+    // own seed 0) to naturally reach "leca" by its third real
+    // persistence-check window (1500 ticks) -- this is the fully
+    // natural path (no sim.biology override), end to end: real
+    // evolveOneRung climbs substrate -> luca -> leca entirely from this
+    // field's own evolving structure, and population tracking picks up
+    // a real organism the moment it does.
+    const seed = 9;
+    const field = generateOriginField({ world: { rootSeed: seed }, rng: createRng(seed), resolution: 32, mutualCoupling: true, interferenceKind: "kill" });
+    const { paramsA, paramsB } = deriveWorldParams(createRng(seed));
+    const sim = createDeepDiveSimulation({
+      resolution: 32,
+      channels: {
+        density: Array.from(field.channels.density),
+        energy: Array.from(field.channels.energy),
+        cohesion: Array.from(field.channels.cohesion),
+        volatility: Array.from(field.channels.volatility),
+      },
+      paramsA,
+      paramsB,
+      mass: 1,
+      sourceLabel: "t",
+      rootSeed: seed,
+      habitability: LIQUID_WATER,
+    });
+    for (let i = 0; i < PERSISTENCE_CHECK_STEPS * 3; i++) {
+      stepDeepDiveSimulation(sim, { mutualCoupling: true, interferenceKind: "kill" });
+    }
+    expect(sim.biology.rung).toBe("leca");
+    expect(sim.population.organisms.length).toBeGreaterThan(0);
+    const tracked = sim.population.organisms[0]!;
+    expect(tracked.alive).toBe(true);
+    expect(tracked.energy).toBeGreaterThan(0);
+    expect(tracked.energy).toBeLessThanOrEqual(tracked.energyCapacity);
   });
 });

@@ -99,6 +99,8 @@ function runDeepDive(payloadData: NonNullable<typeof payload>): void {
           <section><h2>Habitability</h2><p>${payloadData.habitability.hasLiquidWaterSurface ? "&#x2713; " : "&#x2717; "}${payloadData.habitability.note}</p></section>
           <section><h2>Biology</h2><dl id="biology"></dl></section>
           <p class="disclaimer">The real connection between this planet's own physics and its biology: the ladder below can only ever leave "substrate" if this world's real surface is, right now, genuinely liquid water (see Habitability above) -- not just whether this field's own chemistry structure happens to qualify. A lava world or a frozen world can have a perfectly qualifying field and still never produce LUCA.</p>
+          <section><h2>Population (real energy &amp; age)</h2><div id="population">Not yet tracked -- begins once this world's biology reaches LECA.</div></section>
+          <p class="disclaimer">Each tracked organism draws real energy from this field's own "energy" channel at its own location, genuinely depleting it there -- and pays a real per-tick upkeep cost regardless. One with zero reserve left has starved; it stays listed (not erased) so population turnover is visible. Age also drains a small, separate amount directly out of the organism's own sustaining channels every tick, independent of whether it's finding food -- real cellular wear, not food scarcity.</p>
         </aside>
       </div>
     </main>`;
@@ -119,6 +121,7 @@ function runDeepDive(payloadData: NonNullable<typeof payload>): void {
   const output = element<HTMLDListElement>("#diagnostics");
   const systemsEl = element<HTMLDivElement>("#systems");
   const biologyEl = element<HTMLDListElement>("#biology");
+  const populationEl = element<HTMLDivElement>("#population");
 
   const canvases: Record<FieldChannelName, HTMLCanvasElement> = {
     density: element("#c-density"),
@@ -196,6 +199,21 @@ function runDeepDive(payloadData: NonNullable<typeof payload>): void {
           ? `<dt>Why it hasn't advanced</dt><dd>${payloadData.habitability.hasLiquidWaterSurface ? "No qualifying field structure yet." : "Blocked by habitability (see above); this field's own structure doesn't qualify yet either."}</dd>`
           : ""
       }`;
+
+    if (sim.population.organisms.length > 0) {
+      const alive = sim.population.organisms.filter((o) => o.alive);
+      const dead = sim.population.organisms.filter((o) => !o.alive);
+      populationEl.innerHTML = `
+        <p>${alive.length} alive, ${dead.length} dead (of ${sim.population.organisms.length} ever tracked).</p>
+        <ol>${sim.population.organisms
+          .map((o) => {
+            const pct = Math.round((o.energy / Math.max(o.energyCapacity, 1e-9)) * 100);
+            return `<li>#${o.id}: ${o.alive ? `alive, energy ${pct}% of capacity, age ${o.age} ticks` : `dead (${o.causeOfDeath}, tick ${o.diedAtTick})`}</li>`;
+          })
+          .join("")}</ol>`;
+    } else if (sim.biology.rung !== "substrate" && sim.biology.rung !== "luca") {
+      populationEl.innerHTML = `<p>No organisms detected yet this window.</p>`;
+    }
   }
 
   function setRunning(value: boolean): void {

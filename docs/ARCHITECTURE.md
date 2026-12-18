@@ -4538,3 +4538,160 @@ after LUCA (no extinction/regression mechanic exists); gating any rung
 beyond the entry one on physical conditions; rings and moons emergent
 from real orbital mechanics (the last unstarted stage from the
 original gravity-lab plan).
+
+## Organism metabolism: a real, finite energy reserve, starvation, and senescence
+
+Requested directly: organisms should have a real energy source they can
+run out of and perish from, and a separate natural decay of cells over
+time, with hunger increasing an organism's own drive. All three are now
+real, not labels.
+
+**Energy source.** Reuses the real "energy" field channel already read
+by System-A sustenance in `drives.ts` (luca.ts's `SYSTEM_A_CHANNELS`) --
+not an invented abstract resource. Each tick, a tracked organism samples
+that channel's real local value at each of its own members' positions
+(size-weighted, same averaging convention `computeSustenance` already
+uses), draws a bounded amount into its own reserve, and genuinely
+DEPLETES the live field by that same amount (floored at 0). Organisms
+sharing a region of the field are competing for one real, finite
+resource, exactly like the rest of this project's channel-based
+mechanics (e.g. `stepAWithInterference`'s own feed modulation) -- not a
+second, parallel bookkeeping system layered on top of the field.
+
+**The hard new problem this required.** Nothing before this needed an
+organism's identity to persist ACROSS persistence-check windows --
+every earlier rung and `Organism` (sexual-reproduction.ts) is
+recomputed fresh each time. That's a real obstacle: `individuateChannels`
+(ias/index.ts's `summarizeGlob`) re-enumerates glob ids from scratch on
+every single call, so "glob id 3 last window" and "glob id 3 this
+window" are, in general, two unrelated niches. `metabolism.ts`'s new
+`TrackedOrganism` carries its own last-known real aggregate position
+and size instead of relying on glob-id continuity, and `matchOrganisms`
+re-identifies "the same" organism between windows by nearest aggregate
+centroid within a real distance threshold -- reusing
+`ENCOUNTER_RADII_MULTIPLIER`, the same "plausibly the same/related
+entity" scale `drives.ts`'s closeness-scaled social and
+`findSexualReproductionCandidates` already use, not a second invented
+threshold. A greedy nearest-pair match (closest candidate pairs first,
+each side consumed once) was chosen over a true optimal assignment --
+stated as a simple, deliberate choice, not claimed to be provably
+optimal.
+
+**Death and population history.** An organism whose reserve reaches
+zero (uptake can't cover its own flat per-tick upkeep cost, scaled by
+its real size) dies of starvation -- marked `alive: false` with a
+`causeOfDeath` and the tick it died, but kept in the tracked population
+list rather than erased, so population turnover is inspectable (the UI
+shows "N alive, M dead (of T ever tracked)").
+
+**Senescence -- a genuinely separate mechanism.** Independent of food
+availability, an organism's own accumulated age drains a small real
+amount directly out of its own sustaining channels (the same per-member
+core-system split, SYSTEM_A/B_CHANNELS, this project already uses) at
+each member's own position. This is not a cosmetic "age" label: the
+drain is a real perturbation to the live field, so the EFFECT shows up
+honestly in that region's own measured stability/size the next time
+`individuateChannels` runs over it -- an organism that is perfectly fed
+still accumulates real wear, exactly as asked for ("natural decay of
+cells", independent of and in addition to starvation).
+
+**Hunger increases drive.** `drives.ts`'s `computeDrive` gained an
+opt-in `hungerMultiplier` option (default 1x, zero behavior change when
+absent) that scales the organism's FINAL net drive (every component,
+not just sustenance) by the given factor. `metabolism.ts`'s own
+`hungerMultiplier(organism)` is the real source: linear from 1x at a
+full reserve to 2x at an empty one -- a stated, bounded, invented scale
+(this project has no real data relating hunger to behavioral urgency),
+chosen simple rather than unbounded.
+
+**Where it's wired in.** `planet/index.ts`'s `stepDeepDiveSimulation`
+now computes a real `Population` every persistence-check window, but
+ONLY once `biology.rung` is "leca" or later (`hasRealCells`) -- substrate
+and LUCA are both pre-cellular in this project's own ladder, so there's
+nothing real for metabolism to attach energy/age to before LECA. It
+reuses the exact same resolved globs/channels biology's own rung check
+just used, not a second, separately-computed field. The Deep-Dive UI
+(`planet/view.ts`) gained a Population section listing every tracked
+organism (alive, with its energy % and age, or dead with cause/tick).
+
+**Stated, invented free parameters** (this project has no real measured
+metabolic rate to derive these from -- the same situation
+materials.ts's own representative/approximate boiling points were
+already in): `ENERGY_UPTAKE_RATE` (0.002), `METABOLIC_COST_PER_SIZE`
+(0.0001), `ENERGY_CAPACITY_PER_SIZE` (2), `BIRTH_ENERGY_FRACTION` (0.5,
+a newly-detected organism's unknown prior history defaults to neither
+full nor empty), `SENESCENCE_DRAIN_PER_AGE` (1e-8). Each is loosely
+calibrated (not tuned to a target outcome) against this project's own
+real Gray-Scott v-channel magnitudes (typically well under 1) and the
+500-tick `PERSISTENCE_CHECK_STEPS` cadence metabolism actually runs at,
+so that a newly-born organism survives multiple windows of zero food
+before starving, and moderate real local energy can plausibly outweigh
+upkeep.
+
+**Stated limitation.** An organism that goes undetected this window (no
+current-window organism matched near its last known position) is left
+FROZEN -- carried forward unchanged, neither aging nor metabolizing --
+rather than guessed to have died, merged, or split, since which of
+those actually happened is genuinely ambiguous from a single missed
+match. The only real death this module adds is starvation, and only to
+an organism this step actually re-identified.
+
+**Verification:**
+- `src/biology/metabolism.test.ts`: 8 new tests against a hand-built,
+  fully controllable synthetic fixture (same convention drives.test.ts's
+  own driveFixture already uses) -- covers birth at half capacity;
+  abundant local energy genuinely depleting the live field and growing
+  the reserve; zero local energy running the reserve down to real
+  starvation, confirmed kept (not removed) afterward; the SAME organism
+  re-detected with brand-new re-enumerated glob ids at a nearby position
+  correctly matched to its existing tracked id (not duplicated); an
+  undetected organism left frozen; senescence genuinely draining an
+  organism's own channel values over time even while well-fed; and
+  `hungerMultiplier`'s 1x-at-full/2x-at-empty linear scale.
+- `src/biology/drives.test.ts`-adjacent: a new test confirms
+  `computeDrive`'s `hungerMultiplier` option scales the final net
+  dx/dy/magnitude by exactly the given factor.
+- `src/planet/index.test.ts`: 3 new tests -- population stays the
+  untouched empty population while stuck at substrate or LUCA; the
+  gated wiring computes a real population without throwing once forced
+  to "leca"; and, most importantly, a FULLY NATURAL end-to-end case (no
+  forcing) -- seed 9, same resolution/coupling/interference as the
+  existing habitability-gate fixture, found empirically to climb
+  substrate -> luca -> leca by its own third real persistence-check
+  window (1500 ticks) -- ends with a genuinely tracked, alive organism
+  with real energy strictly between 0 and its own capacity.
+- Full project suite: **399/399 passing across 25 files** (up from
+  389) -- zero regressions. `npx tsc --noEmit` and `npx vite build`
+  both clean.
+- **Live-browser verification** (puppeteer-core, temporary dev
+  dependency, removed afterward): the real seed-9 fixture, injected via
+  the real localStorage handoff and run live with matching real UI
+  controls (mutual coupling, kill interference), reached "LECA (complex
+  cells)" by real tick ~3500 and the live Population section correctly
+  showed a real tracked organism's energy genuinely changing over time
+  (69% of capacity partway through the run, 100% by the final
+  screenshot) -- the full pipeline, from real field dynamics through
+  biology's rung advance to population tracking to the rendered UI,
+  confirmed working end to end in an actual browser. An earlier,
+  separate attempt to reach a real-cell rung within a live-verification
+  window using seed 0 (this project's existing qualifying-world fixture
+  for the habitability-gate tests) was tried first and reported
+  honestly as a negative result: that seed reaches LUCA quickly but
+  never progressed to LECA within 72,000 real ticks of live running,
+  consistent with the "LECA is harder to satisfy than LUCA" finding
+  leca.test.ts's own tests already establish across many seeds --
+  seed 9 was then found via a quick offline scan (same empirical
+  "known-good seed" discipline as every other seed already used in this
+  project's tests) rather than persisting with seed 0. Reaching a real,
+  live starvation event (as opposed to the direct, unmocked unit tests
+  of starvation above) was not attempted live, since the unit tests
+  already exercise the exact same production `stepMetabolism` function
+  against a controlled fixture -- a live demonstration of the identical
+  code path was judged not to add further verification value for the
+  time it would cost.
+
+**Still outstanding:** an unmatched-but-previously-alive organism's true
+fate (merged, split, or simply missed) is never resolved, only frozen;
+no population-level dynamics (reproduction consuming/sharing energy,
+inherited metabolic traits); rings and moons emergent from real orbital
+mechanics (the last unstarted stage from the original gravity-lab plan).

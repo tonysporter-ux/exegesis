@@ -30,7 +30,10 @@ import { stepAWithInterference, individuateChannels, COUPLING_STRENGTH, PERSISTE
 import { stepAtmosphere, type AtmosphereState } from "@atmosphere/index";
 import type { FieldChannelName, IndividuatedGlob, OriginField } from "@core/types";
 import { createRng, type Seed, type RngStream } from "@core/rng";
-import { evolveOneRung, type BiologyState } from "@biology/index";
+import { evolveOneRung, type BiologyState, type BiologicalRung } from "@biology/index";
+import { findLecaCandidateNiches } from "@biology/leca";
+import { groupIntoOrganisms } from "@biology/sexual-reproduction";
+import { stepMetabolism, EMPTY_POPULATION, type Population } from "@biology/metabolism";
 
 export const HANDOFF_STORAGE_PREFIX = "exegesis:planet-handoff:";
 
@@ -203,6 +206,22 @@ export interface DeepDiveSimulation {
    * biology-evolution attempt -- never consumed directly, so this
    * reference itself never needs to change. */
   readonly rng: RngStream;
+  /** Tracked organism population (see @biology/metabolism) -- starts
+   * empty and is only ever updated once `biology.rung` is "leca" or
+   * later (see HAS_REAL_CELLS below), the first rung where
+   * findLecaCandidateNiches's output is the right real concept of "a
+   * cell" to track energy/age for; a substrate or LUCA-only world has
+   * no real cells yet to track. */
+  population: Population;
+}
+
+/** Whether this rung is far enough up the ladder for
+ * findLecaCandidateNiches's output to mean "real cells" worth tracking
+ * metabolism/population for -- substrate and LUCA are both pre-cellular
+ * in this project's own ladder (see @biology/index's module comment),
+ * so metabolism has nothing real to attach to yet at either of those. */
+function hasRealCells(rung: BiologicalRung): boolean {
+  return rung !== "substrate" && rung !== "luca";
 }
 
 export function createDeepDiveSimulation(payload: PlanetHandoffPayload): DeepDiveSimulation {
@@ -239,6 +258,7 @@ export function createDeepDiveSimulation(payload: PlanetHandoffPayload): DeepDiv
     habitability: payload.habitability,
     biology: { rung: "substrate" },
     rng: createRng(payload.rootSeed),
+    population: EMPTY_POPULATION,
   };
 }
 
@@ -311,6 +331,24 @@ export function stepDeepDiveSimulation(sim: DeepDiveSimulation, options: DeepDiv
     if (sim.habitability.hasLiquidWaterSurface) {
       const originField = currentOriginField(sim, result.globs);
       sim.biology = evolveOneRung(sim.biology, { originField, rng: sim.rng.child(`biology-${sim.tick}`) });
+    }
+    // Metabolism/population tracking: only once this world has real
+    // cells to track (see hasRealCells) -- a world stuck at substrate
+    // or LUCA has nothing for stepMetabolism to attach energy/age to.
+    // Reuses this exact resolved snapshot's own globs/channels, the
+    // same real structure biology's own rung check just used, not a
+    // second, separately-computed field.
+    if (hasRealCells(sim.biology.rung)) {
+      const lecaCandidates = findLecaCandidateNiches({ world: { rootSeed: sim.rng.seed }, resolution: sim.resolution, channels: currentChannels(sim), globs: result.globs });
+      const organisms = groupIntoOrganisms({ resolution: sim.resolution, globs: result.globs }, lecaCandidates);
+      sim.population = stepMetabolism(
+        sim.population,
+        organisms,
+        { resolution: sim.resolution, globs: result.globs, channels: currentChannels(sim) },
+        lecaCandidates,
+        sim.tick,
+        PERSISTENCE_CHECK_STEPS,
+      );
     }
   }
   if (!sim.pendingSnapshot && sim.tick % PERSISTENCE_CHECK_STEPS === 0) {

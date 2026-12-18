@@ -159,8 +159,12 @@ export function groupIntoOrganisms(
 /** Aggregate, size-weighted centroid + total size for one organism --
  * same convention drives.ts's own organismCentroid already uses (plain
  * weighted average, no toroidal wraparound correction, consistent with
- * how this project already treats organism centroids elsewhere). */
-function aggregateCentroid(
+ * how this project already treats organism centroids elsewhere).
+ * Exported for metabolism.ts, which needs the exact same real
+ * aggregate position/size to match a tracked organism's continuity
+ * across persistence windows, rather than a second, separately
+ * invented aggregation rule. */
+export function aggregateCentroid(
   memberGlobIds: readonly number[],
   globById: ReadonlyMap<number, IndividuatedGlob>,
 ): { x: number; y: number; totalSize: number } {

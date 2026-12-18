@@ -138,6 +138,18 @@ export interface DriveOptions {
    * fallback, so a world where no organism has the trait produces an
    * identically-absent light component, not a present-but-zero one. */
   readonly light?: LightOptions;
+  /** Default off (undefined, equivalent to 1x -- today's unchanged
+   * behavior). When set, scales the organism's FINAL net dx/dy (every
+   * component combined, not just sustenance) by this factor --
+   * metabolism.ts's own `hungerMultiplier` is the real, grounded source
+   * for this: an organism running low on its own real energy reserve
+   * acts more urgently across the board, not only toward food,
+   * mirroring the real fact that hunger sharpens every other need too.
+   * This module adds nothing new about energy or reserves itself; it
+   * only accepts the already-computed multiplier as a plain number so
+   * drives.ts stays independent of metabolism.ts's own persistence/
+   * matching machinery. */
+  readonly hungerMultiplier?: number;
 }
 
 export interface DriveComponent {
@@ -437,8 +449,9 @@ export function computeDrive(
   const social = computeSocial(organism, field, lecaCandidates, options);
   const light = options?.light ? computeLight(members, resolution, options.light) : undefined;
 
-  const dx = (sustenance?.dx ?? 0) + integrity.dx + social.dx + (light?.dx ?? 0);
-  const dy = (sustenance?.dy ?? 0) + integrity.dy + social.dy + (light?.dy ?? 0);
+  const hunger = options?.hungerMultiplier ?? 1;
+  const dx = ((sustenance?.dx ?? 0) + integrity.dx + social.dx + (light?.dx ?? 0)) * hunger;
+  const dy = ((sustenance?.dy ?? 0) + integrity.dy + social.dy + (light?.dy ?? 0)) * hunger;
 
   const components: Drive["components"] = {
     ...(sustenance ? { sustenance } : {}),
