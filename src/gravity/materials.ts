@@ -74,6 +74,25 @@ export interface MaterialDef {
    * real melting point, 14K, is far below it), so for it this is
    * simply its normal state, not a dramatic transition. */
   readonly hotStateLabel: string;
+  /** Real reference boiling/vaporization point, K, at roughly standard
+   * pressure (water 373, mercury's famously low 630, iron ~3134, a
+   * representative silicate vaporization temperature ~2950, graphite's
+   * real sublimation point ~3915 -- sourced the same way meltingPointK
+   * is, with the same "representative value for a stand-in material"
+   * caveat for rock/carbon/iron). Left undefined only for
+   * hydrogen-helium gas: its real boiling point (~20K) sits BELOW its
+   * own melting point's already-below-ambient regime, so within this
+   * sim's reachable temperatures it is always already past both real
+   * transitions -- there is no separate vapor state left to model, only
+   * its one, constant "gaseous" state (see hotStateLabel). Where
+   * defined, used the same way meltingPointK is: compared against a
+   * body's single shared temperatureK (see materialPhase). */
+  readonly boilingPointK?: number;
+  /** What to call this material once it's above its own boilingPointK
+   * -- real terminology, same spirit as hotStateLabel (steam, not
+   * "boiled ice"; vaporized rock/metal, not "molten molten"). Only set
+   * where boilingPointK is. */
+  readonly vaporLabel?: string;
   /** A stated legend color for this module's own real layer-cutaway
    * diagram -- chosen for intuitive recognizability (icy pale blue,
    * rocky tan, iron-grey, etc.), NOT a claim about the material's
@@ -86,11 +105,11 @@ export interface MaterialDef {
 
 export const MATERIAL_PALETTE: readonly MaterialDef[] = [
   { name: "hydrogen-helium gas", density: 0.2, meltingPointK: 14, hotStateLabel: "gaseous", displayColor: "#fde9b8", presetA: "worms", presetB: "mitosis" },
-  { name: "water ice", density: 920, meltingPointK: 273, hotStateLabel: "liquid water", displayColor: "#bfe3f0", presetA: "holes", presetB: "worms" },
-  { name: "carbon", density: 2260, meltingPointK: 3800, hotStateLabel: "molten", displayColor: "#3a3a3a", presetA: "mitosis", presetB: "coral" },
-  { name: "silicate rock", density: 3000, meltingPointK: 1473, hotStateLabel: "molten (lava)", displayColor: "#a9815f", presetA: "spots", presetB: "coral" },
-  { name: "iron-nickel", density: 7870, meltingPointK: 1811, hotStateLabel: "molten", displayColor: "#9aa0a8", presetA: "coral", presetB: "spots" },
-  { name: "mercury", density: 13534, meltingPointK: 234, hotStateLabel: "liquid", displayColor: "#d8d9db", presetA: "holes", presetB: "spots" },
+  { name: "water ice", density: 920, meltingPointK: 273, hotStateLabel: "liquid water", boilingPointK: 373, vaporLabel: "water vapor (steam)", displayColor: "#bfe3f0", presetA: "holes", presetB: "worms" },
+  { name: "carbon", density: 2260, meltingPointK: 3800, hotStateLabel: "molten", boilingPointK: 3915, vaporLabel: "vaporized carbon", displayColor: "#3a3a3a", presetA: "mitosis", presetB: "coral" },
+  { name: "silicate rock", density: 3000, meltingPointK: 1473, hotStateLabel: "molten (lava)", boilingPointK: 2950, vaporLabel: "vaporized rock", displayColor: "#a9815f", presetA: "spots", presetB: "coral" },
+  { name: "iron-nickel", density: 7870, meltingPointK: 1811, hotStateLabel: "molten", boilingPointK: 3134, vaporLabel: "vaporized metal", displayColor: "#9aa0a8", presetA: "coral", presetB: "spots" },
+  { name: "mercury", density: 13534, meltingPointK: 234, hotStateLabel: "liquid", boilingPointK: 630, vaporLabel: "mercury vapor", displayColor: "#d8d9db", presetA: "holes", presetB: "spots" },
 ];
 
 export function materialDef(name: MaterialName): MaterialDef {
@@ -326,42 +345,69 @@ export function temperatureAfterImpact(
   return baseline + deltaT;
 }
 
+export type MaterialPhase = "solid" | "liquid" | "vapor";
+
+/** A SPECIFIC material's real phase at this body's (single, whole-body)
+ * temperature -- the real comparison every state check in this module
+ * is built from. A body has one shared temperatureK (no per-layer
+ * thermal model is tracked, and no latent heat of melting/vaporization
+ * is consumed -- both stated simplifications, consistent with each
+ * other), so a buried, denser material can in principle be in a
+ * different phase than a lighter surface material at the exact same
+ * moment -- both are checked against the same real number, not assumed
+ * uniform by label. This is also the real mechanism behind cross-
+ * material "reactions" like water vaporizing on contact with molten
+ * rock: a violent enough merge raises the WHOLE body's temperature, and
+ * each material then independently crosses (or doesn't) its own real
+ * melting/boiling point at that one shared number -- water can boil
+ * away while iron merely melts, or rock can still be solid while a
+ * buried mercury pocket has long since boiled, depending on where each
+ * material's own real thresholds happen to fall. */
+export function materialPhase(material: MaterialName, temperatureK: number): MaterialPhase {
+  const def = materialDef(material);
+  if (temperatureK < def.meltingPointK) return "solid";
+  if (def.boilingPointK !== undefined && temperatureK >= def.boilingPointK) return "vapor";
+  return "liquid";
+}
+
 /** Whether a SPECIFIC material is currently above its own real melting
- * point at this body's (single, whole-body) temperature -- the real
- * comparison every molten/state check in this module is built from.
- * A body has one shared temperatureK (no per-layer thermal model is
- * tracked), so a buried, denser material can in principle be molten
- * while a lighter surface material is not, or vice versa -- both are
- * checked against the same real number, not assumed uniform by label. */
+ * point (liquid OR vapor, i.e. not in its base solid state). */
 export function isMaterialMolten(material: MaterialName, temperatureK: number): boolean {
-  return temperatureK > materialDef(material).meltingPointK;
+  return materialPhase(material, temperatureK) !== "solid";
 }
 
 /** Whether the dominant (by mass) material in this composition is
- * currently molten. */
+ * currently molten (liquid or vapor). */
 export function isMolten(composition: readonly MaterialFraction[], temperatureK: number): boolean {
   return isMaterialMolten(dominantMaterial(composition), temperatureK);
 }
 
-function labelFor(material: MaterialName, temperatureK: number): string {
-  return isMaterialMolten(material, temperatureK) ? `${material} (${materialDef(material).hotStateLabel})` : material;
+/** Human-facing real state label for one material: its bare name while
+ * solid, its own real hotStateLabel once molten/liquid (gas reads
+ * "gaseous", water reads "liquid water", not one blanket word for
+ * every material), and its own real vaporLabel once vaporized (steam,
+ * not "molten molten"). Exported so the per-layer cutaway legend can
+ * show each layer's own real state, not just its material name. */
+export function materialStateLabel(material: MaterialName, temperatureK: number): string {
+  const phase = materialPhase(material, temperatureK);
+  if (phase === "solid") return material;
+  const def = materialDef(material);
+  if (phase === "vapor" && def.vaporLabel) return `${material} (${def.vaporLabel})`;
+  return `${material} (${def.hotStateLabel})`;
 }
 
 /** Human-facing label for the inspector/handoff: e.g. "silicate rock
  * (molten (lava))" once impact heat has pushed the BULK (by-mass-
  * dominant) material past its own melting point, "water ice" otherwise.
- * Uses each material's own real hotStateLabel (gas reads "gaseous", not
- * "molten") rather than one blanket word for every material. Real
- * derived state, not decoration. */
+ * Real derived state, not decoration. */
 export function materialLabel(composition: readonly MaterialFraction[], temperatureK: number): string {
-  return labelFor(dominantMaterial(composition), temperatureK);
+  return materialStateLabel(dominantMaterial(composition), temperatureK);
 }
 
 /** Same real state-labeling, but for the SURFACE material (see
  * surfaceMaterial) -- what an outside observer would actually see this
  * body as, once it has differentiated, which is not necessarily the
- * same material OR the same molten/solid state as the bulk label
- * above. */
+ * same material OR the same phase as the bulk label above. */
 export function surfaceLabel(composition: readonly MaterialFraction[], temperatureK: number): string {
-  return labelFor(surfaceMaterial(composition), temperatureK);
+  return materialStateLabel(surfaceMaterial(composition), temperatureK);
 }

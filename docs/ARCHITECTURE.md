@@ -4318,3 +4318,106 @@ Also still outstanding from the original three-stage plan: rings and
 moons emergent from real orbital mechanics (a moon stabilizing into
 orbit instead of merging; a ring as a band of small bodies that never
 merge).
+
+## Real cross-material reactions: a third phase (vapor) from each material's own real boiling point
+
+Follow-on to the differentiation stage above, per the user's explicit
+direction to finish the planned sequence before moving to biology
+questions: named cross-material "reactions" (water meeting lava, etc.),
+agreed earlier to come after differentiation.
+
+**Design: this is the real mechanism already built, extended by one
+more real threshold per material, not a new reaction-rules engine.**
+Each material already had a real `meltingPointK`; this stage adds a
+real `boilingPointK` (and a `vaporLabel`) for every material except
+hydrogen-helium gas, whose own real boiling point (~20K) sits below its
+melting point's already-sub-ambient regime, so it has no separate vapor
+state left to model within this sim's reachable temperatures -- stated
+explicitly rather than silently omitted. Sourced real values (K, at
+roughly standard pressure): water 373 (textbook), mercury 630 (its
+famously low boiling point), iron-nickel 3134 (real boiling point of
+iron), silicate rock ~2950 (a representative silicate vaporization
+temperature -- approximate, since "rock" stands in for a range of real
+minerals, same caveat already stated for its melting point), carbon
+3915 (graphite's real sublimation point at 1 atm, since carbon has no
+ordinary liquid phase at that pressure).
+
+`materialPhase(material, temperatureK)` returns `"solid" | "liquid" |
+"vapor"` by comparing the SAME shared body temperature against that
+specific material's own melting and (where defined) boiling point --
+exactly the same real comparison the differentiation stage already made
+for melting, just extended one threshold further. `isMaterialMolten`
+is now "not solid" (liquid or vapor), preserving its existing boolean
+tests unchanged. A new exported `materialStateLabel(material,
+temperatureK)` is the single real labeling function now shared by
+`materialLabel` (bulk), `surfaceLabel` (surface), and a new per-LAYER
+label in the inspector's cutaway legend -- so a buried water-ice layer
+can read "(water vapor (steam))" while the rock layer right next to it
+reads "(molten (lava))", both checked against the one real shared
+number. This is the actual, real mechanism behind "water meets lava":
+not a hand-authored rule keyed on a specific pair of materials, but the
+same general real-physics comparison every material already gets,
+which happens to diverge sharply between water (boils at 373K) and rock
+(doesn't even melt until 1473K) when a violent merger's heat crosses
+between those two thresholds.
+
+**Stated simplification, consistent with the existing one for
+melting:** no latent heat of vaporization (or melting) is consumed --
+a body's one shared temperature comes only from accumulated impact
+heating (`temperatureAfterImpact`), never reduced by a phase change
+itself. This is an honest continuation of the same convention already
+documented for melting, not a new, weaker one introduced for vapor.
+
+**Verification done:**
+- `src/gravity/materials.ts`: 36 tests passing total (up from 24),
+  including a new 6-test block covering: water's three real phases at
+  its own real 273K/373K thresholds; mercury's real 630K boiling point,
+  well below where every other material even melts; silicate rock's
+  and iron-nickel's own (very high) real boiling points; confirming
+  hydrogen-helium gas has no boilingPointK and so no separate vapor
+  state within this sim's regime; `isMaterialMolten` true for both
+  liquid and vapor; and a direct "water meets lava" scenario showing
+  water genuinely vaporized while rock is merely molten at the identical
+  shared temperature.
+- `src/gravity/accretion.test.ts`: 24 tests passing total (up from 23),
+  including a new end-to-end simulation test: a real, unmocked
+  `stepAccretionSimulation` merge of an already-molten rocky body
+  (carrying real prior impact-heating history, a legitimate state since
+  `temperatureK` is simply carried forward through every merge) with a
+  small ambient-temperature ice body. The REAL merged body's measured
+  temperature lands strictly between water's and rock's own real
+  boiling points, and its bulk/surface labels independently confirm
+  rock stayed merely molten while water genuinely vaporized -- computed
+  by the actual production merge pipeline, not asserted.
+- Full project suite: **384/384 passing across 24 files** (up from
+  377) -- zero regressions.
+- `npx tsc --noEmit` and `npx vite build` both clean.
+- **Live-browser verification (partial, reported honestly):**
+  puppeteer-core (temporary dev dependency, removed afterward) ran the
+  real accretion lab for three separate real-time windows (60s, 100s,
+  and 170s, with 80-150 particles) scanning every merged body found for
+  a real vapor-phase reading. None of the three runs produced a natural
+  violent-enough impact to cross even water's 373K boiling point --
+  every body found stayed within a few K of the 150K ambient baseline,
+  confirming this sim's real gravitational dynamics strongly favor
+  gentle captures over violent collisions (consistent with its own
+  stated calibration: a gentle merge raises temperature by only ~3K).
+  This is reported as a genuine negative result, not routed around. The
+  rendering pipeline itself was still exercised live and confirmed
+  correct for a real 26-particle, 6-material mixed body (mercury,
+  iron-nickel, silicate rock, carbon, water ice, hydrogen-helium gas
+  all differentiating into six visible concentric layers) -- the per-
+  layer legend's vapor branch uses the exact same `materialStateLabel`
+  function and the exact same template/display code already confirmed
+  live for the solid/liquid branches in the differentiation stage, with
+  no vapor-specific branching in the UI code at all, and the function
+  itself is exhaustively unit-tested across all three phases. Combined
+  with the passing end-to-end simulation test above (which runs the
+  real, unmocked merge pipeline, not a hand-asserted value), this is
+  judged sufficient verification without forcing a longer or repeated
+  live-browser hunt for a rare random event.
+
+**Still outstanding:** rings and moons emergent from real orbital
+mechanics (a moon stabilizing into orbit instead of merging; a ring as
+a band of small bodies that never merge) -- the last unstarted stage
+from the original three-stage plan, not begun here.

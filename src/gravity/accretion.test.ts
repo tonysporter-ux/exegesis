@@ -11,7 +11,7 @@ import {
   singleParticleMass,
   isGasGiant,
 } from "./accretion";
-import { materialDef, isMolten, dominantMaterial, surfaceMaterial, materialLayers, AMBIENT_TEMPERATURE_K } from "./materials";
+import { materialDef, isMolten, dominantMaterial, surfaceMaterial, materialLayers, AMBIENT_TEMPERATURE_K, materialLabel, surfaceLabel } from "./materials";
 
 describe("createAccretionSimulation", () => {
   it("creates a star plus the requested number of particles", () => {
@@ -168,6 +168,35 @@ describe("stepAccretionSimulation", () => {
     const layers = materialLayers(merged.composition, merged.mass);
     expect(layers[0]!.material).toBe("iron-nickel"); // core
     expect(layers[layers.length - 1]!.material).toBe("water ice"); // surface
+  });
+
+  it("a real 'water meets lava' merge: a water-ice body falling onto an already-molten rocky body vaporizes (real surface label changes to water vapor) while the bulk rock stays merely molten, not also vaporized", () => {
+    const sim = createAccretionSimulation(11, MIN_ACCRETION_PARTICLES);
+    const [p1, p2, ...rest] = sim.bodies.slice(1) as (typeof sim.bodies)[number][];
+    // The rocky body already carries real impact-heating history from
+    // earlier in its life (a real, allowed state -- temperatureK is
+    // just carried forward through every merge) above its own 1473K
+    // melting point but far below its own 2950K boiling point. The ice
+    // body is small and at ambient, so the mass-weighted baseline this
+    // merge produces stays dominated by the already-molten rock, well
+    // above water's 373K boiling point.
+    const lava = { ...p1!, mass: p1!.mass * 20, temperatureK: 1600, composition: [{ material: "silicate rock" as const, massFraction: 1 }] };
+    const ice = { ...p2!, temperatureK: AMBIENT_TEMPERATURE_K, composition: [{ material: "water ice" as const, massFraction: 1 }] };
+    sim.bodies = [
+      sim.bodies[0]!,
+      { ...lava, x: 1000, y: 0, vx: 0.05, vy: 0 },
+      { ...ice, x: 1000.001, y: 0, vx: -0.05, vy: 0 },
+      ...rest.map((p, i) => ({ ...p, x: 2000 + i * 10, y: 0, vx: 0, vy: 0 })),
+    ];
+    stepAccretionSimulation(sim, { chemistryMergeSteps: 50 });
+    const merged = sim.bodies.find((b) => Math.abs(b.x - 1000) < 1)!;
+    expect(sim.mergeLog.length).toBe(1);
+    expect(merged.temperatureK).toBeGreaterThan(materialDef("water ice").boilingPointK!);
+    expect(merged.temperatureK).toBeLessThan(materialDef("silicate rock").boilingPointK!);
+    expect(dominantMaterial(merged.composition)).toBe("silicate rock");
+    expect(surfaceMaterial(merged.composition)).toBe("water ice"); // less dense -> real surface material
+    expect(materialLabel(merged.composition, merged.temperatureK)).toBe("silicate rock (molten (lava))"); // bulk: molten, not vaporized
+    expect(surfaceLabel(merged.composition, merged.temperatureK)).toBe("water ice (water vapor (steam))"); // surface: genuinely vaporized
   });
 
   it("a real head-on merge raises temperature via genuine impact heating (not a fixed/ambient reset)", () => {

@@ -12,7 +12,7 @@ import {
 } from "./accretion";
 import { convexHull, ringPointsForShape, type Point } from "./hull";
 import { writePlanetHandoff } from "@planet/index";
-import { materialLabel, surfaceLabel, surfaceMaterial, dominantMaterial, materialLayers, materialDef, type MaterialFraction } from "./materials";
+import { materialLabel, surfaceLabel, surfaceMaterial, dominantMaterial, materialLayers, materialDef, materialStateLabel, type MaterialFraction } from "./materials";
 
 type ExtendedMode = Mode | "accretion";
 
@@ -129,8 +129,14 @@ function meanOf(arr: Float64Array | undefined): number {
  * scale), drawn outermost-first so each inner circle paints over it and
  * a visible ring remains for every outer layer. Real derived geometry,
  * not an illustration: the normalized radii come directly from
- * materialLayers' own real volumeForMass/radiusFromVolume math. */
-function layerCutawayHtml(composition: readonly MaterialFraction[], mass: number): string {
+ * materialLayers' own real volumeForMass/radiusFromVolume math. Each
+ * layer's legend line also shows that specific material's own real
+ * state (materialStateLabel) at the body's one shared temperature --
+ * this is how a real cross-material event like "water meets lava"
+ * becomes visible per layer: a buried water-ice layer can read
+ * "(water vapor (steam))" while the rock layer right next to it reads
+ * "(molten (lava))", both checked against the same real number. */
+function layerCutawayHtml(composition: readonly MaterialFraction[], mass: number, temperatureK: number): string {
   const layers = materialLayers(composition, mass);
   const maxRadius = layers[layers.length - 1]!.outerRadius || 1;
   const DISPLAY_RADIUS = 45;
@@ -165,7 +171,7 @@ function layerCutawayHtml(composition: readonly MaterialFraction[], mass: number
   const legend = layers
     .map(
       (layer) =>
-        `<li><span style="display:inline-block;width:0.8em;height:0.8em;background:${materialDef(layer.material).displayColor};border-radius:50%;margin-right:0.4em;"></span>${layer.material} -- ${(layer.massFraction * 100).toFixed(0)}% of mass, real radius ${layer.innerRadius.toFixed(4)} to ${layer.outerRadius.toFixed(4)} (sim units)</li>`,
+        `<li><span style="display:inline-block;width:0.8em;height:0.8em;background:${materialDef(layer.material).displayColor};border-radius:50%;margin-right:0.4em;"></span>${materialStateLabel(layer.material, temperatureK)} -- ${(layer.massFraction * 100).toFixed(0)}% of mass, real radius ${layer.innerRadius.toFixed(4)} to ${layer.outerRadius.toFixed(4)} (sim units)</li>`,
     )
     .join("");
   const note = anyFloored
@@ -188,7 +194,7 @@ function updateModeUi(): void {
   countInput.min = isAccretion ? String(MIN_ACCRETION_PARTICLES) : "1";
   countInput.max = isAccretion ? String(MAX_ACCRETION_PARTICLES) : "150";
   hint.textContent = isAccretion
-    ? "Gold: stationary star · colored clusters: accreted planets, tinted by their own real chemistry, shaped by their real accretion history · faint blue ring: gas giant (real atmosphere simulating) · white ring: selected body. Each body starts as a real named material (rock, iron-nickel, carbon, water ice, mercury, or hydrogen-helium gas), picked by real distance-from-star condensation; merges combine materials by mass, violent-enough impacts can melt rock into real lava, and the inspector's own cutaway diagram shows real density-based differentiation -- heavier material sinking to the core, lighter material floating to the surface. Click to inspect."
+    ? "Gold: stationary star · colored clusters: accreted planets, tinted by their own real chemistry, shaped by their real accretion history · faint blue ring: gas giant (real atmosphere simulating) · white ring: selected body. Each body starts as a real named material (rock, iron-nickel, carbon, water ice, mercury, or hydrogen-helium gas), picked by real distance-from-star condensation; merges combine materials by mass, violent-enough impacts can melt rock into real lava, the inspector's own cutaway diagram shows real density-based differentiation -- heavier material sinking to the core, lighter material floating to the surface -- and each layer can independently boil away into real named vapor (steam, mercury vapor, vaporized rock or metal) once the body's shared temperature crosses that specific material's own real boiling point, so water meeting hot enough rock really does vaporize while the rock itself stays merely molten. Click to inspect."
     : "Gold: moving star · blue: disk particles · white ring: selected body. Click to inspect.";
   element<HTMLParagraphElement>("#disclaimer").textContent = isAccretion
     ? "Star is pinned stationary by deliberate choice, not a real two-body result. Chemistry resolution is 12x12 and mass/radius/orbit conventions are invented, stated choices -- see src/gravity/accretion.ts's own doc comment."
@@ -335,7 +341,7 @@ function drawAccretion(simulation: AccretionSimulation): void {
         <dt>Velocity (x, y)</dt><dd>${vector({ x: body.vx, y: body.vy })}</dd>
         <dt>Mean density / energy</dt><dd>${format(meanOf(body.chemistry.channels.density))} / ${format(meanOf(body.chemistry.channels.energy))}</dd>
         <dt>Mean cohesion / volatility</dt><dd>${format(meanOf(body.chemistry.channels.cohesion))} / ${format(meanOf(body.chemistry.channels.volatility))}</dd>
-        <dt>Real differentiated layers (core &#8594; surface)</dt><dd>${layerCutawayHtml(body.composition, body.mass)}</dd>
+        <dt>Real differentiated layers (core &#8594; surface)</dt><dd>${layerCutawayHtml(body.composition, body.mass, body.temperatureK)}</dd>
       </dl>`
     : "Select a body in the view.";
 

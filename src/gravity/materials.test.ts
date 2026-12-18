@@ -18,6 +18,9 @@ import {
   materialLayers,
   surfaceMaterial,
   surfaceLabel,
+  materialPhase,
+  materialStateLabel,
+  isMaterialMolten,
 } from "./materials";
 
 describe("pickStartingMaterial", () => {
@@ -226,5 +229,64 @@ describe("real density-based differentiation (materialLayers / surfaceMaterial)"
     expect(hotEnoughForIceNotIron).toBeLessThan(materialDef("iron-nickel").meltingPointK);
     expect(materialLabel(differentiated, hotEnoughForIceNotIron)).toBe("iron-nickel"); // bulk/dominant: still solid
     expect(surfaceLabel(differentiated, hotEnoughForIceNotIron)).toBe("water ice (liquid water)"); // surface: melted
+  });
+});
+
+describe("real vapor phase (materialPhase / materialStateLabel) -- the mechanism behind cross-material reactions like water meeting lava", () => {
+  it("water ice passes through all three real phases at its own real thresholds: solid below 273K, liquid water from 273K to just under 373K, vapor from 373K up", () => {
+    expect(materialPhase("water ice", 200)).toBe("solid");
+    expect(materialPhase("water ice", 300)).toBe("liquid");
+    expect(materialPhase("water ice", 373)).toBe("vapor");
+    expect(materialStateLabel("water ice", 200)).toBe("water ice");
+    expect(materialStateLabel("water ice", 300)).toBe("water ice (liquid water)");
+    expect(materialStateLabel("water ice", 373)).toBe("water ice (water vapor (steam))");
+  });
+
+  it("mercury vaporizes at its own real (famously low) boiling point, 630K, well below where any other material in the palette even melts", () => {
+    expect(materialPhase("mercury", 629)).toBe("liquid");
+    expect(materialPhase("mercury", 630)).toBe("vapor");
+    expect(materialStateLabel("mercury", 630)).toBe("mercury (mercury vapor)");
+    // at mercury's boiling point, the materials with real melting points
+    // above it are still solid (water's own melting point, 273K, is
+    // itself far below 630K, so it's correctly already liquid/vapor there)
+    for (const other of ["carbon", "silicate rock", "iron-nickel"] as const) {
+      expect(materialPhase(other, 630)).toBe("solid");
+    }
+  });
+
+  it("silicate rock and iron-nickel vaporize at their own real (very high) thresholds, well above their own melting points", () => {
+    const rockBoil = materialDef("silicate rock").boilingPointK!;
+    const ironBoil = materialDef("iron-nickel").boilingPointK!;
+    expect(materialPhase("silicate rock", rockBoil - 1)).toBe("liquid");
+    expect(materialPhase("silicate rock", rockBoil)).toBe("vapor");
+    expect(materialPhase("iron-nickel", ironBoil - 1)).toBe("liquid");
+    expect(materialPhase("iron-nickel", ironBoil)).toBe("vapor");
+  });
+
+  it("hydrogen-helium gas has no separate vapor state: it's always past both its real transition points within this sim's reachable temperatures, so it stays 'gaseous' at any temperature this module ever checks", () => {
+    expect(materialDef("hydrogen-helium gas").boilingPointK).toBeUndefined();
+    expect(materialPhase("hydrogen-helium gas", AMBIENT_TEMPERATURE_K)).toBe("liquid"); // no vapor threshold to cross
+    expect(materialStateLabel("hydrogen-helium gas", AMBIENT_TEMPERATURE_K)).toBe("hydrogen-helium gas (gaseous)");
+  });
+
+  it("isMaterialMolten is true for both liquid and vapor phases, not just liquid", () => {
+    expect(isMaterialMolten("water ice", 300)).toBe(true); // liquid
+    expect(isMaterialMolten("water ice", 373)).toBe(true); // vapor
+    expect(isMaterialMolten("water ice", 200)).toBe(false); // solid
+  });
+
+  it("a real 'water meets lava' body: hot enough to vaporize its water fraction while its rock fraction has only just melted, not vaporized -- different materials genuinely diverge at the one shared body temperature", () => {
+    const waterAndRock = [
+      { material: "water ice" as const, massFraction: 0.2 },
+      { material: "silicate rock" as const, massFraction: 0.8 },
+    ];
+    // just above rock's real melting point (1473K), far above water's
+    // real boiling point (373K) -- a real "lava meets water" regime
+    const temp = materialDef("silicate rock").meltingPointK + 50;
+    expect(temp).toBeGreaterThan(materialDef("water ice").boilingPointK!);
+    expect(materialPhase("water ice", temp)).toBe("vapor");
+    expect(materialPhase("silicate rock", temp)).toBe("liquid"); // molten, not yet vaporized
+    expect(materialLabel(waterAndRock, temp)).toBe("silicate rock (molten (lava))"); // bulk: rock, molten
+    expect(surfaceLabel(waterAndRock, temp)).toBe("water ice (water vapor (steam))"); // surface: water, vaporized
   });
 });
