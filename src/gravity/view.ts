@@ -1,4 +1,16 @@
 import { createSimulation, diagnostics, stepSimulation, TIME_STEP, type Body, type Mode } from "./index";
+import {
+  createAccretionSimulation,
+  stepAccretionSimulation,
+  ACCRETION_TIME_STEP,
+  MIN_ACCRETION_PARTICLES,
+  MAX_ACCRETION_PARTICLES,
+  DEFAULT_ACCRETION_MERGE_STEPS,
+  type AccretionSimulation,
+  type AccretionBody,
+} from "./accretion";
+
+type ExtendedMode = Mode | "accretion";
 
 const app = document.querySelector<HTMLDivElement>("#app");
 if (!app) throw new Error("Missing app container");
@@ -11,7 +23,7 @@ app.innerHTML = `
     <div class="layout">
       <section class="view" aria-label="Gravitational disk">
         <canvas aria-label="Orbiting disk; click a body to inspect it"></canvas>
-        <p class="hint">Gold: moving star · blue: disk particles · white ring: selected body. Click to inspect.</p>
+        <p class="hint" id="hint">Gold: moving star · blue: disk particles · white ring: selected body. Click to inspect.</p>
       </section>
       <aside>
         <section>
@@ -21,11 +33,18 @@ app.innerHTML = `
           <select id="mode">
             <option value="gravity">A · Gravity only</option>
             <option value="contact">B · Gravity + elastic contact</option>
-            <option disabled>C · Gas/dust (not implemented)</option>
+            <option value="accretion">C · Accretion (real merges + chemistry)</option>
           </select>
+          <label for="count" id="count-label">Body count</label>
+          <input id="count" type="number" min="1" max="150" step="1" value="80">
           <label for="seed">Seed (0–4294967295)</label>
           <div class="seed-row"><input id="seed" type="number" min="0" max="4294967295" step="1" value="12345"><button id="reset" type="button">Restart</button></div>
           <p id="error" class="error" role="status"></p>
+          <div id="merge-steps-row">
+            <label for="merge-steps">Chemistry re-simulation steps on merge <span id="merge-steps-value"></span></label>
+            <input id="merge-steps" type="range" min="25" max="500" step="25" value="${DEFAULT_ACCRETION_MERGE_STEPS}">
+            <p class="hint">No principled default exists for this (see mergeOriginFields's own doc comment) -- explore it.</p>
+          </div>
           <label for="zoom">Zoom <span id="zoom-value"></span></label>
           <input id="zoom" type="range" min="0.5" max="3" step="0.1" value="1">
           <label for="speed">Speed <span id="speed-value"></span></label>
@@ -33,7 +52,8 @@ app.innerHTML = `
         </section>
         <section><h2>System</h2><dl id="diagnostics"></dl><p id="warning" class="error" role="alert"></p></section>
         <section><h2>Body inspection</h2><div id="inspection">Select a body in the view.</div></section>
-        <p class="disclaimer">Bound and escaping are instantaneous two-body estimates relative to the star, not permanent labels. Orbiting is a subset of bound bodies with appreciable tangential motion.</p>
+        <section id="merge-log-section"><h2>Merge log</h2><div id="merge-log">No merges yet.</div></section>
+        <p class="disclaimer" id="disclaimer">Bound and escaping are instantaneous two-body estimates relative to the star, not permanent labels. Orbiting is a subset of bound bodies with appreciable tangential motion.</p>
       </aside>
     </div>
   </main>`;
@@ -49,15 +69,26 @@ if (!context) throw new Error("Canvas is not supported");
 const ctx = context;
 const play = element<HTMLButtonElement>("#play");
 const mode = element<HTMLSelectElement>("#mode");
+const countInput = element<HTMLInputElement>("#count");
+const countLabel = element<HTMLLabelElement>("#count-label");
 const seed = element<HTMLInputElement>("#seed");
 const zoom = element<HTMLInputElement>("#zoom");
 const speed = element<HTMLInputElement>("#speed");
+const mergeSteps = element<HTMLInputElement>("#merge-steps");
+const mergeStepsRow = element<HTMLDivElement>("#merge-steps-row");
 const error = element<HTMLParagraphElement>("#error");
 const warning = element<HTMLParagraphElement>("#warning");
 const output = element<HTMLDListElement>("#diagnostics");
 const inspection = element<HTMLDivElement>("#inspection");
+const mergeLogSection = element<HTMLElement>("#merge-log-section");
+const mergeLogEl = element<HTMLDivElement>("#merge-log");
+const hint = element<HTMLParagraphElement>("#hint");
 
-let simulation = createSimulation(12345, "gravity");
+type State =
+  | { readonly kind: "classic"; simulation: ReturnType<typeof createSimulation> }
+  | { readonly kind: "accretion"; simulation: AccretionSimulation };
+
+let state: State = { kind: "classic", simulation: createSimulation(12345, "gravity") };
 let activeSeed = 12345;
 let running = true;
 let selected: number | null = null;
@@ -73,17 +104,44 @@ function setRunning(value: boolean): void {
   lastFrame = null;
   accumulator = 0;
 }
-function project(body: Body) {
-  const scale = Math.min(width, height) / 12 * Number(zoom.value);
-  return { x: width / 2 + body.position.x * scale, y: height / 2 - body.position.y * scale };
-}
 function format(value: number): string { return value.toPrecision(5); }
 function vector(v: { x: number; y: number }): string { return `(${format(v.x)}, ${format(v.y)})`; }
+function project(x: number, y: number) {
+  const scale = (Math.min(width, height) / 12) * Number(zoom.value);
+  return { x: width / 2 + x * scale, y: height / 2 - y * scale };
+}
 
-function draw(): void {
-  ctx.clearRect(0, 0, width, height);
+function meanOf(arr: Float64Array | undefined): number {
+  if (!arr || arr.length === 0) return 0;
+  let sum = 0;
+  for (const v of arr) sum += v;
+  return sum / arr.length;
+}
+function chemistryColor(body: AccretionBody): string {
+  const r = Math.round(Math.min(1, meanOf(body.chemistry.channels.density)) * 255);
+  const g = Math.round(Math.min(1, meanOf(body.chemistry.channels.cohesion)) * 255);
+  const b = Math.round(Math.min(1, meanOf(body.chemistry.channels.volatility) * 2) * 255);
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
+function updateModeUi(): void {
+  const isAccretion = mode.value === "accretion";
+  mergeStepsRow.style.display = isAccretion ? "block" : "none";
+  mergeLogSection.style.display = isAccretion ? "block" : "none";
+  countLabel.textContent = isAccretion ? "Particle count" : "Body count (disk particles)";
+  countInput.min = isAccretion ? String(MIN_ACCRETION_PARTICLES) : "1";
+  countInput.max = isAccretion ? String(MAX_ACCRETION_PARTICLES) : "150";
+  hint.textContent = isAccretion
+    ? "Gold: stationary star · colored clusters: accreted planets, tinted by their own real chemistry, shaped by their real accretion history · white ring: selected body. Click to inspect."
+    : "Gold: moving star · blue: disk particles · white ring: selected body. Click to inspect.";
+  element<HTMLParagraphElement>("#disclaimer").textContent = isAccretion
+    ? "Star is pinned stationary by deliberate choice, not a real two-body result. Chemistry resolution is 12x12 and mass/radius/orbit conventions are invented, stated choices -- see src/gravity/accretion.ts's own doc comment."
+    : "Bound and escaping are instantaneous two-body estimates relative to the star, not permanent labels. Orbiting is a subset of bound bodies with appreciable tangential motion.";
+}
+
+function drawClassic(simulation: ReturnType<typeof createSimulation>): void {
   for (const body of simulation.bodies) {
-    const point = project(body);
+    const point = project(body.position.x, body.position.y);
     if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) continue;
     ctx.beginPath();
     ctx.arc(point.x, point.y, body.id === 0 ? 7 : 3, 0, Math.PI * 2);
@@ -116,44 +174,143 @@ function draw(): void {
     ? `<dl><dt>ID</dt><dd>${body.id}${body.id === 0 ? " (star)" : ""}</dd><dt>Mass</dt><dd>${format(body.mass)}</dd>
        <dt>Position (x, y)</dt><dd>${vector(body.position)}</dd><dt>Velocity (x, y)</dt><dd>${vector(body.velocity)}</dd></dl>`
     : "Select a body in the view.";
+}
+
+function drawAccretion(simulation: AccretionSimulation): void {
+  for (const body of simulation.bodies) {
+    const color = body.id === 0 ? "#ffc66b" : chemistryColor(body);
+    for (const point of body.shape) {
+      const abs = project(body.x + point.dx, body.y + point.dy);
+      if (!Number.isFinite(abs.x) || !Number.isFinite(abs.y)) continue;
+      const scale = (Math.min(width, height) / 12) * Number(zoom.value);
+      ctx.beginPath();
+      ctx.arc(abs.x, abs.y, Math.max(1.5, point.radius * scale), 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+    }
+    if (body.id === selected) {
+      const centerPoint = project(body.x, body.y);
+      const scale = (Math.min(width, height) / 12) * Number(zoom.value);
+      ctx.beginPath();
+      ctx.arc(centerPoint.x, centerPoint.y, Math.max(6, body.radius * scale * 1.6), 0, Math.PI * 2);
+      ctx.strokeStyle = "#fff";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+  }
+
+  let finite = Number.isFinite(simulation.tick);
+  let totalMass = 0;
+  for (const body of simulation.bodies) {
+    finite &&= Number.isFinite(body.x) && Number.isFinite(body.y) && Number.isFinite(body.mass);
+    totalMass += body.mass;
+  }
+  if (!finite) {
+    unstable = true;
+    setRunning(false);
+    warning.textContent = "Numerical instability detected (non-finite state). Restart to continue.";
+  }
+  output.innerHTML = `
+    <dt>Tick</dt><dd>${simulation.tick}</dd>
+    <dt>Body count</dt><dd>${simulation.bodies.length}</dd>
+    <dt>Total mass</dt><dd>${format(totalMass)}</dd>
+    <dt>Merges so far</dt><dd>${simulation.mergeLog.length}</dd>`;
+
+  const body = simulation.bodies.find((item) => item.id === selected);
+  inspection.innerHTML = body
+    ? `<dl>
+        <dt>ID</dt><dd>${body.id}${body.id === 0 ? " (star)" : ""}</dd>
+        <dt>Mass</dt><dd>${format(body.mass)}</dd>
+        <dt>Accreted particle count</dt><dd>${body.shape.length}</dd>
+        <dt>Position (x, y)</dt><dd>${vector({ x: body.x, y: body.y })}</dd>
+        <dt>Velocity (x, y)</dt><dd>${vector({ x: body.vx, y: body.vy })}</dd>
+        <dt>Mean density / energy</dt><dd>${format(meanOf(body.chemistry.channels.density))} / ${format(meanOf(body.chemistry.channels.energy))}</dd>
+        <dt>Mean cohesion / volatility</dt><dd>${format(meanOf(body.chemistry.channels.cohesion))} / ${format(meanOf(body.chemistry.channels.volatility))}</dd>
+      </dl>`
+    : "Select a body in the view.";
+
+  mergeLogEl.innerHTML = simulation.mergeLog.length === 0
+    ? "No merges yet."
+    : `<ol>${simulation.mergeLog
+        .slice(-10)
+        .reverse()
+        .map((m) => `<li>tick ${m.tick}: body ${m.absorbedId} absorbed into ${m.survivorId} -- mass ${format(m.absorbedMass)} + ${format(m.survivorMassBefore)} = ${format(m.combinedMass)} (now ${m.combinedParticleCount} accreted particles)</li>`)
+        .join("")}</ol>`;
+}
+
+function draw(): void {
+  ctx.clearRect(0, 0, width, height);
+  if (state.kind === "classic") drawClassic(state.simulation);
+  else drawAccretion(state.simulation);
   element<HTMLSpanElement>("#zoom-value").textContent = `${Number(zoom.value).toFixed(1)}×`;
   element<HTMLSpanElement>("#speed-value").textContent = `${Number(speed.value).toFixed(2)}×`;
+  element<HTMLSpanElement>("#merge-steps-value").textContent = String(mergeSteps.value);
 }
-function restart(value: number): void {
-  activeSeed = value;
-  seed.value = String(value);
-  simulation = createSimulation(value, mode.value as Mode);
+
+function restart(seedValue: number, extendedMode: ExtendedMode, count: number): void {
+  activeSeed = seedValue;
+  seed.value = String(seedValue);
+  if (extendedMode === "accretion") {
+    state = { kind: "accretion", simulation: createAccretionSimulation(seedValue, count) };
+  } else {
+    state = { kind: "classic", simulation: createSimulation(seedValue, extendedMode, count) };
+  }
   selected = null;
   unstable = false;
   warning.textContent = "";
   error.textContent = "";
   lastFrame = null;
   accumulator = 0;
+  updateModeUi();
   draw();
 }
+
+function stepOnce(): void {
+  if (state.kind === "classic") stepSimulation(state.simulation);
+  else stepAccretionSimulation(state.simulation, { chemistryMergeSteps: Number(mergeSteps.value) });
+}
+
 play.addEventListener("click", () => { if (!unstable) setRunning(!running); });
 element<HTMLButtonElement>("#step").addEventListener("click", () => {
   setRunning(false);
-  if (!unstable) stepSimulation(simulation);
+  if (!unstable) stepOnce();
   draw();
 });
 element<HTMLButtonElement>("#reset").addEventListener("click", () => {
   const value = Number(seed.value);
+  const count = Number(countInput.value);
   if (seed.value.trim() === "" || !Number.isInteger(value) || value < 0 || value > 0xffffffff) {
-    error.textContent = "Enter an integer from 0 to 4294967295.";
+    error.textContent = "Enter a seed: an integer from 0 to 4294967295.";
     return;
   }
-  restart(value);
+  const extendedMode = mode.value as ExtendedMode;
+  const minCount = extendedMode === "accretion" ? MIN_ACCRETION_PARTICLES : 1;
+  const maxCount = extendedMode === "accretion" ? MAX_ACCRETION_PARTICLES : 150;
+  if (!Number.isInteger(count) || count < minCount || count > maxCount) {
+    error.textContent = `Enter a body count from ${minCount} to ${maxCount}.`;
+    return;
+  }
+  restart(value, extendedMode, count);
 });
-mode.addEventListener("change", () => restart(activeSeed));
+mode.addEventListener("change", () => {
+  updateModeUi();
+  const extendedMode = mode.value as ExtendedMode;
+  countInput.value = extendedMode === "accretion" ? "60" : "80";
+  restart(activeSeed, extendedMode, Number(countInput.value));
+});
 zoom.addEventListener("input", draw);
 speed.addEventListener("input", draw);
+mergeSteps.addEventListener("input", draw);
 canvas.addEventListener("click", (event) => {
   const bounds = canvas.getBoundingClientRect();
   let closest = 12;
   selected = null;
-  for (const body of simulation.bodies) {
-    const point = project(body);
+  const candidates: Array<{ x: number; y: number; id: number }> =
+    state.kind === "classic"
+      ? state.simulation.bodies.map((b: Body) => ({ x: b.position.x, y: b.position.y, id: b.id }))
+      : state.simulation.bodies.map((b) => ({ x: b.x, y: b.y, id: b.id }));
+  for (const body of candidates) {
+    const point = project(body.x, body.y);
     const distance = Math.hypot(point.x - (event.clientX - bounds.left), point.y - (event.clientY - bounds.top));
     if (distance < closest) {
       closest = distance;
@@ -173,17 +330,19 @@ function resize(): void {
   draw();
 }
 function frame(now: number): void {
-  if (running) {
+  if (running && !unstable) {
+    const ts = state.kind === "classic" ? TIME_STEP : ACCRETION_TIME_STEP;
     if (lastFrame !== null) accumulator += Math.min((now - lastFrame) / 1000, 0.08) * Number(speed.value);
     lastFrame = now;
-    while (accumulator >= TIME_STEP) {
-      stepSimulation(simulation);
-      accumulator -= TIME_STEP;
+    while (accumulator >= ts) {
+      stepOnce();
+      accumulator -= ts;
     }
     draw();
   }
   requestAnimationFrame(frame);
 }
+updateModeUi();
 new ResizeObserver(resize).observe(canvas);
 resize();
 requestAnimationFrame(frame);

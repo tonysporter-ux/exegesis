@@ -3647,3 +3647,102 @@ visual indication in the UI when a merge is actively re-simulating
 (the chemistry-merge step counts used here are small enough that this
 has not been observed to cause a noticeable stall, but a longer
 re-simulation at a higher resolution could).
+
+## Accretion mode for the existing Gravitational Well lab: stationary star, real merges, irregular planets
+
+Requested directly, as a different way to explore planet chemistry
+than the earlier discrete few-planet "Planet Chemistry" lab: the
+user wanted to use the *existing* Gravitational Well experiment, with
+a stationary star, many small bodies that actually accrete into
+visibly irregular planets (not the existing "contact" mode's elastic
+bounce), the ability to pause and inspect a formed planet, and real
+chemistry on the bodies that form -- reasoning, correctly, that letting
+gravity decide which small chemistries combine and in what order would
+produce more varied, less hand-placed combinations than a handful of
+planets with pre-chosen masses and orbits.
+
+**New file, not a change to the existing lab's tested code.**
+`src/gravity/accretion.ts` is additive: `index.ts`'s "gravity" and
+"contact" modes, and their real tests (orbital stability, contact-force
+energy bookkeeping), are untouched. `AccretionBody` is a structural
+superset of `index.ts`'s `Body` (same position/velocity/radius) plus
+`chemistry` and `shape`. `stepOrbits` (cosmos/index.ts) is reused
+directly for the actual gravity integration; `mergeOriginFields`
+(ias/index.ts) is reused directly for chemistry blending.
+`stepChemicalSystem`/`mergeChemicalBodies` (chemical-bodies.ts) are
+deliberately NOT reused here, since both construct a fresh plain object
+on merge holding only id/mass/x/y/vx/vy/chemistry -- passing an
+`AccretionBody` through either would silently drop its radius and
+shape history. A local merge function was written instead that
+preserves both.
+
+**Three real design choices, each stated in the code, not hidden:**
+- **Stationary star**: pinned to (0, 0) with zero velocity after every
+  step, overriding whatever real gravity would otherwise do to it (a
+  genuine two-body system has the star recoil, if only slightly). This
+  is the user's explicit request, not an accident of the star's mass
+  dominating -- confirmed directly in a test and in the live run below
+  (star stays exactly at the origin for 2000+ ticks under real
+  gravitational pull from dozens of orbiting bodies).
+- **Merged radius**: `newRadius = cbrt(r1^3 + r2^3)` -- constant-density
+  volume conservation, applied to the radius each body already carries
+  (index.ts's bodies already have one; no new mass-to-radius formula
+  was invented where a real one already existed in the data).
+  - **Shape as real accretion history**: each body carries a list of
+  every original small body's offset from the combined body's current
+  center of mass, recentered (not just concatenated) on every merge so
+  the union stays geometrically consistent. Rendered as a cluster of
+  small circles rather than one big circle -- a body's on-screen
+  irregularity is a direct readout of its actual accretion history
+  (how many bodies merged into it, in what relative arrangement), not
+  an invented or randomized silhouette.
+
+**Chemistry resolution/step counts**: 12x12 (down from the 24x24 used
+in the discrete Planet Chemistry lab), benchmarked directly beforehand:
+~1.4s to generate real starting chemistry for 150 bodies, ~1.3s total
+for a worst-case chain of 149 sequential real re-simulated merges at
+100 steps each -- both well within interactive budgets, and spread
+across however many ticks real collisions actually take, never all at
+once.
+
+**UI**: added to the *same* Gravitational Well page (`src/gravity/
+view.ts`), as mode "C" (previously a disabled, unimplemented "gas/dust"
+placeholder). Mode A/B rendering and diagnostics are untouched; mode C
+branches to its own rendering (shape-cluster circles colored by each
+body's real mean density/cohesion/volatility), its own diagnostics
+(tick, body count, total mass, merge count), a merge log, and a body
+inspector reporting mass, accreted-particle count, and real chemistry
+stats -- reusing the existing Pause/Single-step/Restart/seed/zoom/speed
+controls rather than duplicating them. A body-count control was added
+(previously hardcoded in the view at 80) since it was already a
+supported parameter of `createSimulation`/`createAccretionSimulation`,
+just never exposed.
+
+**Verification done:**
+- `npx tsc --noEmit` and `npx vite build`: both clean.
+- 13 new tests for `accretion.ts` (distinct per-particle chemistry,
+  determinism, particle-count validation, the star staying pinned at
+  the origin through real gravity over many ticks, a forced two-body
+  merge producing the exact combined mass/radius/shape, a three-way
+  chain merge accumulating all three shape points, finite state after
+  many ticks, exact total mass conservation through merges). Full
+  suite: **307/307 passing** (up from 294 -- 13 new tests, zero
+  regressions).
+- **Live-browser confirmation**: built, served, and drove the actual
+  installed Chrome with puppeteer-core (temporary dev dependency,
+  removed afterward) through mode C. Over ~2200 ticks with 60 starting
+  particles: total mass held exactly constant (10.100) through 21 real
+  merges, each with a correctly summed combined mass, read from the
+  running page's own DOM; several visibly irregular (2-4-particle)
+  clusters formed and rendered as clusters, not circles; the star
+  stayed pinned at exactly (0, 0) with zero velocity throughout, read
+  from a paused, clicked-and-inspected body on the live page.
+
+**Not yet done:** this is not pushed to GitHub yet (see immediately
+preceding entries' own "not yet done" notes, which this supersedes --
+check the live repo state before assuming either way); no per-body
+sub-particle positions are shown drifting relative to each other after
+a merge (the shape is frozen at the moment of merge, not itself
+simulated as a rigid or loose body afterward -- a real simplification,
+not a hidden one); no sweep of how final planet-chemistry diversity
+depends on starting particle count or seed.
