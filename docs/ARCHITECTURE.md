@@ -3852,3 +3852,94 @@ exercised live beyond confirming the controls update `options` and are read
 on each step; the smoothed-polygon rendering has no dedicated visual
 regression test (verified by eye against a live screenshot, consistent
 with how canvas-only rendering has been verified throughout this project).
+
+## 3D rotating sphere visualization for Planet Deep-Dive (stage 1 of 3 on "add gas" feedback)
+
+Direct follow-up feedback after the irregular-shapes/deep-dive entry above: the
+four flat grayscale channel-grid canvases didn't read as "a planet." Scoped
+with the user into three stages before building anything (visual
+representation first, then an atmosphere/gas layer with storms, then
+emergent rings/moons from real orbital mechanics) -- this entry is stage 1
+only.
+
+**What was built:** `src/planet/sphere-texture.ts` (pure, unit-tested, 7
+tests) turns the real 12x12 chemistry grid into a smooth equirectangular
+RGBA color buffer plus a bump map, via toroidal bilinear sampling -- the
+simulation grid wraps in both directions (see reaction-diffusion.ts's own
+`%`-based wraparound laplacian), so the texture's left/right seam is
+genuinely continuous, matching the field's real periodicity. Stated
+simplification, not hidden: a torus does not pinch at the poles the way a
+true sphere does, so the top/bottom rows read like any other row, not a
+polar singularity -- rebuilding the simulation's own discretization to be
+genuinely spherical was out of scope for a rendering-layer change and would
+risk the existing, well-tested reaction-diffusion code. Color reuses this
+project's existing per-body tinting convention from `gravity/view.ts`'s
+`chemistryColor` (R=density, G=cohesion, B=volatility) for visual
+continuity, extended with energy as a real heat/brightness term and density
+as the bump map's source (higher local density reads as raised terrain).
+
+`src/planet/sphere-render.ts` drives an actual three.js (`^0.187.0`, the
+project's first runtime, non-dev dependency -- `@types/three` added as a
+devDependency since three ships no bundled types) lit, 96-segment
+`SphereGeometry` with the texture/bump map applied, continuously rotating
+independent of whether the chemistry simulation itself is paused (rotation
+is a viewing convenience, not simulated state). `src/planet/view.ts` now
+leads with this sphere as the primary view and tucks the four raw channel
+grids into a collapsed `<details>` panel underneath -- the real underlying
+data stays visible and un-prettified for anyone who wants it, consistent
+with this project's own "show the real data" convention, just not as the
+first thing on screen anymore.
+
+**Verification done:**
+- `npx tsc --noEmit` and `npx vite build`: both clean (the planet-view
+  chunk grew to ~530KB minified due to three.js, lazy-loaded only on
+  `?experiment=planet`, not affecting any other page's load).
+- 7 new unit tests for `sphere-texture.ts` (correct buffer sizes; a
+  uniform field reproduces as a uniform texture; toroidal wraparound
+  continuity on a real varying field; red channel rises with density
+  and the heat term; green/blue channels track cohesion/volatility
+  independently; bump map matches density exactly, clamped to [0,1];
+  determinism). Full suite: **328/328 passing** (up from 321 -- 7 new
+  tests, zero regressions). `sphere-render.ts` itself is deliberately
+  NOT unit tested (needs a real WebGL context vitest's node
+  environment doesn't provide) -- verified live instead, per this
+  project's established pattern for canvas/visual code.
+- **Live-browser confirmation** (puppeteer-core with
+  `--use-gl=swiftshader` for software WebGL, temporary dev dependency,
+  removed afterward): confirmed a real WebGL canvas is created under
+  `#sphere-container`; screenshotted a lit, shaded, correctly-colored
+  rotating sphere for both the star and a real 3-particle accreted
+  planet; confirmed the raw-channel `<details>` panel still opens and
+  still shows the real grids.
+
+**An honest, unresolved finding, not a bug:** every planet tested so
+far (the star and several accreted bodies, including a deliberate
+20x-speed, 10,000+-tick run with mutual coupling forced on) rendered
+as a flat, uniformly colored sphere rather than showing visible
+spots/bands, even though the star's own feed/kill parameters
+(0.0348/0.0656) sit in the classic Gray-Scott "spots" regime. The
+likely real cause: by the time a field is hand-off-ready, its density
+channel was already observed (in the previous entry's own live
+verification) sitting at a nearly saturated ~0.999 uniform value --
+consistent with the field having already decayed to Gray-Scott's
+trivial uniform fixed point rather than a Turing pattern state, and
+12x12 may simply be too coarse for a pattern to survive once there
+(continuing to simulate a field already at a stable fixed point does
+not spontaneously reintroduce pattern -- that would take a fresh
+perturbation, which nothing in this pipeline currently injects
+in-place for an already-flat field). Not chased further this round,
+since the next planned stage (a real gas/atmosphere layer with its
+own storms) is exactly the kind of fresh, independent structure that
+would give the sphere something to visibly show regardless of
+whether the base chemistry field itself is flat -- but noted here
+plainly rather than claiming the sphere shows texture it was not
+actually observed to show.
+
+**Not yet done:** stages 2 (atmosphere layer + gas giants + persistent
+storm spots) and 3 (rings/moons from real orbital capture) per the
+user's own stated order; no control yet to inject a fresh disturbance
+into an already-flat deep-dive field to test whether pattern can be
+reignited; no texture resolution higher than 256x128 was tried; no
+comparison of sphere appearance across multiple different starting
+seeds/presets to see whether any show visible pattern without
+intervention.

@@ -8,6 +8,7 @@ import {
 } from "./index";
 import { PERSISTENCE_CHECK_STEPS } from "@ias/index";
 import type { FieldChannelName } from "@core/types";
+import { createSphereRenderer } from "./sphere-render";
 
 const app = document.querySelector<HTMLDivElement>("#app");
 if (!app) throw new Error("Missing app container");
@@ -41,14 +42,22 @@ function runDeepDive(payloadData: NonNullable<typeof payload>): void {
         computation dedicated to this one field, indefinitely.</p>
       </header>
       <div class="layout">
-        <section class="view" aria-label="Four live chemistry channels">
-          <div class="channel-grid">
-            <div class="channel-cell"><canvas id="c-density" width="${payloadData.resolution}" height="${payloadData.resolution}"></canvas><span>Density</span></div>
-            <div class="channel-cell"><canvas id="c-energy" width="${payloadData.resolution}" height="${payloadData.resolution}"></canvas><span>Energy</span></div>
-            <div class="channel-cell"><canvas id="c-cohesion" width="${payloadData.resolution}" height="${payloadData.resolution}"></canvas><span>Cohesion</span></div>
-            <div class="channel-cell"><canvas id="c-volatility" width="${payloadData.resolution}" height="${payloadData.resolution}"></canvas><span>Volatility</span></div>
-          </div>
-          <p class="hint">Each pixel is one real simulated grid cell (resolution ${payloadData.resolution}×${payloadData.resolution}); rendered crisp/blocky on purpose, not smoothed.</p>
+        <section class="view" aria-label="3D rendering of the planet's real chemistry">
+          <div id="sphere-container" class="sphere-container"></div>
+          <p class="hint">A real sphere, lit and rotating -- surface color and bump come directly from the
+          live density/energy/cohesion/volatility channels (see sphere-texture.ts's own doc comment for the
+          exact formula), not a separate illustration. This is a visual read of the same four grids below,
+          nothing more.</p>
+          <details>
+            <summary>Raw channel grids (${payloadData.resolution}×${payloadData.resolution})</summary>
+            <div class="channel-grid">
+              <div class="channel-cell"><canvas id="c-density" width="${payloadData.resolution}" height="${payloadData.resolution}"></canvas><span>Density</span></div>
+              <div class="channel-cell"><canvas id="c-energy" width="${payloadData.resolution}" height="${payloadData.resolution}"></canvas><span>Energy</span></div>
+              <div class="channel-cell"><canvas id="c-cohesion" width="${payloadData.resolution}" height="${payloadData.resolution}"></canvas><span>Cohesion</span></div>
+              <div class="channel-cell"><canvas id="c-volatility" width="${payloadData.resolution}" height="${payloadData.resolution}"></canvas><span>Volatility</span></div>
+            </div>
+            <p class="hint">Each pixel is one real simulated grid cell; rendered crisp/blocky on purpose, not smoothed.</p>
+          </details>
         </section>
         <aside>
           <section>
@@ -121,6 +130,8 @@ function runDeepDive(payloadData: NonNullable<typeof payload>): void {
     ctx.putImageData(image, 0, 0);
   }
 
+  const sphereRenderer = createSphereRenderer(element<HTMLDivElement>("#sphere-container"));
+
   function format(value: number): string { return value.toPrecision(5); }
 
   function draw(): void {
@@ -129,6 +140,7 @@ function runDeepDive(payloadData: NonNullable<typeof payload>): void {
     renderChannel("energy", channels.energy);
     renderChannel("cohesion", channels.cohesion);
     renderChannel("volatility", channels.volatility);
+    sphereRenderer.update(channels, sim.resolution);
 
     output.innerHTML = `
       <dt>Tick</dt><dd>${sim.tick}</dd>
@@ -179,6 +191,10 @@ function runDeepDive(payloadData: NonNullable<typeof payload>): void {
       for (let i = 0; i < ticksPerFrame; i++) stepDeepDiveSimulation(sim, options);
       draw();
     }
+    // Rotation continues even while the simulation itself is paused --
+    // it's a camera/viewing convenience, not simulated state, so pausing
+    // the chemistry should not also freeze the view of it.
+    sphereRenderer.renderFrame();
     requestAnimationFrame(frame);
   }
   draw();
