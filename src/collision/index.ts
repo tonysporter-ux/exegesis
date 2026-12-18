@@ -67,6 +67,8 @@ export function runCollision(input: CollisionInput) {
     densityKgM3: carbonTemperature <= MAX_TEMPERATURE ? 2260 : null,
   };
   const initialNitrogen = nitrogenState(input.preset, 0);
+  const speciesMoles = { carbon: 1 / C_MOLAR_MASS, nitrogenMolecules: 1 / N2_MOLAR_MASS };
+  const elementalMoles = { C: speciesMoles.carbon, N: 2 * speciesMoles.nitrogenMolecules };
   const nitrogenVolume = (state: typeof nitrogen): number | null => {
     if (state.liquidKg === null || state.gasKg === null || state.temperatureK === null) return null;
     return state.liquidKg / 807 + state.gasKg * GAS_CONSTANT * state.temperatureK / (N2_MOLAR_MASS * PRESSURE);
@@ -90,8 +92,10 @@ export function runCollision(input: CollisionInput) {
     },
     initial: {
       carbon: { massKg: 1, phase: "solid (graphite)", temperatureK: 298.15, densityKgM3: 2260, heatCapacityJPerKgK: C_CP },
-      nitrogen: { massKg: 1, ...initialNitrogen, gasHeatCapacityJPerKgK: N2_CP },
+      nitrogen: { massKg: 1, ...initialNitrogen, gasHeatCapacityJPerKgK: N2_CP, liquidHeatCapacityJPerKgK: 2040 },
       pressurePa: PRESSURE,
+      speciesMoles,
+      elementalMoles,
     },
     contact: {
       areaM2: input.contactArea,
@@ -101,7 +105,7 @@ export function runCollision(input: CollisionInput) {
       relativeKineticEnergyJ: relativeEnergy,
       shock: shockSupported ? "No impact shock at zero velocity." : "Unsupported: no shock equation of state or pressure/temperature calculation.",
     },
-    final: { carbon, nitrogen, elementalMoles: { C: 1 / C_MOLAR_MASS, N: 2 / N2_MOLAR_MASS }, totalMassKg: 2 },
+    final: { carbon, nitrogen, speciesMoles, elementalMoles, totalMassKg: 2 },
     chemistry: {
       status: "unresolved chemistry/no supported reaction",
       rate: null,

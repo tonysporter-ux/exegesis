@@ -87,6 +87,70 @@ A realistic accretion study would additionally require convergence tests,
 appropriate physical scales, thermodynamics, and resolved collision and
 boundary treatments.
 
+## Chemical Collision experiment
+
+The separate **Chemical Collision** view is a small, deterministic
+bookkeeping experiment, not an atomistic or planetary collision solver.
+It does not alter the other labs or biology. Apply a preset or bounded
+inputs, advance through the three checkpoints, and export the current
+specimen snapshot as JSON. Each calculation is constant time with two
+specimens; there is no animation loop or unbounded history.
+
+Each specimen has mass 1 kg: graphite C(s) and N₂, initially at 101325 Pa.
+The room-temperature cases start at 298.15 K; the additional cryogenic
+illustration starts nitrogen as liquid at its normal boiling point
+(77.36 K), while carbon remains at 298.15 K. The initial density
+approximations are 2260 kg/m³ for graphite, 807 kg/m³ for saturated liquid
+nitrogen and the ideal-gas density for N₂ gas. The respective constant
+heat capacities used are 710 J/(kg K) for graphite and 1040 J/(kg K) for
+N₂ gas. Liquid nitrogen's approximate heat capacity, 2040 J/(kg K), is
+reported but not used because the liquid starts at its boiling point.
+The nitrogen latent heat is approximated as 5.58 kJ/mol. These
+rounded values are illustrative, not a high-precision equation of state.
+
+The user prescribes a contact area and angle from the normal; neither
+determines the deliberately uncalibrated energy partition. The relative
+impact energy is `½ μ v²`, with reduced mass μ = 0.5 kg. Of this energy,
+50% is assigned to heat, 30% to a deformation reservoir, and 20% to an
+ejecta-energy reservoir. The heat is divided equally between specimens.
+These fractions are assumptions, not measurements or predictions.
+The reservoirs do not model deformation, ejecta mass or trajectories.
+Momentum and center-of-mass kinetic energy are retained in the ledger;
+individual post-impact velocities are not solved. There is no automatic
+merger. The pooled elemental inventory is accounting, not simulated
+diffusion or thermal equilibration; the two specimens do not exchange heat.
+
+The thermal calculation treats each heat allocation as a constant-pressure
+enthalpy increment. Nitrogen at its boiling point can vaporize using the
+latent heat before its gas warms; phase fractions are reported while
+boiling. At 101325 Pa, the ledger separates approximate nitrogen expansion
+work `P ΔV` from internal-energy increase, using ideal-gas volume and
+constant liquid volume, and neglects graphite expansion. Once a predicted
+temperature exceeds 400 K, its temperature and phase are **unresolved**;
+if nitrogen is unresolved, its expansion work and internal-energy split
+are also unresolved and the allocated heat remains a ledger reservoir.
+The cutoff bounds the approximation; it does not assert a phase transition
+at 400 K. For any nonzero impact, shock pressure and shock temperature
+are unsupported: the ambient-pressure thermal bookkeeping is not a shock
+equation of state and must not be interpreted as a planetary prediction.
+
+There is no validated direct graphite + nitrogen reaction mechanism in
+this experiment. Its rate is unavailable, not zero or a guessed value;
+the C and N inventories remain unchanged even at high impact energy.
+Real high-pressure/high-temperature chemistry would require a separately
+validated mechanism, reaction rates, phase applicability and shock model.
+
+Reference data and context:
+- [NIST Chemistry WebBook: nitrogen gas thermochemistry](https://webbook.nist.gov/cgi/cbook.cgi?ID=C7727379&Mask=1)
+  (molar mass and heat capacity; ideal-gas approximation here).
+- [WebElements: nitrogen thermochemistry](https://winter.group.shef.ac.uk/webelements/nitrogen/thermochemistry.html)
+  (normal boiling point and vaporization enthalpy; its value is per mole
+  of N atoms, so multiply by two for N₂).
+- [NIST Chemistry WebBook: carbon](https://webbook.nist.gov/cgi/cbook.cgi?ID=C7782425&Mask=2)
+  (graphite thermochemical data; constant heat capacity here is rounded).
+- [Nitrogen properties](https://fluidprops.com/fluids/nitrogen/)
+  (saturated-liquid density and liquid heat capacity).
+
 ## Project structure
 
 | Path             | Responsibility                                          |

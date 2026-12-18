@@ -16,6 +16,8 @@ describe("bounded collision experiment", () => {
     for (const preset of ["ambient", "energetic", "cryogenic"] as const) {
       const result = runCollision(presetInput(preset));
       expect(result.final.totalMassKg).toBe(2);
+      expect(result.final.speciesMoles).toEqual(result.initial.speciesMoles);
+      expect(result.final.elementalMoles).toEqual(result.initial.elementalMoles);
       expect(result.final.elementalMoles.C).toBeCloseTo(1 / 0.012011, 10);
       expect(result.final.elementalMoles.N).toBeCloseTo(2 / 0.0280134, 10);
       expect(result.ledger.momentumAfterKgMPerS).toEqual(result.ledger.momentumBeforeKgMPerS);
