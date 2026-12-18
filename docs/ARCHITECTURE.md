@@ -4695,3 +4695,153 @@ fate (merged, split, or simply missed) is never resolved, only frozen;
 no population-level dynamics (reproduction consuming/sharing energy,
 inherited metabolic traits); rings and moons emergent from real orbital
 mechanics (the last unstarted stage from the original gravity-lab plan).
+
+## Richer ways to exploit the environment: generalized field uptake, light, and predation
+
+Following the user's stated long-term goal ("a full tree of life with
+organisms trying to exploit the environment ... in any way possible"),
+and their explicit prioritization (via a clarifying question) of
+"richer ways to exploit the environment" -- including predation -- as
+the first concrete step, this stage rewrote `src/biology/metabolism.ts`
+to add three real energy-gain mechanisms where there had been one, plus
+a genuine pairwise predation mechanism.
+
+**Correction, not just an addition: per-coreSystem field uptake.** The
+prior version drew every organism's field-uptake energy from the
+literal "energy" channel, regardless of which core system (A or B) that
+organism actually lived in. This was a real bug: a System-B organism
+(core system built from `cohesion`+`volatility`) was silently being fed
+from a channel ("energy", a System-A channel) that has nothing to do
+with its own niche. The fix samples each organism MEMBER's own
+coreSystem-determined channels (`SYSTEM_A_CHANNELS` = density+energy,
+`SYSTEM_B_CHANNELS` = cohesion+volatility, both already defined in
+`luca.ts`) at that member's own position, scaled by that member's own
+size (not the organism's aggregate size) and real elapsed ticks --
+matching the convention `aggregateCentroid` (now exported from
+`sexual-reproduction.ts` for this reuse) already establishes for
+organism-level aggregation elsewhere in this codebase.
+
+**New: opt-in light uptake, a second, non-depleting energy source.**
+`leca.ts`'s `LecaCandidateNiche.lightMetabolism` trait existed already,
+but until now only ever influenced *drive direction* (via
+`drives.ts`'s existing light-drive component) -- it had no bearing on
+survival. `computeLightUptakeDesire` ties it to real energy for the
+first time, reusing `cosmos/index.ts`'s own `insolationAt` (the same
+day/night + inverse-square-distance function the existing drive
+component already calls) scaled by the trait and a new `LIGHT_ENERGY_RATE`
+constant. This is deliberately asymmetric with field uptake: light
+never depletes anything (it's a pure function of position and tick, not
+a stateful field channel), so an organism with a nonzero
+`lightMetabolism` genuinely gets a strictly better deal than one relying
+on the field alone -- intentional, not an oversight, since light is
+meant to be a second real strategy, not an equivalent restatement of
+the first. It is fully opt-in: passing no `light` option (as the
+current `planet/index.ts` wiring still does) leaves behavior unchanged.
+**Not yet wired into the live Deep-Dive simulation itself** -- the
+Deep-Dive currently has no real `distanceToStar`/`rotationPeriodTicks`
+orbital state of its own to supply `insolationAt` with (those exist only
+in `cosmos/index.ts`'s own type and whatever harness already supplies
+them elsewhere in this project). Inventing placeholder orbital numbers
+just to switch this on would not be real, so it is left opt-in and
+fully tested, pending real orbital state becoming available to a
+Deep-Dive planet.
+
+**New: predation -- a real, conservative (zero-sum) transfer between
+organisms, not sourced from the field.** A strictly larger organism
+(by aggregate size) within real encounter range of a smaller one (reusing
+`ENCOUNTER_RADII_MULTIPLIER`, the same constant every other
+"plausibly-the-same/related-entity" judgment in this codebase already
+uses) can drain the smaller one's reserve directly. Multiple simultaneous
+candidate pairs are resolved closest-first, sequentially (not
+proportionally split across several predators at once) -- a stated,
+simplifying convention.
+
+**A real design bug was found and fixed before this shipped.** The
+first version of predation modeled the transfer as a FRACTION of the
+prey's current reserve (`PREDATION_RATE * prey.energy`). This is
+mathematically incapable of ever killing anything by itself: removing a
+fixed fraction of a strictly positive number always leaves a smaller
+strictly positive number (asymptotic decay, never reaching exactly
+zero) -- so `causeOfDeath: "predation"` could never actually be
+recorded; every death would still be attributed to the victim's own flat
+metabolic upkeep cost happening to cross zero first, with predation only
+ever softening a survivor's reserve. This was caught by writing a
+dedicated test asserting a prey organism's death was recorded as
+`"predation"`, watching it fail, and tracing the failure with two
+standalone `vite-node` debug scripts against two different fixture size
+ratios (9x and 8x/4x) -- both confirmed every death was `"starvation"`
+regardless of fixture tuning, proving the issue was the formula, not the
+test data. **Fix:** `PREDATION_RATE` was redefined from "fraction of
+prey's current reserve" to an absolute drain capacity --
+"energy a predator can absorb from prey, per unit of predator's own
+size, per tick" (the same size-and-ticksElapsed-scaling convention
+`METABOLIC_COST_PER_SIZE` already uses), recalibrated from `0.3` to
+`0.002` (same order of magnitude as `ENERGY_UPTAKE_RATE`). Re-verified
+via the same debug scripts: a predator roughly 2x a typical prey's size
+can now fully drain that prey's reserve within one persistence-check
+window, with the death correctly recorded as `"predation"` (confirmed
+distinct from `"starvation"`), and the predator's own net energy change
+across the window genuinely reflects the gain (e.g. +2.0 net for one
+example fixture, after its own metabolic cost).
+
+**Invented/simplifying parameters stated plainly (as code comments and
+here):**
+- `LIGHT_ENERGY_RATE = 0.002` -- same order of magnitude as
+  `ENERGY_UPTAKE_RATE`, so light is a comparable-strength source rather
+  than a dominant or negligible one; not independently calibrated
+  against any real-world photosynthesis rate (there is none to anchor
+  to in this synthetic field model).
+- `PREDATION_RATE = 0.002` -- see above; a predator needs to be roughly
+  2x a single prey's size to fully consume it within one window, a
+  deliberate choice so predation is a real strategy against
+  meaningfully smaller prey, not something that can fell a near-equal
+  rival in one window.
+- Predation is resolved sequentially, closest-pair-first, not split
+  proportionally among several simultaneous predators of one prey --
+  stated simplification, not modeled contention between predators.
+- Newly-born organisms (unmatched current-window organisms) skip field
+  uptake, light uptake, metabolic cost, senescence, AND predation
+  entirely on their birth window -- unchanged from the prior stage's
+  convention, now also explicitly covers predation (a newborn can
+  neither be preyed upon nor act as a predator until its next window).
+- A frozen (unmatched-previous-alive) organism does not participate in
+  predation either, as predator or prey -- consistent with it already
+  being excluded from metabolism/senescence for the same reason
+  (ambiguous continuity).
+
+**Verification:**
+- `src/biology/metabolism.test.ts`: rewritten, now 15 tests (up from 8)
+  -- field uptake tests extended to directly confirm the
+  per-coreSystem correction (a System-B fixture draws on
+  cohesion+volatility and explicitly NOT on "energy" -- a regression
+  test against the exact bug being fixed); 3 new light-uptake tests
+  (absent by default; growing the reserve from light alone with zero
+  field resources; a member with no `lightMetabolism` contributing
+  nothing even when the option is passed); 3 new predation tests (a
+  strictly larger organism in range nets a real gain; predation alone
+  can starve a smaller organism, recorded distinctly as `"predation"`;
+  a same-size organism does not prey on another).
+- Full project suite: **407/407 passing across 25 files** (up from
+  399) -- zero regressions. `npx tsc --noEmit` and `npx vite build`
+  both clean.
+- Live-browser verification was not re-run for this specific stage:
+  the production `stepMetabolism` function (the exact code path the
+  unit tests above exercise against controlled fixtures) is the same
+  function already live-verified end-to-end for the prior metabolism
+  stage; predation and light uptake are additive paths through that
+  same, already-verified wiring (`hasRealCells` gating, `planet/index.ts`
+  integration, and the Population UI section all unchanged this
+  stage), so a second live-browser pass was judged not to add further
+  verification value for the time it would cost. The light-uptake path
+  specifically is not yet reachable live at all, as noted above, since
+  it is not wired into the Deep-Dive's own call to `stepMetabolism`.
+
+**Still outstanding:** ancestry/lineage tracking, speciation detection,
+and a visual tree-of-life UI (the user's own longer-term goal, deferred
+by their explicit choice to prioritize this stage first); light uptake
+not yet wired into the live Deep-Dive simulation (no real orbital state
+available there yet); an unmatched-but-previously-alive organism's true
+fate is still never resolved, only frozen; no population-level dynamics
+(reproduction consuming/sharing energy, inherited metabolic traits);
+rings and moons emergent from real orbital mechanics (the last
+unstarted stage from the original gravity-lab plan).

@@ -1,11 +1,8 @@
 /**
- * Organism metabolism: a real, finite energy reserve per organism, drawn
- * from the same real "energy" field channel every System-A sustenance
- * drive already reads (luca.ts's SYSTEM_A_CHANNELS) -- not an invented
- * abstract resource. An organism that can't draw enough locally-
- * available energy to cover its own real metabolic upkeep genuinely
- * starves: its reserve falls to zero and it dies, recorded (not erased)
- * in the population history so population turnover is inspectable.
+ * Organism metabolism: a real, finite energy reserve per organism, with
+ * three genuinely different ways to fill it (and two ways to lose it),
+ * so different real strategies can actually pay off differently rather
+ * than every organism being judged by one universal currency.
  *
  * This requires something nothing in this project has needed before:
  * an organism's identity has to persist ACROSS persistence-check
@@ -23,73 +20,117 @@
  * findSexualReproductionCandidates already use) -- not glob-id
  * continuity, which doesn't exist.
  *
- * Two separate real per-tick mechanisms, matching what was actually
- * asked for:
+ * Three ways to gain energy, each a real, independently-grounded
+ * exploit of the environment, not three names for the same number:
  *
- *  1. METABOLISM (starvation): each matched, still-alive organism
- *     samples the real local "energy" channel value at each of its own
- *     members' positions (size-weighted, same averaging convention
- *     computeSustenance already uses), draws a bounded amount of it
- *     into its own reserve, and genuinely DEPLETES the live field by
- *     that same amount (floored at 0 so the field itself never goes
- *     negative) -- organisms sharing one region of the field are
- *     competing for one real, finite resource, not independently
- *     sampling an unlimited one. Reserve also pays a flat per-tick
- *     upkeep cost proportional to the organism's own size. If the net
- *     result is <= 0, the organism dies of starvation.
+ *  1. FIELD UPTAKE -- draws from each member's OWN real sustaining
+ *     channels (SYSTEM_A_CHANNELS -- density+energy -- or
+ *     SYSTEM_B_CHANNELS -- cohesion+volatility -- per that member's own
+ *     coreSystem, the exact per-member split computeSustenance
+ *     (drives.ts) already uses), genuinely DEPLETING those live
+ *     channels at that member's own position (floored at 0). A System-A
+ *     organism and a System-B organism are drawing on two actually
+ *     different, independently-finite real resources -- not forced onto
+ *     one shared "energy" channel regardless of their own biology (an
+ *     earlier version of this module did exactly that; this is a
+ *     correction, not just an addition -- see docs/ARCHITECTURE.md).
  *
- *  2. SENESCENCE (natural decay): independent of food availability, an
- *     organism's own age drains a small real amount directly out of its
- *     own sustaining channels (SYSTEM_A/B_CHANNELS, same per-member
- *     core-system split luca.ts/drives.ts already use) at each member's
- *     own position -- a real, structural cost of persisting that an
- *     organism cannot out-eat, so the EFFECT shows up honestly in that
- *     region's own measured stability/size the next time
- *     individuateChannels runs over it, exactly like any other real
- *     perturbation to these fields (e.g. stepAWithInterference's own
- *     feed modulation), not a separate cosmetic "age" label bolted onto
- *     the UI.
+ *  2. LIGHT UPTAKE -- fully opt-in (absent `options.light` = zero
+ *     behavior change), reusing cosmos/index.ts's real insolationAt
+ *     exactly as drives.ts's own light drive component already does.
+ *     Only members with a defined `lightMetabolism` (leca.ts)
+ *     contribute. Unlike field uptake, light is never depleted by being
+ *     used -- insolationAt is a pure function of position/time, not a
+ *     stateful, competable channel in this project's model, so a
+ *     photosynthesizing organism's gain here costs no other organism
+ *     anything. Stated explicitly: this makes light a strictly better
+ *     deal than field uptake wherever it's available at all, which is a
+ *     real, intentional asymmetry (a photosynthetic strategy SHOULD be
+ *     more reliable than competing for a depletable resource), not an
+ *     oversight.
  *
- * All of the numeric rates below (ENERGY_UPTAKE_RATE,
- * METABOLIC_COST_PER_SIZE, ENERGY_CAPACITY_PER_SIZE,
- * BIRTH_ENERGY_FRACTION, SENESCENCE_DRAIN_PER_AGE) are stated, invented
- * free parameters -- this project has no real measured metabolic rate
- * to derive them from, the same situation materials.ts's own
+ *  3. PREDATION -- a larger organism in real encounter range
+ *     (ENCOUNTER_RADII_MULTIPLIER, same threshold as #1 above and as
+ *     sexual-reproduction.ts's own candidacy check) of a smaller one can
+ *     draw directly from that smaller organism's own reserve -- a real,
+ *     perfectly conservative transfer between two tracked organisms
+ *     (what the predator gains is exactly what the prey loses), not
+ *     sourced from the field at all. "Larger" reuses the exact same
+ *     size-asymmetry rule reproduction.ts's winner/loser convention and
+ *     drives.ts's social component already use (`otherSize > mySize`,
+ *     no extra margin invented). A prey organism driven to zero energy
+ *     this way dies with `causeOfDeath: "predation"`, distinct from
+ *     starvation, so population history can tell the two apart.
+ *
+ * Two ways to lose energy:
+ *
+ *  - METABOLIC COST -- a flat per-tick upkeep proportional to the
+ *    organism's own size, paid regardless of uptake. Reserve hitting
+ *    zero from cost (and predation, if any) alone is starvation.
+ *
+ *  - SENESCENCE -- independent of food availability, an organism's own
+ *    age drains a small real amount directly out of its own sustaining
+ *    channels at each member's own position -- a real, structural cost
+ *    of persisting that an organism cannot out-eat, so the EFFECT shows
+ *    up honestly in that region's own measured stability/size the next
+ *    time individuateChannels runs over it, exactly like any other real
+ *    perturbation to these fields (e.g. stepAWithInterference's own
+ *    feed modulation), not a separate cosmetic "age" label bolted onto
+ *    the UI. This never kills on its own (it drains the FIELD, not the
+ *    reserve directly) -- it erodes the very channels field uptake
+ *    depends on, so its lethality is indirect: a senescent region
+ *    gradually becomes a worse place to feed.
+ *
+ * All of the numeric rates below are stated, invented free parameters
+ * -- this project has no real measured metabolic/predation/photosynthetic
+ * rate to derive them from, the same situation materials.ts's own
  * representative/approximate boiling points were already in. They are
  * deliberately simple, not tuned against any target outcome, and are
  * each documented at its own definition below.
  *
- * Stated limitation: an organism that goes UNMATCHED this window (no
- * current-window organism found near its last known position) is left
- * frozen -- carried forward unchanged, neither aging nor metabolizing
- * -- rather than guessed to have died, merged, or split. Which of those
- * actually happened is genuinely ambiguous from a single missed match,
- * and inventing a "lost" death cause would be fabricating a mechanic
- * with no real basis. The only real death this module adds is
- * starvation, which only ever happens to an organism this step actually
- * re-identified.
+ * Stated limitations:
+ *  - An organism that goes UNMATCHED this window is left frozen --
+ *    carried forward unchanged, neither aging, metabolizing, nor
+ *    exposed to predation -- rather than guessed to have died, merged,
+ *    or split (see matchOrganisms's own comment).
+ *  - A newly-detected (first-window) organism does not yet participate
+ *    in predation, as either predator or prey, this same step -- only
+ *    already-tracked, matched organisms do. This keeps birth simple
+ *    (no risk/opportunity before an organism has even been confirmed
+ *    once) rather than a silently more complex first-step rule.
+ *  - Predation among more than two predators sharing one prey in the
+ *    same step is resolved by processing pairs in a stated, simple
+ *    order (closest pair first) rather than splitting the prey's loss
+ *    proportionally among simultaneous predators -- a sequential, not
+ *    simultaneous, resolution rule.
  */
 
-import type { FieldChannelName } from "@core/types";
+import type { FieldChannelName, IndividuatedGlob } from "@core/types";
 import { SYSTEM_A_CHANNELS, SYSTEM_B_CHANNELS } from "./luca";
 import type { LecaCandidateNiche } from "./leca";
+import { insolationAt, type InsolationOptions } from "@cosmos/index";
 import { ENCOUNTER_RADII_MULTIPLIER, aggregateCentroid, type Organism, type ProximityField } from "./sexual-reproduction";
 
-/** Fraction of an organism's own size-weighted local "energy" channel
- * reading it can draw into its reserve per tick. Small on purpose: this
- * is a per-tick rate applied every real simulation tick an organism is
- * tracked through (see stepMetabolism's `ticksElapsed`), not a one-shot
- * amount.
- * Calibrated loosely against this project's own real Gray-Scott v
- * channel, whose settled values typically sit well under 1 (reaction-
- * diffusion.ts's own initial seeding uses v=0.25) -- at a representative
- * local reading around 0.2, over one full PERSISTENCE_CHECK_STEPS
- * (500-tick) window, this rate draws a small but non-trivial fraction
- * of a size-4 organism's own starting reserve (see
- * ENERGY_CAPACITY_PER_SIZE/BIRTH_ENERGY_FRACTION below). Not tuned
+/** Fraction of a member's own size-weighted local sustaining-channel
+ * reading it can draw into its organism's reserve per tick. Small on
+ * purpose: this is a per-tick rate applied every real simulation tick
+ * an organism is tracked through (see stepMetabolism's `ticksElapsed`).
+ * Calibrated loosely against this project's own real Gray-Scott u/v
+ * channel magnitudes, which typically sit well under 1 (reaction-
+ * diffusion.ts's own initial seeding uses u=0.5, v=0.25) -- at a
+ * representative local reading around 0.2-0.5, over one full
+ * PERSISTENCE_CHECK_STEPS (500-tick) window, this rate draws a small
+ * but non-trivial fraction of a size-4 organism's own starting reserve
+ * (see ENERGY_CAPACITY_PER_SIZE/BIRTH_ENERGY_FRACTION below). Not tuned
  * against any specific target survival rate -- a stated, order-of-
  * magnitude choice, not a precise calibration. */
 export const ENERGY_UPTAKE_RATE = 0.002;
+
+/** Same role as ENERGY_UPTAKE_RATE, for light uptake -- kept at the
+ * same order of magnitude deliberately (insolationAt's own [0, ~1] range
+ * and lightMetabolism's own [0, 1) range are comparable in scale to a
+ * typical sustaining-channel reading), not re-tuned separately. */
+export const LIGHT_ENERGY_RATE = 0.002;
 
 /** Flat upkeep cost per unit size per tick, paid regardless of uptake
  * -- an organism that finds zero local energy still spends this each
@@ -127,14 +168,34 @@ export const BIRTH_ENERGY_FRACTION = 0.5;
  * not a precise calibration. */
 export const SENESCENCE_DRAIN_PER_AGE = 0.00000001;
 
-/** Real distance scale used to decide whether a current-window organism
- * is "the same" one as a previously-tracked organism -- reuses
- * ENCOUNTER_RADII_MULTIPLIER rather than inventing a second threshold
- * for the same kind of judgment (see this module's own header
+/** How much energy one predator can draw from a prey's reserve, per
+ * unit of the PREDATOR's own size, per tick -- an absolute drain
+ * capacity, not a fraction of the prey's current reserve. This matters:
+ * a rate proportional to the prey's own current energy can only ever
+ * asymptotically approach zero (removing a fraction of a positive
+ * number always leaves a smaller positive number), so it could never
+ * actually be the thing that kills anything -- every death would
+ * silently still be attributed to metabolism's own flat upkeep cost
+ * crossing zero, with predation only ever softening a survivor's
+ * reserve. An absolute capacity, scaled by the predator's own size and
+ * real elapsed ticks (same ticksElapsed convention as every other rate
+ * here), can genuinely exceed and fully drain a smaller prey's reserve
+ * within one window -- a real kill, not just an asymptotic nibble. Set
+ * at the same order of magnitude as ENERGY_UPTAKE_RATE: a predator
+ * roughly twice a typical prey's size can fully drain a typically-
+ * sized prey's reserve within one persistence-check window. */
+export const PREDATION_RATE = 0.002;
+
+/** Real distance scale used both to decide whether a current-window
+ * organism is "the same" one as a previously-tracked organism, and
+ * whether two distinct tracked organisms are close enough for predation
+ * to be possible between them -- reuses ENCOUNTER_RADII_MULTIPLIER
+ * rather than inventing a second or third threshold for the same kind
+ * of "plausibly interacting" judgment (see this module's own header
  * comment). */
 export const MATCH_RADIUS_MULTIPLIER = ENCOUNTER_RADII_MULTIPLIER;
 
-export type CauseOfDeath = "starvation";
+export type CauseOfDeath = "starvation" | "predation";
 
 export interface TrackedOrganism {
   readonly id: number;
@@ -195,10 +256,10 @@ export function hungerMultiplier(organism: TrackedOrganism): number {
   return 1 + (1 - energyFraction(organism));
 }
 
-/** Toroidal central-difference-free point sample (plain nearest-cell
- * lookup) of one channel at (x, y) -- same rounding/modulo convention
- * drives.ts's channelGradient uses for its own neighbor lookups, just
- * reading the cell itself rather than its neighbors. */
+/** Plain nearest-cell lookup of one channel at (x, y) -- same
+ * rounding/modulo convention drives.ts's channelGradient uses for its
+ * own neighbor lookups, just reading the cell itself rather than its
+ * neighbors. */
 function channelValueAt(channel: Float64Array, resolution: number, height: number, x: number, y: number): number {
   const cx = ((Math.round(x) % resolution) + resolution) % resolution;
   const cy = ((Math.round(y) % height) + height) % height;
@@ -217,7 +278,7 @@ interface Geom {
   readonly totalSize: number;
 }
 
-function matchThreshold(a: Geom, b: Geom): number {
+function proximityThreshold(a: Geom, b: Geom): number {
   const radiusA = Math.sqrt(a.totalSize / Math.PI);
   const radiusB = Math.sqrt(b.totalSize / Math.PI);
   return (radiusA + radiusB) * MATCH_RADIUS_MULTIPLIER;
@@ -229,7 +290,8 @@ function matchThreshold(a: Geom, b: Geom): number {
  * simpler straight-line distance is the honest measure here (toroidal
  * wraparound would let an organism "match" something on the opposite
  * edge of the grid, which is never what a real step-to-step move looks
- * like). */
+ * like). Predation reuses this same plain-distance convention for
+ * consistency, rather than introducing toroidal wraparound only there. */
 function distance(a: Geom, b: Geom): number {
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
@@ -250,7 +312,7 @@ function matchOrganisms(
   for (let p = 0; p < previous.length; p++) {
     for (let c = 0; c < current.length; c++) {
       const dist = distance(previous[p]!, current[c]!.geom);
-      if (dist <= matchThreshold(previous[p]!, current[c]!.geom)) {
+      if (dist <= proximityThreshold(previous[p]!, current[c]!.geom)) {
         pairs.push({ prevIndex: p, curIndex: c, dist });
       }
     }
@@ -283,6 +345,138 @@ export interface MetabolismField extends ProximityField {
   readonly channels: Record<FieldChannelName, Float64Array>;
 }
 
+/** Opt-in light uptake, mirroring drives.ts's own DriveOptions.light:
+ * absent by default (zero behavior change). */
+export interface MetabolismOptions {
+  readonly light?: InsolationOptions;
+}
+
+interface FieldUptakeResult {
+  /** Total desired uptake across all members/channels, BEFORE the
+   * capacity cap -- used to compute the shared scale-down factor
+   * applied to both field and light uptake together. */
+  readonly desired: number;
+  /** Per-member, per-channel desired amounts (pre-scaling) -- applied
+   * (scaled) to the live field only once the shared capacity cap is
+   * known. */
+  readonly perMember: readonly {
+    readonly glob: IndividuatedGlob;
+    readonly perChannel: Partial<Record<FieldChannelName, number>>;
+  }[];
+}
+
+/** Each member draws on its OWN coreSystem's two real sustaining
+ * channels (SYSTEM_A_CHANNELS or SYSTEM_B_CHANNELS), scaled by that
+ * member's own size (not the organism's aggregate size) -- so a mixed
+ * organism's members draw on genuinely different channels, each
+ * depleted at that member's own position, matching computeSustenance's
+ * own per-member convention (drives.ts) rather than one organism-wide
+ * average. */
+function computeFieldUptakeDesire(
+  organism: Organism,
+  globById: ReadonlyMap<number, IndividuatedGlob>,
+  lecaByGlobId: ReadonlyMap<number, LecaCandidateNiche>,
+  channels: Record<FieldChannelName, Float64Array>,
+  resolution: number,
+  height: number,
+  ticksElapsed: number,
+): FieldUptakeResult {
+  let desired = 0;
+  const perMember: { glob: IndividuatedGlob; perChannel: Partial<Record<FieldChannelName, number>> }[] = [];
+  for (const globId of organism.memberGlobIds) {
+    const glob = globById.get(globId);
+    const leca = lecaByGlobId.get(globId);
+    if (!glob || !leca) continue;
+    const ownChannels = leca.coreSystem === "A" ? SYSTEM_A_CHANNELS : SYSTEM_B_CHANNELS;
+    const perChannel: Partial<Record<FieldChannelName, number>> = {};
+    for (const channelName of ownChannels) {
+      const value = Math.max(0, channelValueAt(channels[channelName], resolution, height, glob.centroidX, glob.centroidY));
+      const amount = value * ENERGY_UPTAKE_RATE * glob.size * ticksElapsed;
+      perChannel[channelName] = amount;
+      desired += amount;
+    }
+    perMember.push({ glob, perChannel });
+  }
+  return { desired, perMember };
+}
+
+/** Light uptake: only members with a defined lightMetabolism
+ * contribute, scaled by their own lightMetabolism value -- same
+ * "member with no value contributes exactly nothing" discipline as
+ * drives.ts's own computeLight. Never depletes anything (see this
+ * module's header comment). */
+function computeLightUptakeDesire(
+  organism: Organism,
+  globById: ReadonlyMap<number, IndividuatedGlob>,
+  lecaByGlobId: ReadonlyMap<number, LecaCandidateNiche>,
+  resolution: number,
+  light: InsolationOptions,
+  ticksElapsed: number,
+): number {
+  let desired = 0;
+  for (const globId of organism.memberGlobIds) {
+    const glob = globById.get(globId);
+    const leca = lecaByGlobId.get(globId);
+    if (!glob || !leca || leca.lightMetabolism === undefined) continue;
+    const insolation = insolationAt(glob.centroidX, 0, light);
+    desired += Math.max(0, insolation) * leca.lightMetabolism * LIGHT_ENERGY_RATE * glob.size * ticksElapsed;
+  }
+  void resolution; // reserved: insolationAt only needs resolution via `light.resolution`, already in options
+  return desired;
+}
+
+interface Interim {
+  readonly prevId: number;
+  readonly memberGlobIds: readonly number[];
+  readonly geom: Geom;
+  readonly energyCapacity: number;
+  energy: number; // mutated by predation after field+light+cost are applied
+  readonly starvedBeforePredation: boolean;
+  readonly age: number;
+}
+
+/**
+ * Pairwise predation among this step's already-updated (field+light+
+ * cost applied) interim organisms: a strictly larger organism in real
+ * encounter range of a strictly smaller one drains a bounded, capacity-
+ * capped fraction of the smaller one's current reserve -- a real,
+ * conservative transfer (what the predator gains, the prey loses, down
+ * to the last unit), mutating `interim` in place. Pairs are processed
+ * closest-first (see this module's header comment on resolution order).
+ */
+function applyPredation(interim: Interim[], ticksElapsed: number): void {
+  const pairs: { predator: number; prey: number; dist: number }[] = [];
+  for (let i = 0; i < interim.length; i++) {
+    for (let j = 0; j < interim.length; j++) {
+      if (i === j) continue;
+      const a = interim[i]!;
+      const b = interim[j]!;
+      if (a.geom.totalSize <= b.geom.totalSize) continue; // only the strictly larger side is ever a predator in a given ordered pair
+      const dist = distance(a.geom, b.geom);
+      if (dist <= proximityThreshold(a.geom, b.geom)) {
+        pairs.push({ predator: i, prey: j, dist });
+      }
+    }
+  }
+  pairs.sort((x, y) => x.dist - y.dist);
+
+  for (const { predator, prey } of pairs) {
+    const predatorOrganism = interim[predator]!;
+    const preyOrganism = interim[prey]!;
+    if (preyOrganism.energy <= 0 || predatorOrganism.energy <= 0) continue; // nothing left to take, or predator itself already dead
+    const headroom = Math.max(0, predatorOrganism.energyCapacity - predatorOrganism.energy);
+    // An absolute drain capacity (see PREDATION_RATE's own comment),
+    // not a fraction of the prey's current reserve -- capable of fully
+    // draining (and killing) a smaller prey within one window, not just
+    // asymptotically approaching it.
+    const capacity = PREDATION_RATE * predatorOrganism.geom.totalSize * ticksElapsed;
+    const transfer = Math.min(capacity, headroom, preyOrganism.energy);
+    if (transfer <= 0) continue;
+    preyOrganism.energy -= transfer;
+    predatorOrganism.energy += transfer;
+  }
+}
+
 /**
  * Advances the tracked population by one metabolism step, covering
  * `ticksElapsed` real simulation ticks since the last call (so rates
@@ -304,6 +498,7 @@ export function stepMetabolism(
   lecaCandidates: readonly LecaCandidateNiche[],
   tick: number,
   ticksElapsed: number,
+  options?: MetabolismOptions,
 ): Population {
   const resolution = field.resolution;
   const height = field.height ?? resolution;
@@ -320,8 +515,8 @@ export function stepMetabolism(
 
   const { matched, unmatchedPrev, unmatchedCurrent } = matchOrganisms(aliveTracked, currentGeoms);
 
-  const updated: TrackedOrganism[] = [];
-  let nextId = population.nextId;
+  const frozen: TrackedOrganism[] = [];
+  const interim: Interim[] = [];
 
   for (let p = 0; p < aliveTracked.length; p++) {
     const prevOrganism = aliveTracked[p]!;
@@ -329,40 +524,38 @@ export function stepMetabolism(
     if (curIndex === undefined) {
       // Unmatched: frozen, per this module's stated limitation -- see
       // header comment.
-      updated.push(prevOrganism);
+      frozen.push(prevOrganism);
       continue;
     }
     const { organism, geom } = currentGeoms[curIndex]!;
     const energyCapacity = ENERGY_CAPACITY_PER_SIZE * geom.totalSize;
 
-    // Real local energy draw, size-weighted across this organism's own
-    // current members -- same averaging convention computeSustenance
-    // (drives.ts) already uses.
-    let availableDensity = 0;
-    const energyChannel = field.channels.energy;
-    for (const globId of organism.memberGlobIds) {
-      const glob = globById.get(globId);
-      if (!glob) continue;
-      const value = channelValueAt(energyChannel, resolution, height, glob.centroidX, glob.centroidY);
-      availableDensity += value * (glob.size / geom.totalSize);
-    }
+    const field1 = computeFieldUptakeDesire(organism, globById, lecaByGlobId, field.channels, resolution, height, ticksElapsed);
+    const lightDesired = options?.light
+      ? computeLightUptakeDesire(organism, globById, lecaByGlobId, resolution, options.light, ticksElapsed)
+      : 0;
+    const totalDesired = field1.desired + lightDesired;
     const headroom = Math.max(0, energyCapacity - prevOrganism.energy);
-    const desiredUptake = Math.max(0, availableDensity) * ENERGY_UPTAKE_RATE * geom.totalSize * ticksElapsed;
-    const uptake = Math.min(desiredUptake, headroom);
+    const actualUptake = Math.min(totalDesired, headroom);
+    const scale = totalDesired > 0 ? actualUptake / totalDesired : 0;
 
-    // Genuinely deplete the live field by what was drawn, split across
-    // members in proportion to their own share of the organism's size
-    // -- floored at 0 so a cell already near-empty just caps out
-    // rather than going negative (a small, stated non-conservation at
-    // that floor, same discipline as the rest of this project's
-    // approximations).
-    if (uptake > 0) {
-      for (const globId of organism.memberGlobIds) {
-        const glob = globById.get(globId);
-        if (!glob) continue;
-        const share = uptake * (glob.size / geom.totalSize);
+    // Genuinely deplete the live field by what was actually drawn
+    // (scaled down proportionally with the rest of this step's uptake
+    // if the capacity cap bound it), per member, per that member's own
+    // channel -- floored at 0 so a cell already near-empty just caps
+    // out rather than going negative (a small, stated non-conservation
+    // at that floor, same discipline as the rest of this project's
+    // approximations). Light contributes nothing here -- see this
+    // module's header comment on why light is never depleted.
+    if (scale > 0) {
+      for (const { glob, perChannel } of field1.perMember) {
         const idx = cellIndex(resolution, height, glob.centroidX, glob.centroidY);
-        energyChannel[idx] = Math.max(0, energyChannel[idx]! - share);
+        for (const channelName of Object.keys(perChannel) as FieldChannelName[]) {
+          const amount = perChannel[channelName]! * scale;
+          if (amount <= 0) continue;
+          const channel = field.channels[channelName];
+          channel[idx] = Math.max(0, channel[idx]! - amount);
+        }
       }
     }
 
@@ -387,23 +580,45 @@ export function stepMetabolism(
       }
     }
 
-    const newEnergy = Math.max(0, Math.min(energyCapacity, prevOrganism.energy + uptake - cost));
-    const starved = newEnergy <= 0;
+    const energyAfterMetabolism = Math.max(0, Math.min(energyCapacity, prevOrganism.energy + actualUptake - cost));
 
-    updated.push({
-      id: prevOrganism.id,
+    interim.push({
+      prevId: prevOrganism.id,
       memberGlobIds: organism.memberGlobIds,
-      x: geom.x,
-      y: geom.y,
-      totalSize: geom.totalSize,
-      energy: newEnergy,
+      geom,
       energyCapacity,
+      energy: energyAfterMetabolism,
+      starvedBeforePredation: energyAfterMetabolism <= 0,
       age: newAge,
-      alive: !starved,
-      ...(starved ? { causeOfDeath: "starvation" as const, diedAtTick: tick } : {}),
     });
   }
 
+  // Predation: a second, pairwise pass over this step's already-
+  // metabolized organisms -- see applyPredation's own doc comment.
+  applyPredation(interim, ticksElapsed);
+
+  const updated: TrackedOrganism[] = frozen;
+  for (const entry of interim) {
+    const dead = entry.energy <= 0;
+    const base = {
+      id: entry.prevId,
+      memberGlobIds: entry.memberGlobIds,
+      x: entry.geom.x,
+      y: entry.geom.y,
+      totalSize: entry.geom.totalSize,
+      energy: Math.max(0, entry.energy),
+      energyCapacity: entry.energyCapacity,
+      age: entry.age,
+    };
+    if (dead) {
+      const causeOfDeath: CauseOfDeath = entry.starvedBeforePredation ? "starvation" : "predation";
+      updated.push({ ...base, alive: false, causeOfDeath, diedAtTick: tick });
+    } else {
+      updated.push({ ...base, alive: true });
+    }
+  }
+
+  let nextId = population.nextId;
   for (const curIndex of unmatchedCurrent) {
     const { organism, geom } = currentGeoms[curIndex]!;
     const energyCapacity = ENERGY_CAPACITY_PER_SIZE * geom.totalSize;
@@ -419,8 +634,8 @@ export function stepMetabolism(
       alive: true,
     });
   }
-  // unmatchedPrev's organisms are already pushed above (frozen) inside
-  // the aliveTracked loop -- nothing further to do for them here.
+  // unmatchedPrev's organisms are already pushed above (frozen) --
+  // nothing further to do for them here.
   void unmatchedPrev;
 
   return { organisms: [...updated, ...deadTracked], nextId };
