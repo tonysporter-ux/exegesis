@@ -87,6 +87,59 @@ A realistic accretion study would additionally require convergence tests,
 appropriate physical scales, thermodynamics, and resolved collision and
 boundary treatments.
 
+## Protocell / Emergent Organization Lab
+
+Select **Protocell Lab** for an independent, simplified mesoscopic
+experimental chemistry model. It does not change Planet Deep-Dive, its
+abstract Gray–Scott channels, or its programmed biology ladder. Neither
+this lab's enclosures nor a threshold crossing are life, reproduction,
+or a prediction of a path to LUCA.
+
+The 32×32 grid holds nonnegative, dimensionless inventories of generic
+food, amphiphile-like material, waste, and a separate energy currency.
+One unit of food plus one unit of energy can produce one unit of
+amphiphile; amphiphile slowly converts to waste. Energy used in the
+reaction is counted as consumed, not as matter. Food and energy enter,
+and waste and energy leave, through the outer edges. The accounting panel
+shows initial inventories, cumulative fluxes, consumption and balance
+errors. These are generic conserved material units, not identified
+molecules or a verified elemental/thermodynamic reaction.
+
+The amphiphile occupancy follows a conservative, bounded, discrete
+phase-field update: a double-well local potential favors two phases and
+a gradient penalty favors smooth interfaces. Seeded initial fluctuations,
+not prepainted membranes, initiate organization; stepping uses no random
+draws. Food, waste and energy diffuse across neighboring cells with
+permeability reduced by high amphiphile occupancy, but never to zero.
+This is a phenomenological phase-separating material, **not** a lipid
+bilayer, calibrated chemistry, hydrodynamics or a membrane with resolved
+surface tension. Interiors share the same grid and react locally; they
+exchange material across the leaky boundary.
+
+For inspection only, a flood fill calls a low-amphiphile region enclosed
+when it cannot reach the grid edge through cells below occupancy 0.62.
+Cell overlap tracks identities between steps; on a topological split the
+largest matching region retains its ID and another gets a parent ID.
+Merges, openings and threshold flicker can make this approximation
+ambiguous. No material is copied or offspring spawned. The phase-field
+can pinch a narrow neck in a deliberately initialized test geometry;
+spontaneous growth and division are not guaranteed and observed pockets
+can be transient. Engulfment, endosymbiosis, genetic inheritance and
+atomistic reactions are not implemented. Seven sampled seeds (1–5, 42,
+12345) produced transient pockets within 2,500 steps, not a statistical
+claim about their likelihood or stability.
+
+Use Pause/Play, Single step, seed and Restart (restart pauses), and speed
+(one to four steps per frame). Choose a species, boundary or permeability
+view and click an enclosed interior to inspect its local inventories.
+The history plot independently scales enclosure count, enclosed area,
+total amphiphile and transport; the event log records topology changes.
+Save locally uses browser storage; Export downloads a JSON snapshot and
+Import or Load local restores it paused, including identity and history.
+Runs stop at 10,000 steps. The fixed grid, four-step frame budget, bounded
+history and snapshot size keep work bounded; there is no adaptive solver
+or claim of numerical convergence.
+
 ## Project structure
 
 | Path             | Responsibility                                          |
@@ -95,6 +148,7 @@ boundary treatments.
 | `src/ias/`       | Origin-field ("big bang") generation                       |
 | `src/physics/`   | Independent dimensionless particle experiment             |
 | `src/gravity/`   | Independent Newtonian disk experiment                    |
+| `src/protocell/` | Independent phase-field chemistry experiment             |
 | `src/biology/`   | LUCA → LECA → sapience evolutionary ladder                 |
 | `src/caf/`       | Cultural Atomic Framework domains                          |
 | `src/language/`  | Native-tongue phoneme/lexicon emergence                    |

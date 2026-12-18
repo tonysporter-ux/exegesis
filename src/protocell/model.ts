@@ -47,7 +47,7 @@ const sum = (values: number[]): number => values.reduce((a, b) => a + b, 0);
 export function createLab(seed: number): Lab {
   if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) throw new Error("Seed must be an unsigned 32-bit integer.");
   const rng = createRng(seed).child("protocell-phase");
-  const lipid = Array.from({ length: CELLS }, () => 0.5 + (rng.next() - 0.5) * 0.08);
+  const lipid = Array.from({ length: CELLS }, () => 0.68 + (rng.next() - 0.5) * 0.08);
   const food = Array<number>(CELLS).fill(0.35);
   const waste = Array<number>(CELLS).fill(0);
   const energy = Array<number>(CELLS).fill(0.2);
@@ -166,7 +166,7 @@ export function stepLab(lab: Lab): void {
       for (const field of [lab.food, lab.waste, lab.energy]) {
         transport += transfer(field, i, j, 0.12 * perm * (field[i]! - field[j]!));
       }
-      const flux = 0.08 * (chemicalPotential[i]! - chemicalPotential[j]!);
+      const flux = 0.015 * (chemicalPotential[i]! - chemicalPotential[j]!);
       // Lipid occupancy is bounded by one; all transfers remain conservative.
       const bounded = Math.max(-(1 - lab.lipid[i]!), Math.min(1 - lab.lipid[j]!, flux));
       transfer(lab.lipid, i, j, bounded);

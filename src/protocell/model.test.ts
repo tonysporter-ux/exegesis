@@ -47,6 +47,49 @@ describe("protocell phase-field prototype", () => {
     expect(permeability(1, 0)).toBeGreaterThan(0);
   });
 
+  it("forms transient enclosures from seeded fluctuations without grid-scale checkerboarding", () => {
+    const lab = createLab(12345);
+    let maximum = 0;
+    for (let i = 0; i < 500; i++) {
+      stepLab(lab);
+      maximum = Math.max(maximum, lab.compartments.length);
+    }
+    expect(maximum).toBeGreaterThan(0);
+    expect(maximum).toBeLessThan(30);
+    expect(lab.lipid.some(x => x < BARRIER)).toBe(true);
+    expect(lab.lipid.some(x => x >= BARRIER)).toBe(true);
+  });
+
+  it("couples amphiphile inventory and boundary geometry to available food", () => {
+    const fed = createLab(12345);
+    const depleted = createLab(12345);
+    depleted.food.fill(0);
+    for (let i = 0; i < 500; i++) { stepLab(fed); stepLab(depleted); }
+    const lipid = (values: number[]): number => values.reduce((a, b) => a + b, 0);
+    expect(lipid(fed.lipid)).toBeGreaterThan(lipid(depleted.lipid));
+    expect(fed.lipid).not.toEqual(depleted.lipid);
+  });
+
+  it("can pinch a narrow neck through phase dynamics rather than a division timer", () => {
+    const lab = createLab(1);
+    lab.lipid = lab.lipid.map((_, i) => {
+      const x = i % SIZE;
+      const y = Math.floor(i / SIZE);
+      const interior = (x - 10) ** 2 + (y - 16) ** 2 <= 25 ||
+        (x - 22) ** 2 + (y - 16) ** 2 <= 25 ||
+        (x >= 10 && x <= 22 && y === 16);
+      return interior ? 0.08 : 0.92;
+    });
+    updateCompartments(lab);
+    expect(lab.compartments).toHaveLength(1);
+    const parent = lab.compartments[0]!.id;
+    const before = totals(lab).mass;
+    for (let i = 0; i < 26; i++) stepLab(lab);
+    expect(lab.compartments).toHaveLength(2);
+    expect(lab.compartments.some(c => c.parent === parent)).toBe(true);
+    expect(totals(lab).mass).toBeCloseTo(before + lab.massIn - lab.massOut, 8);
+  });
+
   it("tracks overlap-based separation without generating or moving inventory", () => {
     const lab = createLab(1);
     lab.lipid.fill(0);
