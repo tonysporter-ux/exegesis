@@ -87,6 +87,55 @@ A realistic accretion study would additionally require convergence tests,
 appropriate physical scales, thermodynamics, and resolved collision and
 boundary treatments.
 
+### Pause-at-contact operator workflow
+
+The Planet Chemistry lab now defaults to **Pause at contact**. Its
+existing **Legacy automatic merge** remains an explicit opt-in. The
+pause path uses the orbital integrator's one-step start/end chord and a
+swept-circle intersection to estimate the earliest contact fraction,
+then advances all bodies to just before the contact point. This avoids
+the usual end-of-tick penetration for a swept crossing, but it is a
+bounded chord approximation, not a continuous N-body solver. If a
+system is already overlapping when the pause path starts, the checkpoint
+labels that prior contact as unresolved rather than pretending it found
+the earlier event time.
+
+At contact the global integrator stops and a version-1 immutable
+checkpoint captures the tick fraction, deterministic event ID, all
+bodies' mass, position, velocity, Gray-Scott channel arrays, reaction
+parameters and preset provenance, plus contact normal, point and
+relative velocity for the queued pairs. Checkpoint state is autosaved in
+browser storage and can be exported; a bounded history of the latest 20
+events is also retained and exportable. Reloading a matching seed and
+planet-count restores a valid pending checkpoint and leaves the system
+paused. Manual stepping and play cannot advance while it is pending.
+Multiple pairs at the same earliest contact fraction are queued
+deterministically together.
+
+**Inspect event** opens a detached immutable snapshot; it does not run
+invented molecular dynamics. This prototype's stored Gray-Scott fields
+are not elemental inventories or chemical species. Three dimensions,
+species/phase inventories, density, temperature/thermodynamics, shape,
+attitude, spin, inertia, and impact environment are explicitly marked
+not modeled in the event. There are no validated shock equations or
+direct C(s) + N₂ kinetics here, so reaction products, rates, ejecta and
+thermal outcomes are unresolved. Do not interpret the existing
+dimensionless planet merge chemistry as a chemical impact model.
+
+The only available handback is an explicit **Commit unchanged, mark
+unresolved & resume**. It atomically verifies that the orbital state
+still matches the checkpoint, restores the exact distinct bodies and
+their chemistry fields, and records the event as committed once.
+Mass and orbital momentum before and after this unchanged handback are
+audited; energy is not modeled by the orbital chemistry experiment.
+Committed pairs are suppressed until they separate so the same contact
+cannot pause repeatedly. While the operator has explicitly marked the
+impact unresolved, the orbital approximation can pass through that pair.
+This is not a physically resolved stable impact state; a validated
+impact/fragmentation model is required before claiming that status. The
+legacy merge mode remains available for prior behavior but still is not
+a supported reaction or collision-physics model.
+
 ## Chemical Collision experiment
 
 The separate **Chemical Collision** view is a small, deterministic
