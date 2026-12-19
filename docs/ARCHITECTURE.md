@@ -5570,3 +5570,110 @@ species-specific resources, if that's wanted next; a genuine
 visual/screenshot check of this lab too, next time a reachable browser
 tool is available; everything listed as still outstanding in the
 entries above this one, unchanged.
+
+## Chemical Field Lab: natural limits (metabolic upkeep and starvation)
+
+Follow-up to the Chemical Field Lab entry above, prompted by the user's
+own framing: "Natural limits to cells next so they have to do
+something to continue." Before this change, a circle in that lab could
+sit forever with no receptor chord at all and never pay any price for
+it -- exploiting the field was strictly optional. This adds a real
+cost to existing, so a circle has to actually do something (grow and
+keep a receptor chord, over a cell that still has something in it) or
+face a real consequence, not just a missed opportunity.
+
+**Design, in `src/geometric/chemical-field.ts`:**
+- `UPKEEP_RATE = 0.3` -- a flat per-tick energy charge against every
+  circle, regardless of what it did that tick. Invented and tunable,
+  like every other constant in this file; deliberately kept modest
+  relative to `UPTAKE_RATE = 0.5` so one well-maintained receptor over
+  a reasonably stocked cell clears it with a small real margin, but
+  idling earns no slack.
+- `applyUpkeep(state)` debits `UPKEEP_RATE` from every circle's
+  `energy` and credits the identical amount to `state.heat` -- the
+  same ledger convention `model.ts`'s own (unexported) `spend()` uses
+  for every cost it charges, read directly from that file before
+  writing this, so `model.ts`'s own closed-ledger check
+  (`diagnostics().energyError`) keeps balancing exactly even though
+  this cost never passes through `model.ts`'s own code at all.
+- Design precedent: `src/biology/metabolism.ts`'s own header comment,
+  which describes a flat per-tick upkeep where reaching zero from cost
+  alone is starvation -- read and cited as the model for this, not
+  shared code (the two modules' data shapes are unrelated).
+- `starve(state, circle)` -- triggered the instant a circle's energy
+  goes negative from upkeep. Produces the exact same real consequence
+  `model.ts`'s own `fragment` rule produces under structural
+  load -- built from `model.ts`'s own exported helpers (`edgeCount`,
+  `emptyGraph`, `MAX_INTEGRITY`) without editing `model.ts` itself,
+  per the choice to keep this a standalone lab: every chord the circle
+  had grown is shed back to its own `reserve` (material-conserving --
+  the lost `edgeCount` is added back 1:1, nothing vanishes), its graph
+  goes empty, its integrity resets to full, and every bond naming it
+  is released from `state.bonds`.
+- The clamp: a starved circle's negative energy is absorbed into
+  `state.heat` (`state.heat += circle.energy; circle.energy = 0;`)
+  rather than silently discarded or left negative -- keeping
+  `energy(s)` exactly conserved through a starvation event too, not
+  just through ordinary upkeep.
+- Logged via a new `logStarvation()` helper under the existing
+  `"fragment"` rule label and `state.counts.fragment` counter --
+  deliberately not a new rule category, since this is stated to be,
+  and is built to be, the exact same visible consequence as a
+  structural collapse, just under a new cause (unmet upkeep instead of
+  unsupported bond load). `state.events` gets a `"starved (unmet
+  metabolic upkeep); N chords shed and all bonds released"` entry,
+  same 200-entry trim `model.ts`'s own private `event()` uses.
+
+**Wired into `chemical-field-lab.ts`:** `applyUpkeep(state)` runs every
+frame, after `exploitField`, so a circle's income (if any) is credited
+before its flat cost is charged that same tick. The diagnostics panel
+now surfaces `UPKEEP_RATE` and the shared `state.counts.fragment`
+collapse counter (structural and starved collapses aren't
+distinguished in this single counter -- both are the same rule, by
+design, so the lab doesn't claim a distinction the model doesn't
+make). The lab's own intro copy now states the mechanic in plain
+language.
+
+**Honest limitations:**
+- `state.counts.fragment` does not separate starvation-caused
+  collapses from structural-load ones; this is intentional (same rule,
+  same consequence) but means the UI can't currently answer "how many
+  circles starved specifically," only "how many collapsed, for any
+  reason."
+- No cell division, growth-from-surplus, or reproduction yet --
+  this entry only adds a downside for *not* exploiting the field, not
+  an upside for exploiting it well beyond staying alive. Still
+  outstanding, as before.
+- Live-browser verification was not attempted: no reachable browser
+  tool this turn either, stated plainly rather than left unclear, same
+  as every prior entry in this doc.
+
+**Verification:**
+- `src/geometric/chemical-field.test.ts`: 6 new tests (16/16 in this
+  file, up from 10) -- `applyUpkeep` charges every circle and credits
+  `state.heat` the identical total; a circle with enough energy keeps
+  its chords and integrity; a circle driven negative starves (chords
+  to reserve, graph emptied, integrity restored, bonds released,
+  energy clamped to exactly 0); a starvation event is logged under the
+  `"fragment"` rule and bumps `state.counts.fragment`; landing at
+  exactly 0 after upkeep does NOT starve (boundary case); a mixed
+  scatter population run through 5 ticks of upkeep keeps both
+  `energyError` and `materialError` at exactly 0 (rebaselining
+  `state.initialEnergy`/`state.initialMaterial` after manual circle
+  mutation, the same precedent the pre-existing `exploitField` ledger
+  test uses).
+- Full project suite: **506/506 passing across 37 files** (up from
+  500/37) -- zero regressions. `npx tsc --noEmit` and `npx vite build`
+  both clean.
+- One real bug was caught and fixed in the course of writing these
+  tests (not implementation code): the first starvation test assumed
+  `create(2, "cluster")` pre-forms bonds between the center circle and
+  its neighbors; it doesn't -- `create()` never forms bonds itself,
+  only a real `step()`'s own `adhere` roll does. Fixed by manually
+  pushing a bond, consistent with this project's established
+  plain-mutable-data test convention.
+
+**Still outstanding:** everything listed as still outstanding in the
+Chemical Field Lab entry above, unchanged, plus the two limitations
+named just above (no starvation-specific counter; no upside mechanic
+yet, only a downside for neglect).

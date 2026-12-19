@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { AREA_RADIUS, cellKey, create, diagnostics, energy, material, mutate, setEdge, emptyGraph } from "./model";
+import { AREA_RADIUS, cellKey, create, diagnostics, edgeCount, energy, material, mutate, setEdge, emptyGraph, MAX_INTEGRITY } from "./model";
 import {
-  AREA_RADIUS_FIELD, DIFFUSION_RATE, INITIAL_CONCENTRATION_MAX, NUM_SPECIES, RECEPTOR_PAIRS, UPTAKE_RATE,
-  createChemicalField, exploitField, stepChemicalField, totalField,
+  AREA_RADIUS_FIELD, DIFFUSION_RATE, INITIAL_CONCENTRATION_MAX, NUM_SPECIES, RECEPTOR_PAIRS, UPKEEP_RATE, UPTAKE_RATE,
+  applyUpkeep, createChemicalField, exploitField, stepChemicalField, totalField,
 } from "./chemical-field";
 
 describe("chemical field", () => {
@@ -145,5 +145,87 @@ describe("chemical field", () => {
     exploitField(state, field);
     const d = diagnostics(state);
     expect(d.energyError).toBeCloseTo(0, 6);
+  });
+});
+
+describe("natural limits: metabolic upkeep and starvation", () => {
+  it("charges every circle UPKEEP_RATE regardless of its own action, crediting state.heat the identical amount", () => {
+    const state = create(1, "cluster");
+    const energyBefore = state.circles.map((c) => c.energy);
+    const heatBefore = state.heat;
+    applyUpkeep(state);
+    state.circles.forEach((c, i) => expect(c.energy).toBeCloseTo(energyBefore[i]! - UPKEEP_RATE, 6));
+    expect(state.heat).toBeCloseTo(heatBefore + UPKEEP_RATE * state.circles.length, 6);
+  });
+
+  it("a circle with enough energy to cover upkeep keeps its chords and bonds", () => {
+    const state = create(2, "cluster");
+    const c = state.circles[0]!;
+    c.energy = 10;
+    const chordsBefore = edgeCount(c.graph);
+    applyUpkeep(state);
+    expect(edgeCount(c.graph)).toBe(chordsBefore);
+    expect(c.integrity).toBe(MAX_INTEGRITY);
+  });
+
+  it("a circle driven negative by upkeep starves: chords shed to reserve, graph emptied, integrity restored, bonds released, energy clamped to 0", () => {
+    const state = create(2, "cluster");
+    const c = state.circles[0]!;
+    c.energy = 0.1; // less than UPKEEP_RATE -- will go negative
+    c.graph = emptyGraph();
+    setEdge(c.graph, 0, 4, true);
+    setEdge(c.graph, 2, 8, true);
+    const reserveBefore = c.reserve;
+    // create() never forms bonds itself (those only arise from a real
+    // `step()`'s own adhere roll) -- push one directly, the same plain
+    // mutable-data convention model.ts's own tests use throughout.
+    const neighbor = state.circles[1]!;
+    state.bonds.push({ a: c.id, b: neighbor.id });
+
+    applyUpkeep(state);
+
+    expect(edgeCount(c.graph)).toBe(0);
+    expect(c.reserve).toBe(reserveBefore + 2);
+    expect(c.integrity).toBe(MAX_INTEGRITY);
+    expect(c.energy).toBe(0);
+    expect(state.bonds.some((b) => b.a === c.id || b.b === c.id)).toBe(false);
+  });
+
+  it("logs a starvation event under the existing 'fragment' rule and bumps its count", () => {
+    const state = create(2, "cluster");
+    const c = state.circles[0]!;
+    c.energy = 0;
+    const fragmentCountBefore = state.counts.fragment;
+    applyUpkeep(state);
+    expect(state.counts.fragment).toBe(fragmentCountBefore + 1);
+    const lastEvent = state.events[state.events.length - 1]!;
+    expect(lastEvent.rule).toBe("fragment");
+    expect(lastEvent.circle).toBe(c.id);
+    expect(lastEvent.text).toContain("starved");
+  });
+
+  it("the boundary is exact: energy landing at precisely 0 after upkeep does not starve", () => {
+    const state = create(2, "cluster");
+    const c = state.circles[0]!;
+    c.energy = UPKEEP_RATE; // lands exactly at 0, never negative
+    const chordsBefore = edgeCount(c.graph);
+    applyUpkeep(state);
+    expect(c.energy).toBe(0);
+    expect(edgeCount(c.graph)).toBe(chordsBefore); // untouched -- did not starve
+  });
+
+  it("keeps model.ts's own real energy() AND material() ledgers exactly balanced through ordinary upkeep and through a starvation event", () => {
+    const state = create(4, "scatter");
+    state.rate = 0;
+    // Force a mix: some circles will starve, some won't.
+    state.circles.forEach((c, i) => { c.energy = i % 2 === 0 ? 0.1 : 50; });
+    state.initialEnergy = energy(state);
+    state.initialMaterial = material(state);
+
+    for (let i = 0; i < 5; i++) applyUpkeep(state);
+
+    const d = diagnostics(state);
+    expect(d.energyError).toBeCloseTo(0, 6);
+    expect(d.materialError).toBeCloseTo(0, 6);
   });
 });

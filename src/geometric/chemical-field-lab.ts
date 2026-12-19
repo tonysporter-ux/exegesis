@@ -13,8 +13,8 @@ import {
   create, step, mutate, edgeList, diagnostics, bondsOf, hasEdge, type Circle, type State,
 } from "./model";
 import {
-  NUM_SPECIES, SPECIES, RECEPTOR_PAIRS, UPTAKE_RATE, INITIAL_CONCENTRATION_MAX,
-  createChemicalField, stepChemicalField, exploitField, totalField, type ChemicalField,
+  NUM_SPECIES, SPECIES, RECEPTOR_PAIRS, UPTAKE_RATE, UPKEEP_RATE, INITIAL_CONCENTRATION_MAX,
+  createChemicalField, stepChemicalField, exploitField, applyUpkeep, totalField, type ChemicalField,
 } from "./chemical-field";
 
 const app = document.querySelector<HTMLDivElement>("#app");
@@ -26,7 +26,7 @@ const SPECIES_LEGEND = SPECIES.map((name, k) => `<span style="color:${SPECIES_CO
 app.innerHTML = `<main>
   <header>
     <h1>EXEGESIS | Chemical Field Lab</h1>
-    <p>Circles from Geometric Circle Chemistry, plus a real diffusing background of ${NUM_SPECIES} chemical channels (${SPECIES_LEGEND}). A circle can only draw energy from a species if its own chord graph currently has that species' specific receptor chord grown -- which species it can exploit depends entirely on its own construction, not on anything automatic. See the labs' own README/ARCHITECTURE notes: species names and the receptor mapping are deliberately arbitrary labels, not a model of real chemistry.</p>
+    <p>Circles from Geometric Circle Chemistry, plus a real diffusing background of ${NUM_SPECIES} chemical channels (${SPECIES_LEGEND}). A circle can only draw energy from a species if its own chord graph currently has that species' specific receptor chord grown -- which species it can exploit depends entirely on its own construction, not on anything automatic. Existing is not free: every circle pays a flat metabolic upkeep every tick regardless of what it does, so a circle that never grows (and keeps) a receptor, or that drifts somewhere already drawn down, runs a deficit and eventually starves -- the same real consequence as a structural collapse (every chord shed, every bond released, reset to blank). See the labs' own README/ARCHITECTURE notes: species names and the receptor mapping are deliberately arbitrary labels, not a model of real chemistry.</p>
   </header>
   <div class="layout">
     <section class="view">
@@ -205,6 +205,8 @@ function draw(): void {
     ["Selected circle's receptors", SPECIES.filter((_, k) => hasEdge(c.graph, ...RECEPTOR_PAIRS[k]!)).join(", ") || "none"],
     ["Model energy / material error", `${d.energyError.toFixed(2)} / ${d.materialError}`],
     ["Uptake cap per circle per species per tick", String(UPTAKE_RATE)],
+    ["Metabolic upkeep per circle per tick (natural limit)", String(UPKEEP_RATE)],
+    ["Collapse events, structural or starved (shared counter)", String(state.counts.fragment)],
   ];
   stats.replaceChildren(
     ...rows.flatMap(([k, v]) => {
@@ -221,6 +223,7 @@ function advance(): void {
     step(state);
     stepChemicalField(field);
     exploitField(state, field);
+    applyUpkeep(state); // natural limit: existing is not free -- see chemical-field.ts's own header comment
     errorEl.textContent = "";
   } catch (e) {
     running = false;

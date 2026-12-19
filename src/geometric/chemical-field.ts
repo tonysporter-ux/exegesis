@@ -45,9 +45,30 @@
  * `totalField(field) + field.totalAbsorbed` (summed per species) is
  * exactly conserved from the field's initial seeding onward, up to
  * floating-point rounding -- tested directly in chemical-field.test.ts.
+ *
+ * NATURAL LIMITS (applyUpkeep/starve, below): existing is not free.
+ * Every circle pays a flat UPKEEP_RATE out of its own energy every
+ * tick, win or lose, the same real design model.ts's biology
+ * counterpart already uses for its own tracked organisms (see
+ * src/biology/metabolism.ts's own header comment: "a flat per-tick
+ * upkeep ... reaching zero from cost ... alone is starvation") --
+ * reused here as a design precedent, not literally shared code (the
+ * two modules' data models are unrelated). A circle that cannot keep
+ * its energy non-negative starves: it suffers the exact same real
+ * consequence model.ts's own `fragment` rule already applies when
+ * structural load collapses integrity (every chord shed back to
+ * reserve, graph emptied, integrity reset, every bond released) --
+ * triggered here by a different, new cause (unmet upkeep), built from
+ * model.ts's own exported helpers (`edgeCount`, `emptyGraph`,
+ * `MAX_INTEGRITY`) rather than a reimplementation of `fragment`'s
+ * internals, and without editing model.ts itself. This is the real
+ * pressure that makes exploiting the field matter: a circle that never
+ * grows (and keeps) a receptor chord, or that sits somewhere the field
+ * has already been drawn down, runs an energy deficit every tick and
+ * eventually starves back to a blank slate.
  */
 
-import { SITES, cellKey, hasEdge, inArea, type State } from "./model";
+import { SITES, cellKey, edgeCount, emptyGraph, hasEdge, inArea, MAX_INTEGRITY, type Circle, type State } from "./model";
 
 export const NUM_SPECIES = 3;
 /** Arbitrary flavor labels for the three channels -- see header comment. */
@@ -186,4 +207,63 @@ export function exploitField(state: State, field: ChemicalField): void {
       field.totalAbsorbed[k] = field.totalAbsorbed[k]! + amount;
     }
   }
+}
+
+/** Flat per-tick energy upkeep every circle pays regardless of its
+ * own action that tick -- the "natural limit" this module adds. An
+ * invented, tunable number like every other constant in this file,
+ * deliberately kept modest relative to UPTAKE_RATE: a circle holding
+ * exactly one well-maintained receptor over a reasonably stocked cell
+ * clears it with a small real margin, but gets no slack for doing
+ * nothing. */
+export const UPKEEP_RATE = 0.3;
+
+/**
+ * Charges every circle UPKEEP_RATE of energy this tick, crediting the
+ * identical amount to `state.heat` -- the same ledger convention
+ * model.ts's own (unexported) `spend()` uses for every cost it
+ * charges, so model.ts's own `energy()`/`diagnostics()` closed-ledger
+ * check keeps balancing exactly even though this cost never passes
+ * through model.ts's own code. A circle whose energy goes negative
+ * from this charge immediately starves (see `starve`, below).
+ */
+export function applyUpkeep(state: State): void {
+  for (const circle of state.circles) {
+    circle.energy -= UPKEEP_RATE;
+    state.heat += UPKEEP_RATE;
+    if (circle.energy < 0) starve(state, circle);
+  }
+}
+
+/** Same real event-log convention model.ts's own (unexported) `event`
+ * helper uses -- duplicated here for the same reason FIELD_DIRS is
+ * duplicated above: model.ts doesn't export it. Logged under the
+ * existing "fragment" rule label since it is, deliberately, the exact
+ * same visible consequence under a new real cause, not a new category
+ * of its own. */
+function logStarvation(state: State, circleId: number, chordsLost: number): void {
+  state.counts.fragment++;
+  state.events.push({ tick: state.tick, circle: circleId, rule: "fragment", text: `starved (unmet metabolic upkeep); ${chordsLost} chords shed and all bonds released` });
+  if (state.events.length > 200) state.events.shift();
+}
+
+/**
+ * The real consequence of unmet upkeep: every chord this circle had
+ * grown is shed back to its own reserve (material is conserved, same
+ * as model.ts's own `fragment` rule), its graph goes empty, its
+ * integrity resets to full, every bond naming it is released, and its
+ * energy is clamped to exactly 0 -- with the clamped (negative)
+ * remainder absorbed into `state.heat` rather than silently vanishing
+ * or silently manufacturing energy, so the closed-ledger check stays
+ * exact through a starvation event too, not just through ordinary
+ * upkeep.
+ */
+function starve(state: State, circle: Circle): void {
+  const chordsLost = edgeCount(circle.graph);
+  circle.reserve += chordsLost;
+  circle.graph = emptyGraph();
+  circle.integrity = MAX_INTEGRITY;
+  if (circle.energy < 0) { state.heat += circle.energy; circle.energy = 0; }
+  state.bonds = state.bonds.filter((b) => b.a !== circle.id && b.b !== circle.id);
+  logStarvation(state, circle.id, chordsLost);
 }
