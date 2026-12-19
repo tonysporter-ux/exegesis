@@ -308,3 +308,34 @@ describe("population/metabolism tracking is gated to real-cell rungs (leca and b
     expect(tracked.energy).toBeLessThanOrEqual(tracked.energyCapacity);
   });
 });
+
+describe("live reproduction/lineage tracking is gated to sexual-reproduction and beyond", () => {
+  it("stays unused (no pending seeds, no claimed ancestry) while biology is below sexual-reproduction", () => {
+    const sim = qualifyingSim(LIQUID_WATER);
+    expect(sim.biology.rung).toBe("luca");
+    expect(sim.lineage.pendingSeeds).toEqual([]);
+    expect(sim.population.organisms.every((o) => o.parentIds === undefined)).toBe(true);
+  });
+
+  it("once biology reaches sexual-reproduction, a further step computes real lineage state without throwing, using this exact window's own real globs/channels", () => {
+    // Same forcing convention as the leca test above -- exercising the
+    // gated wiring itself (rungAtLeast/stepLineage get called and never
+    // throw on real data), not re-testing findSexualReproductionCandidates's
+    // own criteria, which sexual-reproduction.test.ts already covers.
+    // Whether THIS particular seed/tick happens to have a real,
+    // currently-tracked encounter pair right now is a separate,
+    // valid-either-way fact (per this project's own biodiversity
+    // survey, a world with ANY sexual-reproduction candidate at all is
+    // already rare) -- not what this test is checking.
+    const sim = qualifyingSim(LIQUID_WATER);
+    sim.biology = { rung: "sexual-reproduction" };
+    expect(() => {
+      for (let i = 0; i < PERSISTENCE_CHECK_STEPS * 2; i++) {
+        stepDeepDiveSimulation(sim, { mutualCoupling: true, interferenceKind: "kill" });
+      }
+    }).not.toThrow();
+    expect(Array.isArray(sim.lineage.pendingSeeds)).toBe(true);
+    expect(typeof sim.lineage.nextSeedId).toBe("number");
+    expect(Array.isArray(sim.population.organisms)).toBe(true);
+  });
+});

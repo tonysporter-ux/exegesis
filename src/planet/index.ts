@@ -30,10 +30,11 @@ import { stepAWithInterference, individuateChannels, COUPLING_STRENGTH, PERSISTE
 import { stepAtmosphere, type AtmosphereState } from "@atmosphere/index";
 import type { FieldChannelName, IndividuatedGlob, OriginField } from "@core/types";
 import { createRng, type Seed, type RngStream } from "@core/rng";
-import { evolveOneRung, type BiologyState, type BiologicalRung } from "@biology/index";
+import { evolveOneRung, rungAtLeast, type BiologyState, type BiologicalRung } from "@biology/index";
 import { findLecaCandidateNiches } from "@biology/leca";
 import { groupIntoOrganisms } from "@biology/sexual-reproduction";
 import { stepMetabolism, EMPTY_POPULATION, type Population } from "@biology/metabolism";
+import { stepLineage, EMPTY_LINEAGE_STATE, type LineageState } from "@biology/lineage";
 
 export const HANDOFF_STORAGE_PREFIX = "exegesis:planet-handoff:";
 
@@ -213,6 +214,11 @@ export interface DeepDiveSimulation {
    * cell" to track energy/age for; a substrate or LUCA-only world has
    * no real cells yet to track. */
   population: Population;
+  /** Pending, not-yet-realized reproduction seeds (see @biology/lineage)
+   * -- starts empty and is only ever updated once `biology.rung` is
+   * "sexual-reproduction" or later, the same real gate stepLineage
+   * itself applies (see this file's own call site below). */
+  lineage: LineageState;
 }
 
 /** Whether this rung is far enough up the ladder for
@@ -259,6 +265,7 @@ export function createDeepDiveSimulation(payload: PlanetHandoffPayload): DeepDiv
     biology: { rung: "substrate" },
     rng: createRng(payload.rootSeed),
     population: EMPTY_POPULATION,
+    lineage: EMPTY_LINEAGE_STATE,
   };
 }
 
@@ -349,6 +356,24 @@ export function stepDeepDiveSimulation(sim: DeepDiveSimulation, options: DeepDiv
         sim.tick,
         PERSISTENCE_CHECK_STEPS,
       );
+      // Live reproduction/lineage tracking: only once this world's
+      // biology has reached sexual-reproduction or later (see
+      // @biology/lineage's own header comment on this gate). Reuses
+      // this exact step's own just-updated population and the same
+      // real globs/channels/lecaCandidates metabolism just used -- not
+      // a second, separately-computed field.
+      if (rungAtLeast(sim.biology.rung, "sexual-reproduction")) {
+        const result2 = stepLineage(
+          sim.population,
+          sim.lineage,
+          { resolution: sim.resolution, globs: result.globs, channels: currentChannels(sim) },
+          lecaCandidates,
+          sim.tick,
+          sim.rng,
+        );
+        sim.population = result2.population;
+        sim.lineage = result2.lineage;
+      }
     }
   }
   if (!sim.pendingSnapshot && sim.tick % PERSISTENCE_CHECK_STEPS === 0) {

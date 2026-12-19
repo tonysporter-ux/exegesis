@@ -222,6 +222,23 @@ export interface TrackedOrganism {
   readonly alive: boolean;
   readonly causeOfDeath?: CauseOfDeath;
   readonly diedAtTick?: number;
+  /** Set only by @biology/lineage's stepLineage, never by this module
+   * -- the two tracked ancestor ids a real reproduction event (see
+   * @biology/reproduction's produceOffspring) actually founded this
+   * organism from, or undefined for a root (this project never
+   * recorded a real reproduction event producing it -- either it
+   * appeared before lineage tracking applied at this world's current
+   * rung, or it's an ordinary first detection with no claimed pending
+   * seed nearby). This module always leaves it undefined on every
+   * entry it creates or carries forward; see stepLineage's own doc
+   * comment for where it's actually assigned. */
+  readonly parentIds?: readonly [number, number];
+  /** Set only by @biology/lineage, same convention as parentIds -- 0
+   * for a root organism, otherwise 1 + the larger of its two parents'
+   * own generation at the moment of birth. This module always leaves
+   * it at its default (0) on every entry it creates or carries
+   * forward. */
+  readonly generation: number;
 }
 
 export interface Population {
@@ -266,19 +283,32 @@ function channelValueAt(channel: Float64Array, resolution: number, height: numbe
   return channel[cy * resolution + cx] ?? 0;
 }
 
-function cellIndex(resolution: number, height: number, x: number, y: number): number {
+/** Exported for @biology/lineage, which needs to inject a real
+ * perturbation into the live field at a reproduction seed location
+ * using the exact same toroidal cell-indexing convention every other
+ * direct field mutation in this module already uses (field uptake
+ * depletion, senescence drain) -- not a second, separately-invented
+ * indexing rule. */
+export function cellIndex(resolution: number, height: number, x: number, y: number): number {
   const cx = ((Math.round(x) % resolution) + resolution) % resolution;
   const cy = ((Math.round(y) % height) + height) % height;
   return cy * resolution + cx;
 }
 
-interface Geom {
+export interface Geom {
   readonly x: number;
   readonly y: number;
   readonly totalSize: number;
 }
 
-function proximityThreshold(a: Geom, b: Geom): number {
+/** Exported for @biology/lineage, which needs the exact same
+ * "plausibly interacting" distance scale to decide whether two tracked
+ * organisms are close enough to found a reproduction event, and
+ * whether a freshly-detected organism is close enough to a pending
+ * reproduction seed to be recognized as its realization -- rather than
+ * inventing a second threshold for the same kind of judgment this
+ * module already makes for matching and predation. */
+export function proximityThreshold(a: Geom, b: Geom): number {
   const radiusA = Math.sqrt(a.totalSize / Math.PI);
   const radiusB = Math.sqrt(b.totalSize / Math.PI);
   return (radiusA + radiusB) * MATCH_RADIUS_MULTIPLIER;
@@ -291,8 +321,9 @@ function proximityThreshold(a: Geom, b: Geom): number {
  * wraparound would let an organism "match" something on the opposite
  * edge of the grid, which is never what a real step-to-step move looks
  * like). Predation reuses this same plain-distance convention for
- * consistency, rather than introducing toroidal wraparound only there. */
-function distance(a: Geom, b: Geom): number {
+ * consistency, rather than introducing toroidal wraparound only there.
+ * Exported for @biology/lineage for the same reason. */
+export function distance(a: Geom, b: Geom): number {
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
 
@@ -597,9 +628,11 @@ export function stepMetabolism(
   // metabolized organisms -- see applyPredation's own doc comment.
   applyPredation(interim, ticksElapsed);
 
+  const prevById = new Map(aliveTracked.map((o) => [o.id, o]));
   const updated: TrackedOrganism[] = frozen;
   for (const entry of interim) {
     const dead = entry.energy <= 0;
+    const prevOrganism = prevById.get(entry.prevId)!;
     const base = {
       id: entry.prevId,
       memberGlobIds: entry.memberGlobIds,
@@ -609,6 +642,12 @@ export function stepMetabolism(
       energy: Math.max(0, entry.energy),
       energyCapacity: entry.energyCapacity,
       age: entry.age,
+      // A continuing organism keeps its own real ancestry -- this is
+      // the SAME tracked individual as last window, not a new one, so
+      // its generation/parentIds (set once, at birth, by
+      // @biology/lineage or left as root defaults) never change here.
+      generation: prevOrganism.generation,
+      ...(prevOrganism.parentIds ? { parentIds: prevOrganism.parentIds } : {}),
     };
     if (dead) {
       const causeOfDeath: CauseOfDeath = entry.starvedBeforePredation ? "starvation" : "predation";
@@ -632,6 +671,12 @@ export function stepMetabolism(
       energyCapacity,
       age: 0,
       alive: true,
+      // A root by default -- @biology/lineage may retroactively claim
+      // this exact entry (by id, same step) if it correlates to one of
+      // its own pending reproduction seeds; stepMetabolism itself
+      // never knows about lineage (see TrackedOrganism's own doc
+      // comments).
+      generation: 0,
     });
   }
   // unmatchedPrev's organisms are already pushed above (frozen) --

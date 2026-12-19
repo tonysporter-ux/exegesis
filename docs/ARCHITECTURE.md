@@ -4845,3 +4845,217 @@ fate is still never resolved, only frozen; no population-level dynamics
 (reproduction consuming/sharing energy, inherited metabolic traits);
 rings and moons emergent from real orbital mechanics (the last
 unstarted stage from the original gravity-lab plan).
+
+## Ancestry tracking: wiring real reproduction into the live Deep-Dive
+
+The user's own stated long-term goal is "a full tree of life with
+organisms trying to exploit the environment ... in any way possible."
+Ancestry tracking is the first of the three remaining pieces toward
+that (ancestry tracking, speciation detection, a tree-of-life UI --
+offered and explicitly deferred in an earlier clarifying question).
+
+**A real, significant correction mid-stream.** This stage began by
+designing and half-building a brand-new, from-scratch reproduction
+module (`src/biology/reproduction.ts`) before discovering -- via a type
+error surfaced by `npx tsc --noEmit` after that file was already
+overwritten -- that a module of that exact name ALREADY EXISTED,
+already used by `sapience.ts` and `emergence.ts`: a complete, tested,
+documented offspring-genetics system (`produceOffspring` +
+`feedbackOffspring`, with real Mendelian-style discrete inheritance,
+mutation, core-system inheritance, and an empirically-validated
+placement rule). The accidental overwrite was caught immediately (before
+committing) via `git status`/`git checkout --`, which fully restored the
+original file with no loss. The lesson taken from this, and acted on for
+the rest of this stage: the existing machinery was read in full before
+any further code was written, and the new work was redesigned to REUSE
+it rather than duplicate it. This project's own established discipline
+("prefer reusing existing tested code over reimplementing") is exactly
+what this near-miss was a failure to follow at first, and a correction
+to follow more carefully going forward.
+
+**What already existed, and what was missing.** `reproduction.ts`'s
+`produceOffspring` only ever ran inside `sapience.ts`'s `checkSapience`
+-- a one-shot, ephemeral check against a synthetic `AugmentedField` (a
+glob list with no real reaction-diffusion chemistry behind it), run
+purely to answer "would reproduction here plausibly grow the population"
+for the sexual-reproduction -> sapience rung verdict, then thrown away.
+Nothing in this project had ever wired real reproduction into the LIVE,
+continuing Deep-Dive simulation (`planet/index.ts`) the user actually
+watches run, and nothing recorded real parent-child ancestry on a
+tracked organism (`metabolism.ts`'s `TrackedOrganism`).
+
+**New module: `src/biology/lineage.ts`.** This is what actually closes
+that gap, built to reuse `produceOffspring` rather than re-deriving a
+second, simpler reproduction formula:
+
+- **Gate** (stated, not derived): live reproduction only runs once a
+  world's biology has reached "sexual-reproduction" or later
+  (`rungAtLeast`, a small new ordering helper added to
+  `@biology/index`). This was one of two options offered in a
+  clarifying question; the user's own answer ("Look at the new labs")
+  didn't resolve it directly, so the recommended default was taken up
+  and stated plainly here rather than silently assumed -- it reuses
+  this project's existing encounter-based rung logic
+  (`findSexualReproductionCandidates`) instead of inventing a second,
+  unrelated rule for the pre-rung period.
+- **Trigger** (also stated, also the taken-up recommended default): a
+  deterministic energy-surplus threshold
+  (`REPRODUCTION_SURPLUS_FRACTION = 0.8`), not a random roll. Only a
+  currently-tracked, alive, LIVE-THIS-WINDOW organism (frozen/unmatched
+  organisms are excluded, same discipline as predation) with real
+  energy at or above that fraction of its own capacity is eligible.
+  Each qualifying parent pays a real cost
+  (`REPRODUCTION_COST_FRACTION = 0.3` of its own capacity, debited from
+  its actual reserve) -- separate from, and not funding, the field seed
+  below.
+- **Genetics mode, a deliberate choice distinct from sapience.ts's own**:
+  this module always calls `produceOffspring` with
+  `genetics: { inheritance: "discrete" }`. `sapience.ts` leaves genetics
+  off because its own survey found it doesn't help population growth --
+  a different question. This module's question is whether lineages can
+  meaningfully DIVERGE over generations, which only "discrete"
+  (Mendelian-style, variance-preserving) inheritance supports --
+  `reproduction.ts`'s own header comment is explicit that "blend" mode
+  structurally erodes population variance generation over generation.
+- **No entity is ever fabricated.** Every entity this project tracks
+  comes from `individuateChannels`'s own real detection of existing
+  field structure -- so a qualifying reproduction event does NOT call
+  `feedbackOffspring` (which appends a synthetic glob to an
+  `AugmentedField` with no real chemistry -- fine for `checkSapience`'s
+  ephemeral check, but meaningless in the live sim, where the next
+  persistence window's real `individuateChannels` call only ever sees
+  the REAL Gray-Scott channels and would simply never notice a
+  synthetic glob). Instead: `produceOffspring`'s real, genetically-
+  inherited descriptor (`x`, `y`, `size`, `coreSystem`, ... --
+  `placement: "offset-past-winner"`, reusing sapience.ts's own
+  empirically-validated finding that "midpoint" placement collapses
+  90%+ of offspring straight back into one of their own parents) is
+  used to inject a real perturbation into the LIVE field, at the
+  offspring's own real position, within its own real inherited
+  coreSystem's two sustaining channels, scaled by its own real
+  inherited `size` trait. Whether anything actually grows there,
+  survives this project's own persistence check, and gets detected as a
+  genuinely new organism next window is NOT guaranteed -- a real,
+  honest possible failure, the same uncertainty every other rung
+  transition already has.
+- **Claiming**: a `PendingSeed` (parent ids, location, planted tick) is
+  kept for a bounded window (`PENDING_SEED_LIFETIME_TICKS`, three
+  persistence-check windows). Each step, every organism `stepMetabolism`
+  created fresh that exact window (`age === 0` -- the one and only
+  moment age is ever 0) is checked against every still-live pending
+  seed by real distance, claiming the closest unclaimed pair within a
+  real claim radius (reusing `ENCOUNTER_RADII_MULTIPLIER`'s own
+  "plausibly the same/related entity" scale). A claimed organism's
+  `parentIds`/`generation` (new fields on `TrackedOrganism`,
+  `metabolism.ts`) are retroactively set on that EXACT tracked entry --
+  this module amends an entry `stepMetabolism` already created, never
+  creates one itself. An unclaimed seed past its own lifetime is simply
+  dropped, with no further record -- a failed attempt, honestly
+  reported by ceasing to exist, the same way an unqualified rung
+  attempt elsewhere leaves no record beyond the world staying where it
+  was.
+- **`TrackedOrganism.generation`/`parentIds`**: `metabolism.ts` itself
+  never sets these to anything but their default (root: `generation: 0`,
+  `parentIds` undefined) -- they are owned and only ever written by
+  `lineage.ts`, documented as such directly on the field. A continuing
+  (matched) organism now explicitly carries its own `generation`/
+  `parentIds` forward unchanged across windows (a real gap this stage
+  had to close in `stepMetabolism` itself -- these fields weren't being
+  propagated at all until this stage, since they didn't exist before
+  it).
+
+**Wiring**: `planet/index.ts`'s `stepDeepDiveSimulation`, right after
+its existing `stepMetabolism` call, now also calls `stepLineage` when
+`rungAtLeast(sim.biology.rung, "sexual-reproduction")`, reusing the
+exact same real `globs`/`channels`/`lecaCandidates` this step's
+metabolism already used. New simulation state: `sim.lineage`
+(`LineageState`, starts `EMPTY_LINEAGE_STATE`).
+
+**UI** (`planet/view.ts`): the existing Population section now shows,
+per organism, its generation and parent ids when it has real recorded
+ancestry, plus a summary count of how many tracked organisms have one;
+the disclaimer paragraph was extended to describe the mechanism in
+plain language. A dedicated tree-of-life visualization remains explicitly
+future work (see "Still outstanding" below), not attempted here.
+
+**Invented/simplifying parameters stated plainly:**
+- `REPRODUCTION_SURPLUS_FRACTION = 0.8`, `REPRODUCTION_COST_FRACTION =
+  0.3` -- same reasoning as metabolism.ts's own BIRTH_ENERGY_FRACTION:
+  a parent that just qualified still has a real, positive reserve left
+  after paying (0.8 - 0.3 = 0.5).
+- `SEED_YIELD_PER_SIZE = 0.02` -- converts the offspring's real
+  genetically-inherited `size` trait into field-channel units injected
+  per cell; two never-before-connected unit systems, no real exchange
+  rate to derive this from, chosen to be comparable in order of
+  magnitude to this project's own typical channel values.
+- `SEED_RADIUS = 2` -- the seed is spread over a small disc, not a
+  single cell, since a lone-pixel perturbation is unlikely to survive
+  ordinary diffusion/decay long enough to be detected.
+- `PENDING_SEED_LIFETIME_TICKS` (3 persistence-check windows) and the
+  claim radius (reusing `ENCOUNTER_RADII_MULTIPLIER`) -- how long and
+  how close a realization must be to count.
+- Resolution order for multiple simultaneous eligible pairs: closest-
+  pair-first, each organism consumed at most once per step -- the same
+  sequential-not-simultaneous convention predation and matching already
+  use.
+
+**Stated limitations:**
+- An organism whose member glob ids don't resolve to one of this
+  window's real Organism groupings (i.e. frozen/unmatched this window)
+  is excluded from reproduction eligibility entirely, same as
+  metabolism's own predation.
+- The field seed's magnitude is governed by the offspring's inherited
+  `size` trait, not by how much energy the parents happened to pay --
+  two genuinely separate real quantities (survival cost vs. inherited
+  material), not conflated into one.
+- Inherited genetic traits (`coreSystem`, mutation flags,
+  `compatibilityAllele`, `lightMetabolism`) are NOT snapshotted onto
+  `TrackedOrganism` at this stage -- only `parentIds`/`generation` are.
+  Speciation detection (comparing lineages' actual inherited traits)
+  will need to read those traits fresh from `LecaCandidateNiche` at the
+  time, not from a stale snapshot -- deliberately left for that future
+  work rather than guessed at now.
+
+**Verification:**
+- `src/biology/lineage.test.ts`: 5 new tests against a hand-built,
+  fully controllable synthetic fixture (two real, separate
+  multicellular System-A organisms placed in real encounter range, same
+  convention as this project's other biology fixtures) -- covers a
+  qualifying event genuinely debiting both parents and planting a real
+  field perturbation; no event firing when an organism is below the
+  surplus threshold; a frozen (stale memberGlobIds) organism being
+  excluded even with surplus energy; a freshly-detected organism near a
+  pending seed being retroactively given real `parentIds`/`generation`;
+  and an unclaimed seed past its own lifetime being dropped.
+- `src/planet/index.test.ts`: 2 new tests, same forced-rung convention
+  as the existing LECA-gating tests -- lineage state stays empty/unused
+  below sexual-reproduction, and (forced to "sexual-reproduction") the
+  gated wiring computes real lineage state across real ticks without
+  throwing, on real field data.
+- Full project suite: **414/414 passing across 26 files** (up from
+  407) -- zero regressions. `npx tsc --noEmit` and `npx vite build`
+  both clean.
+- **Live-browser verification was not attempted for this stage, and
+  that is stated honestly rather than skipped silently.** This
+  project's own biodiversity survey (sapience.ts's module comment)
+  already found that across 13,500 surveyed seeds, reaching ANY
+  sexual-reproduction candidate at all is rare, and the Deep-Dive's own
+  live climb (starting at "substrate" and evolving forward tick by
+  tick) is a slower, harder path than a static origin-field snapshot --
+  the prior metabolism stage's own live verification needed an
+  empirical scan just to find a seed reaching the much easier LECA rung
+  live within a feasible tick budget. Reaching sexual-reproduction live
+  from scratch within a reasonable compute budget this session was
+  judged unlikely to succeed and not worth the time to attempt; the
+  forced-rung integration test above exercises the identical production
+  code path (`stepDeepDiveSimulation` calling `stepLineage` on real
+  field data) that live running would exercise, which was judged to
+  give the verification value that matters most here.
+
+**Still outstanding:** speciation detection (comparing inherited traits
+across lineages to recognize when two branches have diverged) and a
+dedicated tree-of-life visualization are the next two explicitly-
+deferred pieces of the user's own stated goal; an unmatched-but-
+previously-alive organism's true fate is still never resolved, only
+frozen; rings and moons emergent from real orbital mechanics (the last
+unstarted stage from the original gravity-lab plan).

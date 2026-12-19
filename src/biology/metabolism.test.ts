@@ -312,7 +312,7 @@ describe("stepMetabolism: predation", () => {
 
 describe("hungerMultiplier", () => {
   it("is 1x at full reserve and 2x at an empty reserve, linear between", () => {
-    const base = { id: 1, memberGlobIds: [1], x: 0, y: 0, totalSize: 4, age: 0, alive: true } as const;
+    const base = { id: 1, memberGlobIds: [1], x: 0, y: 0, totalSize: 4, age: 0, alive: true, generation: 0 } as const;
     expect(hungerMultiplier({ ...base, energy: 4, energyCapacity: 4 })).toBeCloseTo(1);
     expect(hungerMultiplier({ ...base, energy: 0, energyCapacity: 4 })).toBeCloseTo(2);
     expect(hungerMultiplier({ ...base, energy: 2, energyCapacity: 4 })).toBeCloseTo(1.5);

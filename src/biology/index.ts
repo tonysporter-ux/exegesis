@@ -40,6 +40,23 @@ export interface BiologyState {
   readonly rung: BiologicalRung;
 }
 
+/** The ladder's own real order -- used by @biology/lineage to gate live
+ * reproduction on "has this world's biology reached at least
+ * sexual-reproduction" without re-deriving or hardcoding a second
+ * ordering of the same five rungs this file already defines. */
+const RUNG_ORDER: readonly BiologicalRung[] = [
+  "substrate",
+  "luca",
+  "leca",
+  "multicellular",
+  "sexual-reproduction",
+  "sapience",
+];
+
+export function rungAtLeast(rung: BiologicalRung, target: BiologicalRung): boolean {
+  return RUNG_ORDER.indexOf(rung) >= RUNG_ORDER.indexOf(target);
+}
+
 export interface EvolveOptions {
   readonly originField: OriginField;
   readonly rng: RngStream;

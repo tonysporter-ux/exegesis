@@ -100,7 +100,7 @@ function runDeepDive(payloadData: NonNullable<typeof payload>): void {
           <section><h2>Biology</h2><dl id="biology"></dl></section>
           <p class="disclaimer">The real connection between this planet's own physics and its biology: the ladder below can only ever leave "substrate" if this world's real surface is, right now, genuinely liquid water (see Habitability above) -- not just whether this field's own chemistry structure happens to qualify. A lava world or a frozen world can have a perfectly qualifying field and still never produce LUCA.</p>
           <section><h2>Population (real energy &amp; age)</h2><div id="population">Not yet tracked -- begins once this world's biology reaches LECA.</div></section>
-          <p class="disclaimer">Each tracked organism draws real energy from its own sustaining channels (density+energy or cohesion+volatility, depending on its own core system) at its own location, genuinely depleting them there -- and pays a real per-tick upkeep cost regardless. A strictly larger organism in real encounter range of a smaller one can also drain the smaller one's reserve directly (predation) -- a real, conservative transfer, not sourced from the field. One with zero reserve left has died, recorded as "starvation" or "predation" depending on which actually crossed it to zero; it stays listed (not erased) so population turnover is visible. Age also drains a small, separate amount directly out of the organism's own sustaining channels every tick, independent of whether it's finding food -- real cellular wear, not food scarcity.</p>
+          <p class="disclaimer">Each tracked organism draws real energy from its own sustaining channels (density+energy or cohesion+volatility, depending on its own core system) at its own location, genuinely depleting them there -- and pays a real per-tick upkeep cost regardless. A strictly larger organism in real encounter range of a smaller one can also drain the smaller one's reserve directly (predation) -- a real, conservative transfer, not sourced from the field. One with zero reserve left has died, recorded as "starvation" or "predation" depending on which actually crossed it to zero; it stays listed (not erased) so population turnover is visible. Age also drains a small, separate amount directly out of the organism's own sustaining channels every tick, independent of whether it's finding food -- real cellular wear, not food scarcity. Once biology reaches sexual reproduction, two distinct well-fed organisms in encounter range can found real offspring (real inherited traits, a real field seed, a real paid cost) -- shown above as a generation number and parent ids once a new organism is actually detected realizing one.</p>
         </aside>
       </div>
     </main>`;
@@ -203,12 +203,16 @@ function runDeepDive(payloadData: NonNullable<typeof payload>): void {
     if (sim.population.organisms.length > 0) {
       const alive = sim.population.organisms.filter((o) => o.alive);
       const dead = sim.population.organisms.filter((o) => !o.alive);
+      const bornFromReproduction = sim.population.organisms.filter((o) => o.parentIds !== undefined).length;
       populationEl.innerHTML = `
-        <p>${alive.length} alive, ${dead.length} dead (of ${sim.population.organisms.length} ever tracked).</p>
+        <p>${alive.length} alive, ${dead.length} dead (of ${sim.population.organisms.length} ever tracked)${
+          bornFromReproduction > 0 ? `, ${bornFromReproduction} with real recorded ancestry` : ""
+        }.</p>
         <ol>${sim.population.organisms
           .map((o) => {
             const pct = Math.round((o.energy / Math.max(o.energyCapacity, 1e-9)) * 100);
-            return `<li>#${o.id}: ${o.alive ? `alive, energy ${pct}% of capacity, age ${o.age} ticks` : `dead (${o.causeOfDeath}, tick ${o.diedAtTick})`}</li>`;
+            const lineage = o.parentIds ? `, gen ${o.generation}, parents #${o.parentIds[0]}+#${o.parentIds[1]}` : "";
+            return `<li>#${o.id}: ${o.alive ? `alive, energy ${pct}% of capacity, age ${o.age} ticks${lineage}` : `dead (${o.causeOfDeath}, tick ${o.diedAtTick})${lineage}`}</li>`;
           })
           .join("")}</ol>`;
     } else if (sim.biology.rung !== "substrate" && sim.biology.rung !== "luca") {
