@@ -104,7 +104,22 @@ export const RECEPTOR_PAIRS: readonly (readonly [number, number])[] = SPECIES.ma
 
 export const AREA_RADIUS_FIELD = 6; // kept equal to model.ts's own AREA_RADIUS; not imported to avoid a silent coupling if one changes independently -- see chemical-field.test.ts's own cross-check against model.ts's real AREA_RADIUS.
 export const DIFFUSION_RATE = 0.15; // fraction of the gradient between two neighboring cells closed per tick, 0..1
-export const UPTAKE_RATE = 0.5; // max units a single circle can draw from its own cell, per species, per tick
+// Max units a single circle can draw from its own cell, per species,
+// per tick. Originally 0.5, which the header comment called "modest
+// relative to UPTAKE_RATE" for UPKEEP_RATE -- but actually running the
+// lab (see docs/ARCHITECTURE.md) showed 0.5 made the margin so thin,
+// and a grown receptor chord so quickly knocked loose by model.ts's
+// own random prune/rearrange rolls, that no circle in 100,000 ticks
+// ever climbed past ~2.6 energy from genuine sustained exploitation --
+// division was correct but dead code, never reachable without also
+// triggering on the population's own initial-energy deposit instead
+// (a different, unwanted mechanic; see DIVISION_THRESHOLD's own
+// comment). Raised to 1.5 on the same basis, not re-guessed: a scan
+// against the actual running lab (0.5, 1, 1.5, 2, 3, 4) found 1.5 is
+// the lowest value at which genuine, earned division -- from real
+// sustained field exploitation, well after the initial deposit has
+// drained -- actually occurs, confirmed by measurement, not assumed.
+export const UPTAKE_RATE = 1.5;
 export const INITIAL_CONCENTRATION_MAX = 10; // upper bound (exclusive) of each cell's real initial seeded concentration per species
 
 export type ChemicalField = {
@@ -319,22 +334,23 @@ function starve(state: State, field: ChemicalField, circle: Circle): void {
  * actually earned, which is a different mechanic entirely (a one-time
  * initial thinning, not a reward for play) and not what was asked for.
  *
- * Actually running this lab for 100,000 ticks (see
- * docs/ARCHITECTURE.md) measured the real ceiling: once the initial
- * deposit has fully drained (tick > 50), the highest energy any
- * circle reached from genuine, ongoing field exploitation alone, over
- * the entire run, was ~2.6 -- far below 6. Receptor chords are rare to
- * grow by chance and easily lost again (to a random prune/rearrange
- * roll, or to starvation), so a circle essentially never sustains
- * exploitation long enough to climb far above its own upkeep. That
- * means no number both clears the INITIAL_ENERGY floor above AND sits
- * within the genuinely-reachable range below -- there is currently no
- * value for this constant that makes division a real, earned, ongoing
- * mechanic rather than either (a) silent dead code, or (b) a fluke of
- * the starting deposit. Kept at 12 (safely above the floor, so (b)
- * cannot happen) rather than lowered into (b)'s range -- division is
- * honestly rare-to-never under the current UPKEEP_RATE/UPTAKE_RATE/
- * receptor-rarity balance, not quietly made to look functional. */
+ * At UPTAKE_RATE's original value (0.5), actually running this lab
+ * for 100,000 ticks found the real ceiling from genuine, ongoing
+ * field exploitation alone (excluding the first ~50 ticks' initial-
+ * deposit transient) was only ~2.6 -- far below 6, meaning no value
+ * here could be both a real reward and safely above the initial-
+ * deposit floor. Raising UPTAKE_RATE to 1.5 (see its own comment) was
+ * the fix, not lowering this threshold into fluke territory. Verified
+ * at that corrected UPTAKE_RATE, with this threshold left at 12:
+ * genuine, earned divisions do occur, confirmed by running the actual
+ * lab for 100,000 ticks across 3 seeds -- 3, 5 and 9 real divisions
+ * respectively, nearly all within the first ~10,000 ticks and then a
+ * stable plateau (no further divisions once empty neighboring cells
+ * and well-stocked field cells both grow scarce near the settled
+ * population), population growing from the starting 24 to 27, 29 and
+ * 33. Division is real, rare, earned, and self-limiting -- not
+ * guaranteed every run, not dead code, not a fluke of starting
+ * conditions. */
 export const DIVISION_THRESHOLD = 12;
 
 /**

@@ -5880,3 +5880,74 @@ through play rather than honestly dead code at current constants; a
 real division child, once one does occur, has never been observed
 living long enough to itself divide or starve, since none has occurred
 in any run so far.
+
+## Chemical Field Lab: making division real
+
+Direct follow-up to "Real division" -- the prior entry left division
+honestly unreachable (correct code, zero events in a 100,000-tick x
+3-seed run) rather than fake it working. This entry is the actual
+rebalance, verified the same way: by running it, not by reasoning
+about it.
+
+**What was actually keeping division unreachable, isolated by
+scanning the real mechanics with a scratch script:** a grown receptor
+chord is rare to land (model.ts's own real `grow` rule picks a
+uniformly random absent edge; only 3 of 66 possible edges are any
+species' receptor) and short-lived once grown (model.ts's own random
+`prune`/`rearrange` rolls knock a single-chord circle's only chord
+loose roughly 30% of the time per tick it's up). At the original
+`UPTAKE_RATE` (0.5), a receptor's typical ~3-tick lifespan nets only a
+small fraction of an energy unit before it's gone again -- nowhere
+near enough to ever clear a threshold safely above the ~6
+initial-deposit floor (see the prior entry).
+
+**The fix: `UPTAKE_RATE` raised from 0.5 to 1.5.** Found by scanning
+candidate values (0.5, 1, 1.5, 2, 3, 4) against the real running lab
+(step -> stepChemicalField -> exploit -> upkeep -> division, 50,000
+ticks x 3 seeds each): 0.5 and 1 never produced a division; 1.5 was
+the lowest value that reliably did, from genuine sustained
+exploitation, well after the initial-deposit transient. `UPKEEP_RATE`
+(0.3) was left untouched -- the margin a held receptor nets per tick
+was the thing that needed to grow, not the baseline cost.
+`DIVISION_THRESHOLD` was also left at 12 (unchanged): the fix was
+making the reward reachable, not making the bar lower.
+
+**Verified with the actual committed code, not the scratch scan:**
+100,000 ticks x 3 seeds. Real, earned divisions now occur -- 3, 5, and
+9 respectively, population growing from the starting 24 to 27, 29, and
+33 -- nearly all within the first ~10,000 ticks, then a stable plateau
+for the rest of each run (no further divisions once empty neighboring
+cells and well-stocked field cells both grow scarce in the settled
+population). `energy()`/`material()` stayed exactly closed throughout
+every run. This is genuinely earned, not the initial-deposit fluke
+from the prior entry's first (reverted) attempt: these divisions
+happen at scattered points across the run, well past the point where
+any circle's starting deposit could still account for them, and the
+module-level comments on `UPTAKE_RATE` and `DIVISION_THRESHOLD` were
+rewritten to state this new, measured reality plainly rather than
+leave the prior entry's "essentially unreachable" conclusion stale and
+wrong.
+
+**Honest limits, still true:** division is rare (a few events per
+24-circle population per 100,000 ticks) and self-limiting by design --
+this is a working, earned mechanic, not a tuned-for-guaranteed-growth
+one. No division child, once born, has been observed surviving long
+enough to itself divide in any run so far (worth checking specifically
+if that's ever wanted). The three honest limitations named in the
+"division (the reward side)" entry above (division only transfers
+existing resources, adds no new net capacity to the system; long-run
+population dynamics beyond the observed 100,000-tick plateau are
+unobserved) still stand unchanged.
+
+**Verification:**
+- `src/geometric/chemical-field.test.ts`: all 23 tests still pass
+  unmodified at the new `UPTAKE_RATE` -- the two division tests set
+  circle energy explicitly (20, 50), well clear of the change, and the
+  module's own conservation tests are rate-agnostic by construction.
+- Full project suite: **513/513 passing across 37 files**, unchanged
+  from the prior entry -- zero regressions. `npx tsc --noEmit` and
+  `npx vite build` both clean.
+- The headless scratch run (not part of the committed suite, but the
+  actual basis for every number in this entry): 100,000 ticks x 3
+  seeds with the real committed `chemical-field.ts`/`-lab.ts` code,
+  confirming 3/5/9 real divisions and zero ledger drift.
