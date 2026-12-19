@@ -7,6 +7,8 @@ if (experiment === "gravity") {
   void import("./matrix/view");
 } else if (experiment === "geometric") {
   void import("./geometric/view");
+} else if (experiment === "internal-geometry") {
+  void import("./geometric/internal-lab");
 } else if (experiment === "chemistry") {
   void import("./chemistry/view");
 } else if (experiment === "planet") {
