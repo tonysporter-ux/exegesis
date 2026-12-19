@@ -87,6 +87,73 @@ A realistic accretion study would additionally require convergence tests,
 appropriate physical scales, thermodynamics, and resolved collision and
 boundary treatments.
 
+## Matrix Chemistry 001
+
+Open **Matrix Chemistry 001** or use `?experiment=matrix`. This is a
+separate, invented artificial-life sandbox, **not literal chemistry**.
+It does not assign organism types, organs, or a copying command. Complex
+self-replication has not been demonstrated by this v1 experiment.
+
+Enter an unsigned 32-bit seed and restart to apply it and the chosen
+starting pool. The default has a bonded 3×3 seed and 160 scattered free
+symbols; the alternative has 160 randomly scattered free symbols and no
+seed. Pause/resume, single-step, speed, selecting a symbol, and explicitly
+mutating that symbol to the next kind are available. Export saves the
+complete simulation including RNG, history and lineage candidates; import
+validates it and pauses. The same seed and sequence of actions give exactly
+the same state. Grid edges are closed and sites hold at most one symbol.
+
+There are four kinds (0–3). Their symmetric contact affinities are:
+
+```
+    0  1  2  3
+0   2  1  3  1
+1   1  3  1  2
+2   3  1  2  1
+3   1  2  1  3
+```
+
+Each tick transfers at most one unit from a finite 4,000-unit input
+reservoir to the initial 100-unit bank. Up to 96 randomly sampled
+components attempt a one-cell translation or quarter-turn; blocked moves
+do nothing, and successful moves cost one bank unit converted to heat.
+Up to 96 sampled neighbor contacts can form a bond with probability
+affinity/4, releasing that affinity into the bank; a sampled existing
+bond can break with probability 1/64 if the bank can pay its affinity.
+Up to eight sampled bonds attempt to exchange their endpoint kinds: the
+change in all bond affinities is charged or released, and a successful
+exchange also costs one unit to heat. Thus arrangement and neighboring
+bonds affect possible construction without a special replication rule.
+Mutation changes one selected kind, with the same bond-energy adjustment.
+The conserved energy is `bank + reservoir + heat - sum(bond affinities)`;
+the initial seed's bonds are included in the initial energy. The material
+invariant is the total symbol count (explicit mutation changes its kind).
+
+Connected components are computed from bonds. Inspection reports assembly
+and local (Manhattan radius two) metrics in this order: uptake (new bonds
+joining previously separate components), catalytic activity (accepted
+local exchanges), structural integrity (internal bonds per symbol), and
+transport (successful moves). Activity counters are per symbol per elapsed
+tick, not chemical rates; they are descriptive proxies, not assigned
+functional regions. A parent-child **candidate** is recorded only when an
+existing component splits into separate multi-symbol fragments. A candidate
+is discarded if either tracked component disappears. After 20 consecutive
+ticks within `max(0.1, 50% of baseline)` of each of the retained parent's
+split-time metrics, with some subsequent activity and both components still
+separate, the history notes similar activity. The child's rates use activity
+observed since detachment, not inherited pre-split counters; newly joined
+symbols' previous activity is excluded. This is not proof of offspring
+propagation or reproduction. History and candidate records are capped at
+100 each; the grid, inventory and per-tick work are bounded.
+
+Falsifiable success criteria for a future run: from a recorded seed and
+settings, a detached multi-symbol fragment must independently acquire
+material and subsequently produce another detached, independently active
+fragment, with a reproducible chain of observed bond/split events and zero
+material or energy error. Compare repeated seeded and random-pool runs,
+including an empty-resource control. A single split, similarity score, or
+visual pattern alone is not success; this prototype does not claim it.
+
 ## Project structure
 
 | Path             | Responsibility                                          |
