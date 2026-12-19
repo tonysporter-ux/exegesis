@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DIRS, EDGES, MAX_INTEGRITY, SITES, create, degree, diagnostics, directionTo, edgeIndex, edgeSites, emptyGraph, facingSite, hasEdge,
-  importSnapshot, mutate, opposite, rotateGraph, sameGraph, setEdge, step, type State,
+  importSnapshot, mutate, opposite, reservoirLeft, rotateGraph, sameGraph, setEdge, step, type State,
 } from "./model";
 
 function graph(pairs: [number, number][]): ReturnType<typeof emptyGraph> {
@@ -15,7 +15,7 @@ function pair(ga: [number, number][], gb: [number, number][]): State {
     { id: 0, q: 0, r: 0, rot: 0, graph: graph(ga), energy: 10, integrity: MAX_INTEGRITY, reserve: 2 },
     { id: 1, q: 1, r: 0, rot: 0, graph: graph(gb), energy: 10, integrity: MAX_INTEGRITY, reserve: 2 },
   ];
-  s.bonds = []; s.reservoir = 0; s.heat = 0;
+  s.bonds = []; s.rate = 0; s.heat = 0;
   s.initialEnergy = 20; s.initialMaterial = 4 + ga.length + gb.length;
   return s;
 }
@@ -127,12 +127,30 @@ describe("Geometric Circle Chemistry", () => {
         }
       }
       expect(s.tick).toBe(20000);
-      expect(s.reservoir).toBe(0);
+      expect(reservoirLeft(s)).toBe(0);
       expect(worst).toBeLessThan(50);
       const snapshot = JSON.stringify(s);
       expect(snapshot.length).toBeLessThan(100_000);
       expect(importSnapshot(snapshot)).toEqual(s);
     }
+  });
+
+  it("keeps driving the system with an unlimited reservoir and still balances the ledger", () => {
+    const open = create(2024, "cluster", { capacity: 0, rate: 2 });
+    const closed = create(2024, "cluster");
+    for (let i = 0; i < 6000; i++) { step(open); step(closed); }
+    expect(reservoirLeft(closed)).toBe(0);
+    expect(closed.injected).toBe(3000);
+    expect(reservoirLeft(open)).toBe(Infinity);
+    expect(open.injected).toBe(12000);
+    expect(diagnostics(open).energyError).toBe(0);
+    expect(diagnostics(open).materialError).toBe(0);
+    const late = Object.values(open.counts).reduce((a, b) => a + b, 0);
+    for (let i = 0; i < 500; i++) step(open);
+    expect(Object.values(open.counts).reduce((a, b) => a + b, 0)).toBeGreaterThan(late);
+    expect(importSnapshot(JSON.stringify(open))).toEqual(open);
+    expect(() => create(1, "cluster", { rate: -1 })).toThrow();
+    expect(() => create(1, "cluster", { capacity: 1.5 })).toThrow();
   });
 
   it("rejects malformed snapshots", () => {

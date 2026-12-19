@@ -280,8 +280,8 @@ seven-circle cluster or 24 scattered circles; each gets a random motif
 (star, triangle, square, hexagon or four asymmetric chords) at a random
 rotation.
 
-Every tick first moves up to 2 units from a finite 3,000-unit input
-reservoir into one random circle, then evaluates one universal local
+Every tick first moves `rate` units (default 2) from the input reservoir
+into one random circle, then evaluates one universal local
 rulebook against an immutable copy of the previous state, resolving
 proposals in fixed id order:
 
@@ -302,8 +302,13 @@ proposals in fixed id order:
   by the smallest multiple of 30° that aligns a chord with a neighbor.
 - **drift** — an unbonded circle moves to a free adjacent cell (1 energy).
 
-Conserved energy is `reservoir + Σ circle energy + heat`; conserved
-material is `Σ (reserve + chord count)`. The panel shows both errors, total
+The energy input is configurable on restart: **units per tick** (0–50)
+and **reservoir capacity** (default 3,000; 0 = unlimited open system).
+With the default finite budget the input runs out at tick 1,500 and the
+system then quiesces as circle energy becomes heat; set capacity to 0 to
+keep driving it indefinitely. Conserved energy is `Σ circle energy + heat
+- energy supplied so far`, which balances in both finite and unlimited
+modes; conserved material is `Σ (reserve + chord count)`. The panel shows both errors, total
 no-reaction contacts, and per-rule activation counts. Select a circle to
 see its position, rotation, ledger values, chord list, bonds (with facing
 site) and recent rule-trigger history. "Toggle chord" applies a controlled
@@ -316,9 +321,9 @@ milliseconds, how long ago the last tick advanced, and the bounded event
 history (200 entries). It distinguishes a halted simulation (a thrown
 error stops the loop and is shown in red) from a hidden browser tab
 (animation frames are suspended, so ticks pause) and from energy
-exhaustion: the 3,000-unit reservoir is empty after 1,500 ticks, after
-which remaining circle energy dissipates to heat and the picture stops
-changing even though ticks continue. Rendering is capped at 30 frames per
+exhaustion: with the default finite reservoir, input stops at tick 1,500,
+remaining circle energy dissipates to heat and the picture stops changing
+even though ticks continue. Rendering is capped at 30 frames per
 second and each frame spends at most 12 ms stepping, so the controls stay
 responsive regardless of the chosen speed. A test runs 20,000 ticks in
 both arrangements and checks conservation, bounded memory and step time.
