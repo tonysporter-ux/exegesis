@@ -5951,3 +5951,52 @@ unobserved) still stand unchanged.
   actual basis for every number in this entry): 100,000 ticks x 3
   seeds with the real committed `chemical-field.ts`/`-lab.ts` code,
   confirming 3/5/9 real divisions and zero ledger drift.
+
+## Chemical Field Lab: do division's children ever divide again? (investigation, no code change)
+
+Checked directly, as asked, rather than assumed: across the prior
+entry's runs, has any circle born from division ever itself lived to
+divide again (true multi-generational growth, not just a single wave)?
+
+**Method:** a scratch script traced parentage by diffing `state.circles`
+before/after each `attemptDivision()` call (a new id appearing is a
+child; its parent is whichever pre-existing circle's energy dropped to
+almost exactly half what it held a moment before -- division's own
+exact split makes this unambiguous) across 15 seeds x 150,000 ticks of
+the real, committed lab sequence.
+
+**Result: no, not once.** 84 total divisions across the 15 runs, 0 of
+them from a circle that was itself born via division -- every single
+parent was an original starting circle. This is not simply "too little
+data": separately tracking every child's full lifetime showed that 46
+of the 84 children (more than half) DID manage to grow and hold a real
+receptor chord at some point, several drawing genuine field income and
+climbing close to the threshold -- observed peaks up to ~10.1 against
+`DIVISION_THRESHOLD`'s 12 -- genuine near-misses, not nothing. But none
+crossed it. The other 38 children were born with `reserve = 0`
+(`Math.floor(parent.reserve / 2)` when the parent's own reserve was 0
+or 1 at the moment of division) and so could never grow any chord at
+all, by model.ts's own real `grow` rule requiring `reserve >= 1` --
+structurally stuck from birth, a real and so-far-undocumented edge
+case of the division split itself.
+
+**Why children seem to fare worse than originals is not yet pinned
+down.** A plausible but unverified hypothesis: a child is born next to
+its parent, in a patch of the field its own parent was just drawing
+down to reach the threshold in the first place, so its local
+starting concentration may be measurably below the lattice average --
+this was not directly measured and is flagged as a guess, not a
+finding. Two confirmed, measured contributors: (1) the reserve=0 edge
+case above removes close to half of all children from contention
+outright, and (2) the sample is still fairly small (46 children that
+could even try) relative to how rare a receptor-to-threshold climb
+already is for original circles.
+
+**No code changed by this investigation.** It's recorded here because
+it bears directly on `DIVISION_THRESHOLD`/`UPTAKE_RATE` tuning
+decisions and because the reserve=0 case is a real, previously
+undocumented gap in the division design worth fixing if multi-
+generational growth is wanted: e.g. guaranteeing a child reserve of at
+least 1 (at the parent's cost) rather than letting `Math.floor` zero
+it out, so every child at least has a chance rather than being born
+already structurally locked out.
