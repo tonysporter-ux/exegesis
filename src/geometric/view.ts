@@ -28,6 +28,7 @@ app.innerHTML = `
           <label for="geo-import">Import snapshot (pauses)</label><input id="geo-import" type="file" accept=".json,application/json">
           <p id="geo-error" class="error" role="status"></p>
         </section>
+        <section><h2>Run status</h2><p id="geo-status" class="hint"></p><dl id="geo-perf"></dl></section>
         <section><h2>System ledger</h2><dl id="geo-diagnostics"></dl></section>
         <section><h2>Rule activations</h2><dl id="geo-rules"></dl></section>
         <section><h2>Circle inspection</h2><div id="geo-inspection">Select a circle.</div></section>
@@ -51,6 +52,8 @@ const speed = el<HTMLInputElement>("#geo-speed");
 const play = el<HTMLButtonElement>("#geo-play");
 const error = el<HTMLParagraphElement>("#geo-error");
 const output = el<HTMLDListElement>("#geo-diagnostics");
+const status = el<HTMLParagraphElement>("#geo-status");
+const perf = el<HTMLDListElement>("#geo-perf");
 const rules = el<HTMLDListElement>("#geo-rules");
 const inspection = el<HTMLDivElement>("#geo-inspection");
 const history = el<HTMLDivElement>("#geo-history");
@@ -59,6 +62,28 @@ let selected: number | null = null;
 let running = true;
 let last: number | null = null;
 let accumulator = 0;
+let halted: string | null = null;
+let lastRender = 0;
+let lastAdvance = performance.now();
+const RENDER_INTERVAL = 1000 / 30;
+const FRAME_BUDGET_MS = 12;
+// Rolling step-time statistics so slow ticks are visible rather than guessed at.
+const perfStats = { samples: 0, totalMs: 0, maxMs: 0, recent: [] as number[] };
+
+function timedStep(): boolean {
+  const t0 = performance.now();
+  try { step(state); } catch (err) {
+    halted = `Simulation halted at tick ${state.tick + 1}: ${err instanceof Error ? err.message : String(err)}`;
+    setRunning(false);
+    return false;
+  }
+  const ms = performance.now() - t0;
+  perfStats.samples++; perfStats.totalMs += ms; perfStats.maxMs = Math.max(perfStats.maxMs, ms);
+  perfStats.recent.push(ms); if (perfStats.recent.length > 120) perfStats.recent.shift();
+  lastAdvance = performance.now();
+  return true;
+}
+function resetPerf(): void { perfStats.samples = 0; perfStats.totalMs = 0; perfStats.maxMs = 0; perfStats.recent.length = 0; halted = null; lastAdvance = performance.now(); }
 
 const SQRT3 = Math.sqrt(3);
 const SIZE = Math.min(canvas.width / (3 * AREA_RADIUS + 2.5), canvas.height / (SQRT3 * (2 * AREA_RADIUS + 1.5)));
@@ -130,6 +155,21 @@ function render(): void {
     ["Contacts with no reaction", state.nullContacts],
   ]);
   describe(rules, RULES.map(r => [r, state.counts[r]]));
+  const circleEnergy = state.circles.reduce((t, c) => t + c.energy, 0);
+  const recent = perfStats.recent.length ? perfStats.recent.reduce((a, b) => a + b, 0) / perfStats.recent.length : 0;
+  const sinceAdvance = Math.round(performance.now() - lastAdvance);
+  status.textContent = halted ? halted
+    : !running ? "Paused."
+    : document.hidden ? "Browser tab hidden: animation frames are suspended, so ticks pause until the tab is visible again."
+    : state.reservoir === 0 && circleEnergy === 0 ? "Running, but energy is exhausted (input reservoir and all circles at 0). Ticks advance; no rule can fire until energy is added by restart or import."
+    : state.reservoir === 0 ? "Running on residual energy only: input reservoir is empty, remaining circle energy will dissipate to heat."
+    : "Running.";
+  status.style.color = halted ? "#ffb7a9" : "";
+  describe(perf, [
+    ["Step time: recent avg / overall avg / worst (ms)", `${recent.toFixed(3)} / ${(perfStats.samples ? perfStats.totalMs / perfStats.samples : 0).toFixed(3)} / ${perfStats.maxMs.toFixed(2)}`],
+    ["Last tick advanced", running ? `${sinceAdvance} ms ago` : "paused"],
+    ["Bounded history / events kept", `${state.events.length} / 200`],
+  ]);
   const c = selected === null ? undefined : byId.get(selected);
   if (!c) { inspection.textContent = "Select a circle."; history.textContent = "Select a circle."; return; }
   const chords = edgeList(c.graph).map(([a, b]) => `${a}-${b}`).join(", ") || "none";
@@ -143,11 +183,11 @@ function render(): void {
 }
 
 play.addEventListener("click", () => { setRunning(!running); render(); });
-el<HTMLButtonElement>("#geo-step").addEventListener("click", () => { setRunning(false); step(state); render(); });
+el<HTMLButtonElement>("#geo-step").addEventListener("click", () => { setRunning(false); timedStep(); render(); });
 el<HTMLButtonElement>("#geo-reset").addEventListener("click", () => {
   const n = Number(seed.value);
   if (seed.value.trim() === "" || !Number.isInteger(n) || n < 0 || n > 0xffffffff) { error.textContent = "Enter an integer seed from 0 to 4294967295."; return; }
-  state = create(n, start.value as StartMode); selected = null; error.textContent = "";
+  state = create(n, start.value as StartMode); selected = null; error.textContent = ""; resetPerf();
   setRunning(false); render();
 });
 speed.addEventListener("input", () => { el<HTMLSpanElement>("#geo-speed-value").textContent = speed.value; });
@@ -177,7 +217,7 @@ el<HTMLInputElement>("#geo-import").addEventListener("change", async e => {
   try {
     if (file.size > 500_000) throw new Error("Snapshot is too large.");
     state = importSnapshot(await file.text()); selected = null;
-    seed.value = String(state.seed); start.value = state.mode;
+    seed.value = String(state.seed); start.value = state.mode; resetPerf();
     setRunning(false); error.textContent = ""; render();
   } catch (err) {
     error.textContent = `Import failed: ${err instanceof Error ? err.message : "invalid snapshot"}`;
@@ -189,12 +229,18 @@ function frame(time: number): void {
     if (last !== null) accumulator += Math.min(time - last, 250);
     last = time;
     const interval = 1000 / Number(speed.value);
+    const deadline = performance.now() + FRAME_BUDGET_MS;
     let budget = 8;
-    while (accumulator >= interval && budget-- > 0) { step(state); accumulator -= interval; }
+    // Bounded by both tick count and wall time so a slow step can never freeze the tab.
+    while (accumulator >= interval && budget-- > 0 && performance.now() < deadline) {
+      if (!timedStep()) break;
+      accumulator -= interval;
+    }
     accumulator = Math.min(accumulator, interval * 8);
-    render();
   }
+  if (time - lastRender >= RENDER_INTERVAL) { lastRender = time; render(); }
   requestAnimationFrame(frame);
 }
+document.addEventListener("visibilitychange", () => { last = null; accumulator = 0; render(); });
 render();
 requestAnimationFrame(frame);

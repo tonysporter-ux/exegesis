@@ -311,6 +311,18 @@ one-chord mutation to the selected circle at the normal cost. Export writes
 the full state including the RNG; import validates and pauses. The same
 seed, arrangement and sequence of actions replay exactly.
 
+The **Run status** panel reports recent/overall/worst step time in
+milliseconds, how long ago the last tick advanced, and the bounded event
+history (200 entries). It distinguishes a halted simulation (a thrown
+error stops the loop and is shown in red) from a hidden browser tab
+(animation frames are suspended, so ticks pause) and from energy
+exhaustion: the 3,000-unit reservoir is empty after 1,500 ticks, after
+which remaining circle energy dissipates to heat and the picture stops
+changing even though ticks continue. Rendering is capped at 30 frames per
+second and each frame spends at most 12 ms stepping, so the controls stay
+responsive regardless of the chosen speed. A test runs 20,000 ticks in
+both arrangements and checks conservation, bounded memory and step time.
+
 ## Chemical Collision experiment
 
 The separate **Chemical Collision** view is a small, deterministic
