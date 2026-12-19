@@ -5059,3 +5059,144 @@ deferred pieces of the user's own stated goal; an unmatched-but-
 previously-alive organism's true fate is still never resolved, only
 frozen; rings and moons emergent from real orbital mechanics (the last
 unstarted stage from the original gravity-lab plan).
+
+## Speciation detection: recognizing real divergence within one traced family
+
+Immediately following ancestry tracking (previous entry), and immediately
+preceded in this same session by a review of four new labs (Protocell,
+Matrix Chemistry 001, Chemical Collision, Reactive Surface) that arrived
+on `main` via direct GitHub pushes while this session's own work was in
+progress -- confirmed compatible: zero shared files, zero cross-imports
+either direction, confirmed by diffing the merge against every file the
+Deep-Dive pipeline (`src/planet/`, `src/gravity/view.ts`, `src/biology/`)
+touches and finding no changes there at all.
+
+**What this entry does NOT get to assume, stated plainly before any
+design choice:** the live Deep-Dive pipeline does not actually carry a
+rich, persisted genome per organism. Re-reading `reproduction.ts` and
+`lineage.ts` (the previous entry's own work) while starting this one
+surfaced a fact worth stating out loud rather than quietly building
+around: `TrackedOrganism` only ever persists `parentIds`/`generation` --
+real ancestry bookkeeping -- never a snapshotted genotype, and
+`stepLineage` never calls `feedbackOffspring`. `produceOffspring`'s own
+real, seed-reproducible genetic draw (discrete inheritance, with its own
+`mutatedTraits`, `compatibilityAllele`, `lightMetabolism`) only ever
+decides WHAT gets seeded into the live field at conception -- it does
+not, and structurally cannot, force what the field's own real chemistry
+goes on to grow into by the time a descendant glob is actually detected.
+And of the two experimental LECA traits, only `coreSystem` is ever
+populated for a REAL, live-detected niche (`findLecaCandidateNiches`
+computes it fresh from the field's own core/shell signal, every window,
+for every candidate); `assignCompatibilityAlleles`/`assignLightMetabolism`
+are called only inside `sapience.ts`'s own ephemeral, synthetic-field
+survey, never on anything the live Deep-Dive detects. So the only real,
+continuously-remeasurable, two-valued heritable-ish signal this engine's
+live field actually produces today is `coreSystem` ("A" | "B") -- a
+coarse, binary notion of "species" by construction. That's said here
+rather than silently treated as a richer genetic distance; wiring
+`compatibilityAllele`/`lightMetabolism` into the live pipeline the way
+`coreSystem` already works is real future work, not attempted here.
+
+**Design, built around exactly that real data** (`src/biology/speciation.ts`):
+
+- Every window, for every currently-alive `TrackedOrganism`, tally its
+  OWN member niches' real, freshly-detected `coreSystem` values this
+  exact step (majority wins, ties toward "A" -- the same `coreA >=
+  coreB` convention `leca.ts` itself already uses for the identical
+  judgment). An organism with no LECA-bearing member niche this window
+  gets no measurement at all (excluded, never defaulted) -- the same
+  honesty `lineage.ts`'s own frozen-organism exclusion already
+  established.
+- "Speciation" means: two currently-alive organisms sharing a real
+  most-recent common ancestor (MRCA), found by walking `parentIds`
+  through the FULL historical population (`metabolism.ts` never evicts
+  a dead `TrackedOrganism`, so this ancestry graph is real, not
+  reconstructed), whose measured systems disagree right now. A direct
+  parent/child pair counts (the parent is its own child's MRCA). Two
+  organisms that only share a common DESCENDANT -- e.g. two originally
+  distinct-system root organisms that once interbred -- are deliberately
+  excluded: an MRCA must be a real ancestor of BOTH, which two roots can
+  never satisfy, so pre-existing founder diversity is never mistaken for
+  divergence that happened WITHIN one lineage.
+- A single matching window isn't proof -- the same persistence
+  discipline every rung transition already requires. A candidate
+  divergence between a given pair of organism ids must be observed on
+  every consecutive real tick for `SPECIATION_CONFIRMATION_STEPS`
+  (reused directly from `@ias/index`'s own `PERSISTENCE_CHECK_STEPS`,
+  not a second invented constant) before being confirmed; any
+  interruption -- either organism dying, the systems reconverging, or a
+  measurement briefly going missing -- resets that pair's streak to
+  zero rather than carrying a partial count through a gap it never
+  actually observed (covered directly by its own test).
+- Confirmed events are capped at `MAX_CONFIRMED_EVENTS` (100, the same
+  capped-log convention the newly-reviewed Protocell/Matrix labs already
+  use for their own event/candidate records) -- oldest dropped first.
+- Wired into `planet/index.ts` at the exact same gate and call site as
+  `stepLineage` (only once `rungAtLeast(sim.biology.rung,
+  "sexual-reproduction")`, reusing that step's own just-updated
+  population and the same real `lecaCandidates` lineage already used --
+  not a second, separately-computed field). `DeepDiveSimulation` gained
+  one new field, `speciation: SpeciationState`, starting empty.
+- `planet/view.ts`'s population panel now reports confirmed divergence
+  events in the same place ancestry is already shown, explicitly
+  labeled as a coarse, single-trait signal, with an honest "no confirmed
+  divergence yet" line distinguishing "no ancestry exists yet" from
+  "ancestry exists but hasn't diverged" rather than saying nothing in
+  either case.
+
+**Stated invented/free parameters:** none beyond reusing existing real
+constants (`PERSISTENCE_CHECK_STEPS` for confirmation length, the
+100-event cap already in use elsewhere) -- this module introduces no new
+free numeric parameter of its own, by design, since there's no real data
+in this project to calibrate one against.
+
+**Stated limitations:**
+- The signal compared is binary (`coreSystem` only) -- this is explicitly
+  a minimal, conservative notion of species, not a rich genetic distance.
+  A richer comparison needs `compatibilityAllele`/`lightMetabolism`
+  wired into the live pipeline first, which they currently are not.
+- Comparison is pairwise among currently-alive, currently-measured
+  organisms (O(n^2) in that count) -- fine at this project's real
+  population scale (dozens, not thousands), not engineered for more.
+- A lineage whose members never overlap in time (one branch dies out
+  before another is ever detected) can never be compared at all --
+  divergence can only be confirmed between two organisms alive
+  simultaneously, an honest consequence of comparing real present-tense
+  measurements rather than inventing a historical trait record that was
+  never actually persisted.
+
+**Verification:**
+- `src/biology/speciation.test.ts`: 7 new tests -- two unrelated roots
+  with different systems are never flagged (no shared ancestor); two
+  siblings (same two parents) with different measured systems are
+  flagged as a candidate; a direct parent/child pair correctly resolves
+  the parent as the MRCA; an organism with no LECA data this window is
+  excluded; a single window's divergence stays an unconfirmed candidate;
+  `SPECIATION_CONFIRMATION_STEPS` consecutive diverging windows produce
+  a confirmed event (and the candidate is removed, not left lingering);
+  and an interrupting window where the systems reconverge resets the
+  streak to zero rather than preserving partial progress.
+- `src/planet/index.test.ts`: both existing lineage-gating tests
+  extended with parallel speciation assertions (empty/unused below
+  sexual-reproduction; well-typed, non-throwing real state once forced
+  to sexual-reproduction and stepped) -- no new test file needed since
+  the gate and call site are identical to lineage's own.
+- Full project suite: **453/453 passing across 32 files** (up from
+  446, the count after this session's earlier lab-compatibility merge)
+  -- zero regressions. `npx tsc --noEmit` and `npx vite build` both
+  clean.
+- Live-browser verification not attempted, for the same reason stated
+  in the ancestry-tracking entry immediately above (reaching
+  sexual-reproduction live from scratch is already judged unlikely
+  within a feasible compute budget; this feature sits one layer further
+  downstream of that same rare event) -- the forced-rung integration
+  test exercises the identical production code path real running would.
+
+**Still outstanding:** a dedicated tree-of-life visualization (the
+user's own next explicitly-stated goal) is the one remaining deferred
+piece of this arc; wiring `compatibilityAllele`/`lightMetabolism` into
+the live pipeline for a richer-than-binary speciation signal is real,
+separate future work, not scheduled; an unmatched-but-previously-alive
+organism's true fate is still never resolved, only frozen; rings and
+moons emergent from real orbital mechanics remain the last unstarted
+stage from the original gravity-lab plan.

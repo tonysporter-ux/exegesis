@@ -315,6 +315,8 @@ describe("live reproduction/lineage tracking is gated to sexual-reproduction and
     expect(sim.biology.rung).toBe("luca");
     expect(sim.lineage.pendingSeeds).toEqual([]);
     expect(sim.population.organisms.every((o) => o.parentIds === undefined)).toBe(true);
+    expect(sim.speciation.candidates).toEqual([]);
+    expect(sim.speciation.confirmed).toEqual([]);
   });
 
   it("once biology reaches sexual-reproduction, a further step computes real lineage state without throwing, using this exact window's own real globs/channels", () => {
@@ -337,5 +339,12 @@ describe("live reproduction/lineage tracking is gated to sexual-reproduction and
     expect(Array.isArray(sim.lineage.pendingSeeds)).toBe(true);
     expect(typeof sim.lineage.nextSeedId).toBe("number");
     expect(Array.isArray(sim.population.organisms)).toBe(true);
+    // Same honest standard as lineage itself just above: exercising the
+    // gated wiring (stepSpeciation gets called and never throws on real
+    // data), not asserting this particular seed/tick produced a real
+    // divergence -- see @biology/speciation's own header comment on how
+    // rare real, confirmable divergence is expected to be.
+    expect(Array.isArray(sim.speciation.candidates)).toBe(true);
+    expect(Array.isArray(sim.speciation.confirmed)).toBe(true);
   });
 });

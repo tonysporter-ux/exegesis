@@ -204,6 +204,7 @@ function runDeepDive(payloadData: NonNullable<typeof payload>): void {
       const alive = sim.population.organisms.filter((o) => o.alive);
       const dead = sim.population.organisms.filter((o) => !o.alive);
       const bornFromReproduction = sim.population.organisms.filter((o) => o.parentIds !== undefined).length;
+      const confirmedSpeciation = sim.speciation.confirmed;
       populationEl.innerHTML = `
         <p>${alive.length} alive, ${dead.length} dead (of ${sim.population.organisms.length} ever tracked)${
           bornFromReproduction > 0 ? `, ${bornFromReproduction} with real recorded ancestry` : ""
@@ -214,7 +215,15 @@ function runDeepDive(payloadData: NonNullable<typeof payload>): void {
             const lineage = o.parentIds ? `, gen ${o.generation}, parents #${o.parentIds[0]}+#${o.parentIds[1]}` : "";
             return `<li>#${o.id}: ${o.alive ? `alive, energy ${pct}% of capacity, age ${o.age} ticks${lineage}` : `dead (${o.causeOfDeath}, tick ${o.diedAtTick})${lineage}`}</li>`;
           })
-          .join("")}</ol>`;
+          .join("")}</ol>${
+        confirmedSpeciation.length > 0
+          ? `<p>${confirmedSpeciation.length} confirmed real divergence event${confirmedSpeciation.length === 1 ? "" : "s"} (sustained system split within one traced family): ${confirmedSpeciation
+              .map((e) => `#${e.organismAId} (${e.systemA}) vs #${e.organismBId} (${e.systemB}), common ancestor #${e.mrcaId}`)
+              .join("; ")}.</p>`
+          : sim.population.organisms.some((o) => o.parentIds !== undefined)
+          ? `<p>No confirmed real divergence yet -- this is a coarse, single-trait (core system A/B) signal and requires a sustained split within one real traced family, not just any two distinct organisms.</p>`
+          : ""
+      }`;
     } else if (sim.biology.rung !== "substrate" && sim.biology.rung !== "luca") {
       populationEl.innerHTML = `<p>No organisms detected yet this window.</p>`;
     }

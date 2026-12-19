@@ -35,6 +35,7 @@ import { findLecaCandidateNiches } from "@biology/leca";
 import { groupIntoOrganisms } from "@biology/sexual-reproduction";
 import { stepMetabolism, EMPTY_POPULATION, type Population } from "@biology/metabolism";
 import { stepLineage, EMPTY_LINEAGE_STATE, type LineageState } from "@biology/lineage";
+import { stepSpeciation, EMPTY_SPECIATION_STATE, type SpeciationState } from "@biology/speciation";
 
 export const HANDOFF_STORAGE_PREFIX = "exegesis:planet-handoff:";
 
@@ -219,6 +220,12 @@ export interface DeepDiveSimulation {
    * "sexual-reproduction" or later, the same real gate stepLineage
    * itself applies (see this file's own call site below). */
   lineage: LineageState;
+  /** Candidate and confirmed real divergence between related, currently-
+   * living organisms (see @biology/speciation) -- starts empty and is
+   * only ever updated alongside `lineage`, the same real gate and the
+   * same reasoning: there is no real ancestry to compare divergence
+   * within before sexual-reproduction. */
+  speciation: SpeciationState;
 }
 
 /** Whether this rung is far enough up the ladder for
@@ -266,6 +273,7 @@ export function createDeepDiveSimulation(payload: PlanetHandoffPayload): DeepDiv
     rng: createRng(payload.rootSeed),
     population: EMPTY_POPULATION,
     lineage: EMPTY_LINEAGE_STATE,
+    speciation: EMPTY_SPECIATION_STATE,
   };
 }
 
@@ -373,6 +381,12 @@ export function stepDeepDiveSimulation(sim: DeepDiveSimulation, options: DeepDiv
         );
         sim.population = result2.population;
         sim.lineage = result2.lineage;
+        // Speciation: reuses this exact step's own just-updated
+        // population and the same real lecaCandidates lineage just
+        // used -- see @biology/speciation's own header comment for why
+        // this can only mean anything once real ancestry (parentIds)
+        // exists to compare divergence within.
+        sim.speciation = stepSpeciation(sim.population, lecaCandidates, sim.speciation, sim.tick);
       }
     }
   }
