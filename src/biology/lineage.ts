@@ -44,10 +44,35 @@
  * comment is explicit that "discrete" (Mendelian-style) inheritance is
  * the mode that preserves population variance across generations,
  * while "blend" structurally erodes it. Ancestry tracking (this
- * module's own immediate job) doesn't yet DO anything with the inherited
+ * module's own original job) initially did nothing with the inherited
  * traits beyond letting them exist in the real field seed -- speciation
- * detection (comparing lineages' inherited traits) is explicitly
- * future, separate work (see docs/ARCHITECTURE.md), not built here.
+ * detection (@biology/speciation) was built as explicitly future,
+ * separate work, against whatever real heritable signal happened to
+ * already exist.
+ *
+ * UPDATE, same session as speciation detection: that signal turned out
+ * to be thinner than it looked. `compatibilityAllele`/`lightMetabolism`
+ * (leca.ts) were never actually populated for anything the live
+ * Deep-Dive detects -- only `sapience.ts`'s own ephemeral, synthetic
+ * survey ever assigned them, so `coreSystem` was the ONLY real
+ * heritable-ish signal in the live field at all. This module now
+ * assigns + carries forward real `compatibilityAllele`/`lightMetabolism`
+ * values directly on `TrackedOrganism` itself (see
+ * `assignRootGenetics`/`withOrganismGenetics` below) -- deliberately
+ * NOT the globId-keyed, per-tick route `leca.ts`'s own
+ * `assignCompatibilityAlleles`/`assignLightMetabolism` were built for,
+ * because this project's live field recomputes glob ids fresh from
+ * scratch every window (no stable glob identity to key a persisted
+ * trait on at all); `TrackedOrganism.id` is this project's own already-
+ * established stable identity (the same one `parentIds`/`generation`
+ * already rely on), so that's what a real, non-fabricated persisted
+ * genotype has to be keyed on here. This is additive data only --
+ * `groupIntoOrganisms`'s own `compatibilityGate` (the behavior that
+ * actually prevents fusion on an allele mismatch, with its own
+ * documented population-level trade-offs in docs/ARCHITECTURE.md's
+ * "Allorecognition" entry) is deliberately NOT turned on by this
+ * change; that remains a separate, bigger decision about this world's
+ * actual population dynamics, left untouched here.
  *
  * Why a qualifying event does NOT directly create a TrackedOrganism:
  * every entity this project ever tracks comes from individuateChannels's
@@ -113,10 +138,18 @@ import type { FieldChannelName } from "@core/types";
 import { PERSISTENCE_CHECK_STEPS } from "@ias/index";
 import type { RngStream } from "@core/rng";
 import { SYSTEM_A_CHANNELS, SYSTEM_B_CHANNELS } from "./luca";
-import type { LecaCandidateNiche } from "./leca";
+import { assignCompatibilityAlleles, assignLightMetabolism, type LecaCandidateNiche } from "./leca";
 import { groupIntoOrganisms, findSexualReproductionCandidates, ENCOUNTER_RADII_MULTIPLIER, type SexualReproductionCandidate } from "./sexual-reproduction";
 import { produceOffspring, type ReproductionField } from "./reproduction";
 import { distance, cellIndex, type Geom, type TrackedOrganism, type Population } from "./metabolism";
+
+/** Reuses the EXACT allele-space-size (4) this project's own
+ * allorecognition/compatibility-gate survey already used (see
+ * docs/ARCHITECTURE.md's "Allorecognition" entry) -- not a freshly
+ * invented number, chosen here purely for comparability with that
+ * prior empirical finding, which is the only real precedent this
+ * project has for picking a value at all. */
+export const COMPATIBILITY_ALLELE_SPACE_SIZE = 4;
 
 /** Fraction of its own energy capacity an organism must hold to be
  * eligible to found a reproduction event -- comfortably above
@@ -183,6 +216,15 @@ export interface PendingSeed {
   readonly x: number;
   readonly y: number;
   readonly plantedAtTick: number;
+  /** The real, seed-reproducible values `produceOffspring` actually
+   * computed for this specific offspring at conception (see this
+   * module's own `withOrganismGenetics`) -- carried here so a later
+   * claim can copy the REAL inherited value onto the realized
+   * organism, rather than that organism falling through to
+   * `assignRootGenetics`'s root-style fresh hash (which would silently
+   * discard real inheritance and invent an unrelated value instead). */
+  readonly compatibilityAllele?: number;
+  readonly lightMetabolism?: number;
 }
 
 export interface LineageState {
@@ -222,6 +264,80 @@ function injectSeed(field: LineageField, x: number, y: number, channels: Readonl
       }
     }
   }
+}
+
+/** Assigns a real `compatibilityAllele` + `lightMetabolism` to every
+ * currently-root organism (`parentIds === undefined`) that doesn't
+ * already carry one -- the same deterministic (rootSeed, id) hash
+ * leca.ts's own `assignCompatibilityAlleles`/`assignLightMetabolism`
+ * already use for ORIGINAL niches, just keyed on this organism's own
+ * stable id instead of an ephemeral per-window globId (see leca.ts's
+ * own doc comments on those two fields for why a globId-keyed value
+ * would be meaningless noise once this project's live field keeps
+ * reflowing). This reuses those exact tested functions rather than
+ * reimplementing their hash -- the synthetic single-candidate array is
+ * just plumbing to feed a stable organism id through an already-tested
+ * function, not a second mixing function.
+ *
+ * Only ever touches a genuine, still-unassigned root: a claimed
+ * offspring already has both real inherited values (copied from its
+ * own PendingSeed, see the claim step above) before this ever runs, so
+ * `parentIds !== undefined` alone is enough to skip it -- this
+ * function never overwrites a real inherited value with an unrelated
+ * root-style hash. */
+function assignRootGenetics(organisms: readonly TrackedOrganism[], rootSeed: number): TrackedOrganism[] {
+  return organisms.map((organism) => {
+    if (organism.parentIds !== undefined) return organism;
+    if (organism.compatibilityAllele !== undefined && organism.lightMetabolism !== undefined) return organism;
+    const synthetic: LecaCandidateNiche = { globId: organism.id, coreSystem: "A", shellSystem: "B" };
+    // The trailing `!`s are real, not a type-system workaround: these
+    // two functions unconditionally set these fields on every
+    // candidate they return (see leca.ts) -- their shared type just
+    // keeps both fields optional because an ORIGINAL niche may or may
+    // not have gone through them yet, which doesn't apply here.
+    const compatibilityAllele: number =
+      organism.compatibilityAllele ?? assignCompatibilityAlleles([synthetic], rootSeed, COMPATIBILITY_ALLELE_SPACE_SIZE)[0]!.compatibilityAllele!;
+    const lightMetabolism: number = organism.lightMetabolism ?? assignLightMetabolism([synthetic], rootSeed)[0]!.lightMetabolism!;
+    return { ...organism, compatibilityAllele, lightMetabolism };
+  });
+}
+
+/** Overrides the two real contact niches' `compatibilityAllele`/
+ * `lightMetabolism` with each PARENT ORGANISM's own real, persisted
+ * value (see `TrackedOrganism.compatibilityAllele`/`lightMetabolism`)
+ * before handing the field's own `lecaCandidates` to `produceOffspring`
+ * -- never a per-glob invention. This matches the exact, already
+ * empirically-validated fix in docs/ARCHITECTURE.md's "Allorecognition"
+ * entry: one genotype per INDIVIDUAL (organism), applied consistently
+ * across every one of its own member niches, not a fresh independent
+ * value per glob. Both parents' own real values apply to every one of
+ * their own member globs, not only whichever specific glob happens to
+ * be the nearest contact point `produceOffspring` ends up reading from
+ * -- an organism's genotype doesn't depend on which of its cells
+ * happens to touch another organism first. Returns `lecaCandidates`
+ * itself, unmutated and uncopied, when neither parent carries either
+ * trait yet (the common case before this world's roots are first
+ * assigned), so this is a true no-op until there's real data to carry
+ * through. */
+function withOrganismGenetics(
+  lecaCandidates: readonly LecaCandidateNiche[],
+  parentA: TrackedOrganism,
+  parentB: TrackedOrganism,
+): readonly LecaCandidateNiche[] {
+  const overrides = new Map<number, Pick<LecaCandidateNiche, "compatibilityAllele" | "lightMetabolism">>();
+  for (const organism of [parentA, parentB]) {
+    if (organism.compatibilityAllele === undefined && organism.lightMetabolism === undefined) continue;
+    const override = {
+      ...(organism.compatibilityAllele !== undefined ? { compatibilityAllele: organism.compatibilityAllele } : {}),
+      ...(organism.lightMetabolism !== undefined ? { lightMetabolism: organism.lightMetabolism } : {}),
+    };
+    for (const globId of organism.memberGlobIds) overrides.set(globId, override);
+  }
+  if (overrides.size === 0) return lecaCandidates;
+  return lecaCandidates.map((c) => {
+    const override = overrides.get(c.globId);
+    return override ? { ...c, ...override } : c;
+  });
 }
 
 /**
@@ -280,8 +396,21 @@ export function stepLineage(
     const parentA = byId.get(parentAId);
     const parentB = byId.get(parentBId);
     const generation = 1 + Math.max(parentA?.generation ?? 0, parentB?.generation ?? 0);
-    return { ...organism, parentIds: claimedFrom.parentIds, generation };
+    return {
+      ...organism,
+      parentIds: claimedFrom.parentIds,
+      generation,
+      ...(claimedFrom.compatibilityAllele !== undefined ? { compatibilityAllele: claimedFrom.compatibilityAllele } : {}),
+      ...(claimedFrom.lightMetabolism !== undefined ? { lightMetabolism: claimedFrom.lightMetabolism } : {}),
+    };
   });
+
+  // Every genuine, still-unassigned root (never a claimed offspring,
+  // which already got its real inherited values just above) gets one
+  // real compatibilityAllele + lightMetabolism, same deterministic
+  // (rootSeed, own stable id) hash as leca.ts's own original-niche
+  // assignment -- see assignRootGenetics's own doc comment.
+  const genesAssigned = assignRootGenetics(claimedOrganisms, rng.seed);
 
   // Unclaimed seeds past their own lifetime are dropped -- a failed
   // attempt, honestly reported by simply ceasing to exist (see header
@@ -299,7 +428,7 @@ export function stepLineage(
   // specially flagged).
   const liveKeys = new Set(groupIntoOrganisms(field, lecaCandidates).map((o) => organismKey(o.memberGlobIds)));
   const trackedByKey = new Map<string, TrackedOrganism>();
-  for (const organism of claimedOrganisms) {
+  for (const organism of genesAssigned) {
     if (!organism.alive) continue;
     const key = organismKey(organism.memberGlobIds);
     if (liveKeys.has(key)) trackedByKey.set(key, organism);
@@ -330,17 +459,30 @@ export function stepLineage(
     energyDebits.set(parentA.id, parentA.energy - REPRODUCTION_COST_FRACTION * parentA.energyCapacity);
     energyDebits.set(parentB.id, parentB.energy - REPRODUCTION_COST_FRACTION * parentB.energyCapacity);
 
-    const offspring = produceOffspring(candidate, field, lecaCandidates, {
+    const augmentedLecaCandidates = withOrganismGenetics(lecaCandidates, parentA, parentB);
+    const offspring = produceOffspring(candidate, field, augmentedLecaCandidates, {
       placement: "offset-past-winner",
-      genetics: { rng: rng.child(`lineage-${tick}-${parentA.id}-${parentB.id}`), inheritance: "discrete" },
+      genetics: {
+        rng: rng.child(`lineage-${tick}-${parentA.id}-${parentB.id}`),
+        inheritance: "discrete",
+        compatibilityAlleleSpaceSize: COMPATIBILITY_ALLELE_SPACE_SIZE,
+      },
     });
     const ownChannels = offspring.coreSystem === "A" ? SYSTEM_A_CHANNELS : SYSTEM_B_CHANNELS;
     injectSeed(field, offspring.x, offspring.y, ownChannels, offspring.size * SEED_YIELD_PER_SIZE);
 
-    newSeeds.push({ id: nextSeedId++, parentIds: [parentA.id, parentB.id], x: offspring.x, y: offspring.y, plantedAtTick: tick });
+    newSeeds.push({
+      id: nextSeedId++,
+      parentIds: [parentA.id, parentB.id],
+      x: offspring.x,
+      y: offspring.y,
+      plantedAtTick: tick,
+      ...(offspring.compatibilityAllele !== undefined ? { compatibilityAllele: offspring.compatibilityAllele } : {}),
+      ...(offspring.lightMetabolism !== undefined ? { lightMetabolism: offspring.lightMetabolism } : {}),
+    });
   }
 
-  const finalOrganisms = claimedOrganisms.map((organism) => {
+  const finalOrganisms = genesAssigned.map((organism) => {
     const newEnergy = energyDebits.get(organism.id);
     return newEnergy === undefined ? organism : { ...organism, energy: Math.max(0, newEnergy) };
   });

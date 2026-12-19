@@ -4,31 +4,38 @@
  * parentIds/generation) have measurably diverged, rather than
  * asserting a tree-of-life shape this project hasn't actually earned.
  *
- * What's really available to compare, stated plainly: this project's
- * live Deep-Dive pipeline does NOT currently carry a rich, persisted
- * genome per organism. `TrackedOrganism` (metabolism.ts) only ever
- * records `parentIds`/`generation` -- real ancestry bookkeeping, set
- * once at birth -- never a snapshotted genotype. Every other
- * reproduction-related trait (`coreSystem`, `compatibilityAllele`,
- * `lightMetabolism`, `mutatedTraits`) is produced fresh, per
- * organism, per window, by `findLecaCandidateNiches` reading the
- * ACTUAL, currently-growing chemistry -- `produceOffspring`'s own
- * genetic draw (see @biology/lineage's `stepLineage`) only ever
- * biases WHAT gets seeded into the live field at conception; it does
- * not, and cannot, force what the field's own real chemistry goes on
- * to look like by the time it's detected as a live organism. And of
- * the two experimental LECA fields, only `coreSystem` is ever actually
- * populated by this project's live pipeline -- `compatibilityAllele`
- * and `lightMetabolism` are assigned only inside sapience.ts's
- * separate, ephemeral, synthetic-field check (`checkSapience`'s own
- * survey), never for a real glob the live Deep-Dive detects. So, as of
- * this module, the ONLY real, continuously-remeasurable, two-valued
- * heritable-ish signal this engine's live field actually produces is
- * `coreSystem` ("A" | "B") -- a coarse, binary notion of "species" by
- * construction, not a rich genetic distance. That's stated here
- * rather than dressed up as more than it is; a richer signal (wiring
- * compatibilityAllele/lightMetabolism into the live pipeline the same
- * way coreSystem already is) is real future work, not done here.
+ * What's really available to compare, stated plainly: at the time this
+ * module was first written, this project's live Deep-Dive pipeline did
+ * NOT carry a rich, persisted genome per organism -- `TrackedOrganism`
+ * (metabolism.ts) only ever recorded `parentIds`/`generation`, and
+ * `compatibilityAllele`/`lightMetabolism` (leca.ts) were assigned only
+ * inside sapience.ts's own ephemeral, synthetic-field survey, never for
+ * anything the live Deep-Dive actually detected. `coreSystem` ("A" |
+ * "B") was the one real, continuously-remeasurable heritable-ish signal
+ * available -- a coarse, binary notion of species by construction.
+ *
+ * UPDATE, same session: @biology/lineage's `stepLineage` now assigns +
+ * carries forward a real, persisted `compatibilityAllele`/
+ * `lightMetabolism` directly on `TrackedOrganism` itself (a root gets a
+ * real deterministic value, an offspring the real value
+ * `produceOffspring` actually computed for it at conception) -- so
+ * these two are now real, genuine per-organism data too, not only
+ * `coreSystem`. They're surfaced here as additional, real context on
+ * every candidate/confirmed event (see `SpeciationCandidate`/
+ * `ConfirmedSpeciationEvent` below), but deliberately NOT folded into
+ * what TRIGGERS a divergence, stated plainly rather than silently
+ * decided: unlike `coreSystem` (measured fresh from many member niches,
+ * noisy, needs sustained majority agreement to mean anything),
+ * `compatibilityAllele` is a single discrete value drawn WHOLESALE from
+ * one parent at conception -- two ordinary full siblings routinely
+ * inherit from DIFFERENT parents (the same size-weighted draw every
+ * other discrete trait uses) and so routinely carry different alleles
+ * from generation 1 with zero mutation and zero real divergence
+ * involved. Using any allele mismatch as a trigger would flag ordinary
+ * sexual-reproduction variation -- exactly what real allorecognition
+ * itself treats as same-species, same-colony diversity -- as "new
+ * species" constantly. `coreSystem` remains the sole trigger for
+ * exactly that reason.
  *
  * Given that, this module measures, every window, each currently-alive
  * TrackedOrganism's real system composition -- a straight tally of its
@@ -91,6 +98,16 @@ export interface SpeciationCandidate {
   readonly organismBId: number;
   readonly systemA: "A" | "B";
   readonly systemB: "A" | "B";
+  /** Real, persisted (not re-measured each window) context from
+   * @biology/lineage -- NOT part of what triggers this candidate, see
+   * header comment on why an allele mismatch alone isn't a meaningful
+   * divergence signal. Undefined when either organism hasn't been
+   * assigned one yet (e.g. this world's biology hasn't actually run a
+   * @biology/lineage step that reached it). */
+  readonly compatibilityAlleleA?: number;
+  readonly compatibilityAlleleB?: number;
+  readonly lightMetabolismA?: number;
+  readonly lightMetabolismB?: number;
   readonly firstObservedTick: number;
   readonly consecutiveTicks: number;
 }
@@ -101,6 +118,12 @@ export interface ConfirmedSpeciationEvent {
   readonly organismBId: number;
   readonly systemA: "A" | "B";
   readonly systemB: "A" | "B";
+  /** Same real, non-triggering context as `SpeciationCandidate`'s own
+   * fields of the same name. */
+  readonly compatibilityAlleleA?: number;
+  readonly compatibilityAlleleB?: number;
+  readonly lightMetabolismA?: number;
+  readonly lightMetabolismB?: number;
   readonly firstObservedTick: number;
   readonly confirmedAtTick: number;
 }
@@ -211,7 +234,20 @@ export function stepSpeciation(
   // currently-measured organisms, which this project's own population
   // scale (dozens, not thousands) makes cheap; no need for a cleverer
   // grouping structure at this scale.
-  const observedThisStep = new Map<string, { mrcaId: number; aId: number; bId: number; systemA: "A" | "B"; systemB: "A" | "B" }>();
+  const observedThisStep = new Map<
+    string,
+    {
+      mrcaId: number;
+      aId: number;
+      bId: number;
+      systemA: "A" | "B";
+      systemB: "A" | "B";
+      compatibilityAlleleA?: number;
+      compatibilityAlleleB?: number;
+      lightMetabolismA?: number;
+      lightMetabolismB?: number;
+    }
+  >();
   for (let i = 0; i < measured.length; i++) {
     for (let j = i + 1; j < measured.length; j++) {
       const a = measured[i]!;
@@ -225,6 +261,10 @@ export function stepSpeciation(
         bId: b.organism.id,
         systemA: a.system,
         systemB: b.system,
+        ...(a.organism.compatibilityAllele !== undefined ? { compatibilityAlleleA: a.organism.compatibilityAllele } : {}),
+        ...(b.organism.compatibilityAllele !== undefined ? { compatibilityAlleleB: b.organism.compatibilityAllele } : {}),
+        ...(a.organism.lightMetabolism !== undefined ? { lightMetabolismA: a.organism.lightMetabolism } : {}),
+        ...(b.organism.lightMetabolism !== undefined ? { lightMetabolismB: b.organism.lightMetabolism } : {}),
       });
     }
   }
@@ -237,6 +277,12 @@ export function stepSpeciation(
     const prior = priorByKey.get(key);
     const consecutiveTicks = (prior?.consecutiveTicks ?? 0) + 1;
     const firstObservedTick = prior?.firstObservedTick ?? tick;
+    const geneticContext = {
+      ...(observed.compatibilityAlleleA !== undefined ? { compatibilityAlleleA: observed.compatibilityAlleleA } : {}),
+      ...(observed.compatibilityAlleleB !== undefined ? { compatibilityAlleleB: observed.compatibilityAlleleB } : {}),
+      ...(observed.lightMetabolismA !== undefined ? { lightMetabolismA: observed.lightMetabolismA } : {}),
+      ...(observed.lightMetabolismB !== undefined ? { lightMetabolismB: observed.lightMetabolismB } : {}),
+    };
     if (consecutiveTicks >= SPECIATION_CONFIRMATION_STEPS) {
       newlyConfirmed.push({
         mrcaId: observed.mrcaId,
@@ -244,6 +290,7 @@ export function stepSpeciation(
         organismBId: observed.bId,
         systemA: observed.systemA,
         systemB: observed.systemB,
+        ...geneticContext,
         firstObservedTick,
         confirmedAtTick: tick,
       });
@@ -256,6 +303,7 @@ export function stepSpeciation(
         organismBId: observed.bId,
         systemA: observed.systemA,
         systemB: observed.systemB,
+        ...geneticContext,
         firstObservedTick,
         consecutiveTicks,
       });

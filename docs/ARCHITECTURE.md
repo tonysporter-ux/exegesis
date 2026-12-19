@@ -5195,8 +5195,142 @@ in this project to calibrate one against.
 **Still outstanding:** a dedicated tree-of-life visualization (the
 user's own next explicitly-stated goal) is the one remaining deferred
 piece of this arc; wiring `compatibilityAllele`/`lightMetabolism` into
-the live pipeline for a richer-than-binary speciation signal is real,
-separate future work, not scheduled; an unmatched-but-previously-alive
+the live pipeline for a richer-than-binary speciation signal was done
+in the very next entry below; an unmatched-but-previously-alive
+organism's true fate is still never resolved, only frozen; rings and
+moons emergent from real orbital mechanics remain the last unstarted
+stage from the original gravity-lab plan.
+
+## Richer speciation signal: real, persisted compatibilityAllele/lightMetabolism
+
+**What it adds:** the speciation-detection entry above stated its
+signal was thinner than ideal -- only `coreSystem` (a binary A/B flag)
+was ever a real, live-populated heritable-ish value for organisms the
+Deep-Dive pipeline actually detects. `compatibilityAllele` and
+`lightMetabolism` existed as fields on `Offspring`/`LecaCandidateNiche`
+but were never populated for anything the live simulation tracks --
+only inside `sapience.ts`'s own separate, ephemeral, synthetic survey.
+This work makes both fields real and persisted for every live-tracked
+organism, root or offspring, without changing simulation behavior.
+
+**Why roots and offspring need different treatment:** the live
+Deep-Dive pipeline recomputes `lecaCandidates` fresh every window via
+`findLecaCandidateNiches` scanning the real, continuously-reflowing
+field -- so a glob id is not a stable identity across windows (it's
+re-enumerated by connected-component order each tick). Only
+`TrackedOrganism.id` is stable. `coreSystem` can be legitimately
+re-measured fresh each tick because it reflects real, continuously-valid
+field chemistry, but `compatibilityAllele`/`lightMetabolism` are
+assigned via deterministic hashes of `(rootSeed, globId)` in
+`leca.ts` -- re-deriving them from a fresh globId every window would
+produce random noise, not a persisted heritable trait. So:
+- A genuine root organism (`parentIds === undefined`) gets a real
+  value assigned exactly once, keyed on its own stable `id` (reusing
+  `leca.ts`'s own tested hash functions via a synthetic
+  single-element `LecaCandidateNiche`), and never reassigned after.
+- An offspring inherits its REAL value from `produceOffspring`'s
+  actual genetic draw, captured at conception time into its
+  `PendingSeed` and copied onto the `TrackedOrganism` the moment it's
+  claimed -- never falling through to the root-assignment path.
+
+**Where the values come from, concretely
+(`src/biology/lineage.ts`):**
+- `assignRootGenetics(organisms, rootSeed)` assigns real
+  `compatibilityAllele`/`lightMetabolism` to every claimed organism
+  that doesn't already carry one (skips anything with
+  `parentIds !== undefined`, which already got a real inherited value
+  via the claim step).
+- `withOrganismGenetics(lecaCandidates, parentA, parentB)` overrides
+  each parent organism's own member niches' `compatibilityAllele`/
+  `lightMetabolism` fields with that parent ORGANISM's one real
+  persisted value (not a per-glob value) before calling
+  `produceOffspring` -- directly reusing the "one genotype per
+  individual, not per glob" fix already validated in this file's
+  Allorecognition entry, where assigning per-glob incorrectly gated
+  cohesion within an already-formed starting organism.
+- `COMPATIBILITY_ALLELE_SPACE_SIZE = 4` is reused directly from that
+  same Allorecognition survey's own value, for comparability -- not a
+  freshly invented number.
+- `stepLineage` now runs `assignRootGenetics` on `claimedOrganisms`
+  right after the claim step (before anything else reads organism
+  state), and builds `augmentedLecaCandidates` via
+  `withOrganismGenetics` immediately before each `produceOffspring`
+  call, passing `genetics: { inheritance: "discrete",
+  compatibilityAlleleSpaceSize: COMPATIBILITY_ALLELE_SPACE_SIZE }`.
+  `offspring.compatibilityAllele`/`lightMetabolism` are captured onto
+  the new `PendingSeed`.
+- `src/biology/metabolism.ts`'s `TrackedOrganism` gained the two
+  optional fields, carried forward from `prevOrganism` on every
+  matched-organism update, same convention as `parentIds`/`generation`.
+
+**Deliberately NOT changed:** `groupIntoOrganisms`'s
+`compatibilityGate` option (which would make fusion depend on matching
+alleles) stays off in the live pipeline -- turning it on is a separate,
+bigger decision with its own population-level trade-offs, out of scope
+here. The scope of this work was strictly: make the traits real,
+persisted, and available as data, not change what the simulation does.
+
+**Why `compatibilityAllele` mismatch is surfaced in
+`speciation.ts` but NOT used as a trigger:**
+`SpeciationCandidate`/`ConfirmedSpeciationEvent` now carry
+`compatibilityAlleleA/B` and `lightMetabolismA/B` as pure informational
+context (captured from each organism's real persisted values). They
+are not used to trigger divergence detection because full siblings
+routinely inherit `compatibilityAllele` from different parents via the
+same size-weighted draw used for `coreSystem`, with zero mutation
+required -- an allele mismatch between close relatives is ordinary
+sexual-reproduction variation, not real divergence. Using it as a
+trigger would flag normal variation as "new species" constantly.
+`coreSystem` remains the sole trigger, unchanged.
+
+**Stated invented/free parameters:** none new -- `COMPATIBILITY_ALLELE_SPACE_SIZE`
+is reused verbatim from the pre-existing Allorecognition survey value,
+stated above.
+
+**Stated limitations:**
+- This still doesn't make `compatibilityAllele`/`lightMetabolism`
+  richer than they structurally are: `compatibilityAllele` is still a
+  single discrete value out of 4, and `lightMetabolism` a single
+  continuous scalar -- real data now, but still a thin genetic
+  description, not a multi-locus genome.
+- The `exactOptionalPropertyTypes: true` project setting required an
+  explicit type annotation plus a justified non-null assertion in
+  `assignRootGenetics` (documented inline) -- the assignment functions
+  always set these fields in this call path, but the general
+  `LecaCandidateNiche` type keeps them optional since an arbitrary
+  candidate may not have gone through assignment yet.
+
+**Verification:**
+- `src/biology/lineage.test.ts`: 4 new tests -- both root organisms get
+  a real, valid-range value even with no reproduction event firing; a
+  root's assigned values are stable/idempotent across windows (never
+  silently reassigned); a real reproduction event's `PendingSeed`
+  carries a real, valid-range inherited value; a claimed offspring
+  inherits the exact seed's values, not a fresh root-style hash.
+- `src/biology/speciation.test.ts`: 3 new tests -- a candidate's
+  `compatibilityAlleleA/B`/`lightMetabolismA/B` fields correctly carry
+  each organism's real persisted values; an allele mismatch alone, with
+  matching `coreSystem`, never triggers a candidate (confirming the
+  "not a trigger" design decision above actually holds); genetic-context
+  fields are left `undefined` on the candidate when an organism hasn't
+  been assigned a value yet (rather than defaulting to some fabricated
+  placeholder).
+- Full project suite: **460/460 passing across 32 files** (up from
+  453) -- zero regressions. `npx tsc --noEmit` and `npx vite build`
+  both clean.
+- `src/planet/view.ts`'s population panel now also displays each
+  organism's `compatibilityAllele`/`lightMetabolism` inline, and
+  confirmed-divergence lines include the two organisms' differing
+  alleles when both are known.
+- Live-browser verification not attempted, for the same reason stated
+  in the speciation-detection entry above -- reaching
+  sexual-reproduction live from scratch is already judged unlikely
+  within a feasible compute budget.
+
+**Still outstanding:** a dedicated tree-of-life visualization remains
+the next explicitly-requested piece of work; turning on
+`groupIntoOrganisms`'s `compatibilityGate` in the live pipeline is a
+separate, bigger, still-unmade decision; an unmatched-but-previously-alive
 organism's true fate is still never resolved, only frozen; rings and
 moons emergent from real orbital mechanics remain the last unstarted
 stage from the original gravity-lab plan.

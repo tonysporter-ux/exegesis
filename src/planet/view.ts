@@ -213,12 +213,22 @@ function runDeepDive(payloadData: NonNullable<typeof payload>): void {
           .map((o) => {
             const pct = Math.round((o.energy / Math.max(o.energyCapacity, 1e-9)) * 100);
             const lineage = o.parentIds ? `, gen ${o.generation}, parents #${o.parentIds[0]}+#${o.parentIds[1]}` : "";
-            return `<li>#${o.id}: ${o.alive ? `alive, energy ${pct}% of capacity, age ${o.age} ticks${lineage}` : `dead (${o.causeOfDeath}, tick ${o.diedAtTick})${lineage}`}</li>`;
+            const genetics =
+              o.compatibilityAllele !== undefined
+                ? `, allele ${o.compatibilityAllele}${o.lightMetabolism !== undefined ? ` / light ${o.lightMetabolism.toFixed(2)}` : ""}`
+                : "";
+            return `<li>#${o.id}: ${o.alive ? `alive, energy ${pct}% of capacity, age ${o.age} ticks${lineage}${genetics}` : `dead (${o.causeOfDeath}, tick ${o.diedAtTick})${lineage}${genetics}`}</li>`;
           })
           .join("")}</ol>${
         confirmedSpeciation.length > 0
           ? `<p>${confirmedSpeciation.length} confirmed real divergence event${confirmedSpeciation.length === 1 ? "" : "s"} (sustained system split within one traced family): ${confirmedSpeciation
-              .map((e) => `#${e.organismAId} (${e.systemA}) vs #${e.organismBId} (${e.systemB}), common ancestor #${e.mrcaId}`)
+              .map((e) => {
+                const context =
+                  e.compatibilityAlleleA !== undefined && e.compatibilityAlleleB !== undefined
+                    ? ` (alleles ${e.compatibilityAlleleA} vs ${e.compatibilityAlleleB})`
+                    : "";
+                return `#${e.organismAId} (${e.systemA}) vs #${e.organismBId} (${e.systemB}), common ancestor #${e.mrcaId}${context}`;
+              })
               .join("; ")}.</p>`
           : sim.population.organisms.some((o) => o.parentIds !== undefined)
           ? `<p>No confirmed real divergence yet -- this is a coarse, single-trait (core system A/B) signal and requires a sustained split within one real traced family, not just any two distinct organisms.</p>`

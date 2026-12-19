@@ -4,6 +4,7 @@ import type { FieldChannelName, IndividuatedGlob } from "@core/types";
 import type { LecaCandidateNiche } from "./leca";
 import type { Population, TrackedOrganism } from "./metabolism";
 import {
+  COMPATIBILITY_ALLELE_SPACE_SIZE,
   EMPTY_LINEAGE_STATE,
   PENDING_SEED_LIFETIME_TICKS,
   REPRODUCTION_COST_FRACTION,
@@ -119,6 +120,88 @@ describe("stepLineage: finding and seeding a reproduction event", () => {
     const result = stepLineage(population, EMPTY_LINEAGE_STATE, field, lecaCandidates, 1000, createRng(1));
 
     expect(result.lineage.pendingSeeds).toHaveLength(0);
+  });
+});
+
+describe("stepLineage: real, persisted compatibilityAllele/lightMetabolism", () => {
+  it("assigns both root organisms a real compatibilityAllele + lightMetabolism, even with no reproduction event", () => {
+    const { field, lecaCandidates, parentA, parentB } = twoOrganismFixture();
+    const starvedPopulation: Population = {
+      organisms: [{ ...parentA, energy: 0 }, { ...parentB, energy: 0 }], // below surplus -- no event fires
+      nextId: 3,
+    };
+
+    const result = stepLineage(starvedPopulation, EMPTY_LINEAGE_STATE, field, lecaCandidates, 1000, createRng(1));
+
+    for (const id of [1, 2]) {
+      const organism = result.population.organisms.find((o) => o.id === id)!;
+      expect(organism.compatibilityAllele).toBeDefined();
+      expect(organism.compatibilityAllele).toBeGreaterThanOrEqual(0);
+      expect(organism.compatibilityAllele).toBeLessThan(COMPATIBILITY_ALLELE_SPACE_SIZE);
+      expect(organism.lightMetabolism).toBeDefined();
+      expect(organism.lightMetabolism).toBeGreaterThanOrEqual(0);
+      expect(organism.lightMetabolism).toBeLessThan(1);
+    }
+  });
+
+  it("a root's assigned values are stable across windows -- never silently reassigned once set", () => {
+    const { field, lecaCandidates, parentA, parentB } = twoOrganismFixture();
+    const starvedPopulation: Population = {
+      organisms: [{ ...parentA, energy: 0 }, { ...parentB, energy: 0 }],
+      nextId: 3,
+    };
+
+    const first = stepLineage(starvedPopulation, EMPTY_LINEAGE_STATE, field, lecaCandidates, 1000, createRng(1));
+    const second = stepLineage(first.population, first.lineage, field, lecaCandidates, 1001, createRng(1));
+
+    const firstA = first.population.organisms.find((o) => o.id === 1)!;
+    const secondA = second.population.organisms.find((o) => o.id === 1)!;
+    expect(secondA.compatibilityAllele).toBe(firstA.compatibilityAllele);
+    expect(secondA.lightMetabolism).toBe(firstA.lightMetabolism);
+  });
+
+  it("a real reproduction event's PendingSeed carries a real, valid inherited compatibilityAllele + lightMetabolism", () => {
+    const { field, lecaCandidates, parentA, parentB } = twoOrganismFixture();
+    const population: Population = { organisms: [parentA, parentB], nextId: 3 };
+
+    const result = stepLineage(population, EMPTY_LINEAGE_STATE, field, lecaCandidates, 1000, createRng(1));
+
+    expect(result.lineage.pendingSeeds).toHaveLength(1);
+    const seed = result.lineage.pendingSeeds[0]!;
+    expect(seed.compatibilityAllele).toBeDefined();
+    expect(seed.compatibilityAllele).toBeGreaterThanOrEqual(0);
+    expect(seed.compatibilityAllele).toBeLessThan(COMPATIBILITY_ALLELE_SPACE_SIZE);
+    expect(seed.lightMetabolism).toBeDefined();
+    expect(seed.lightMetabolism).toBeGreaterThanOrEqual(0);
+    expect(seed.lightMetabolism).toBeLessThanOrEqual(1);
+  });
+
+  it("a claimed offspring inherits the seed's real compatibilityAllele + lightMetabolism, not a fresh root-style hash", () => {
+    const { field, lecaCandidates, parentA, parentB } = twoOrganismFixture();
+    const population: Population = { organisms: [parentA, parentB], nextId: 3 };
+    const planted = stepLineage(population, EMPTY_LINEAGE_STATE, field, lecaCandidates, 1000, createRng(1));
+    const seed = planted.lineage.pendingSeeds[0]!;
+    expect(seed.compatibilityAllele).toBeDefined();
+
+    const fresh: TrackedOrganism = {
+      id: 3,
+      memberGlobIds: [5],
+      x: seed.x,
+      y: seed.y,
+      totalSize: 4,
+      energy: 4,
+      energyCapacity: 8,
+      age: 0,
+      alive: true,
+      generation: 0,
+    };
+    const nextPopulation: Population = { organisms: [...planted.population.organisms, fresh], nextId: 4 };
+
+    const result = stepLineage(nextPopulation, planted.lineage, field, lecaCandidates, 1500, createRng(2));
+
+    const claimed = result.population.organisms.find((o) => o.id === 3)!;
+    expect(claimed.compatibilityAllele).toBe(seed.compatibilityAllele);
+    expect(claimed.lightMetabolism).toBe(seed.lightMetabolism);
   });
 });
 

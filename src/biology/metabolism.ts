@@ -239,6 +239,23 @@ export interface TrackedOrganism {
    * it at its default (0) on every entry it creates or carries
    * forward. */
   readonly generation: number;
+  /** Set only by @biology/lineage, same convention as parentIds/
+   * generation -- a real, PERSISTED genetic marker, deliberately never
+   * re-derived from the live field each window the way `coreSystem`
+   * is. A root organism gets one real, deterministic value (hashed
+   * from this world's own rootSeed and this organism's own stable id);
+   * a claimed offspring gets the real, seed-reproducible value
+   * `produceOffspring` actually computed for it at conception, copied
+   * forward unchanged afterward. See leca.ts's own doc comment on
+   * `LecaCandidateNiche.compatibilityAllele`/`lightMetabolism` for why
+   * a per-tick, globId-keyed value would be meaningless noise in this
+   * project's live, continuously-reflowing field -- persisting it here
+   * instead is the honest alternative. This module always leaves both
+   * at their default (undefined) on every entry it creates or carries
+   * forward; see @biology/lineage's stepLineage for where they're
+   * actually assigned. */
+  readonly compatibilityAllele?: number;
+  readonly lightMetabolism?: number;
 }
 
 export interface Population {
@@ -648,6 +665,8 @@ export function stepMetabolism(
       // @biology/lineage or left as root defaults) never change here.
       generation: prevOrganism.generation,
       ...(prevOrganism.parentIds ? { parentIds: prevOrganism.parentIds } : {}),
+      ...(prevOrganism.compatibilityAllele !== undefined ? { compatibilityAllele: prevOrganism.compatibilityAllele } : {}),
+      ...(prevOrganism.lightMetabolism !== undefined ? { lightMetabolism: prevOrganism.lightMetabolism } : {}),
     };
     if (dead) {
       const causeOfDeath: CauseOfDeath = entry.starvedBeforePredation ? "starvation" : "predation";

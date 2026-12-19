@@ -152,3 +152,70 @@ describe("stepSpeciation: sustained divergence required before confirmation", ()
     expect(state.candidates[0]!.consecutiveTicks).toBe(1);
   });
 });
+
+describe("stepSpeciation: real compatibilityAllele/lightMetabolism surfaced as context, never as a trigger", () => {
+  it("carries each organism's real persisted compatibilityAllele + lightMetabolism onto the candidate", () => {
+    const population: Population = {
+      organisms: [
+        organism(1, [], { alive: false }),
+        organism(2, [], { alive: false }),
+        organism(3, [10], { parentIds: [1, 2], generation: 1, compatibilityAllele: 2, lightMetabolism: 0.7 }),
+        organism(4, [11], { parentIds: [1, 2], generation: 1, compatibilityAllele: 3, lightMetabolism: 0.1 }),
+      ],
+      nextId: 5,
+    };
+    const lecaCandidates = [leca(10, "A"), leca(11, "B")];
+
+    const result = stepSpeciation(population, lecaCandidates, EMPTY_SPECIATION_STATE, 1000);
+
+    expect(result.candidates).toHaveLength(1);
+    const candidate = result.candidates[0]!;
+    expect(candidate.compatibilityAlleleA).toBe(2);
+    expect(candidate.compatibilityAlleleB).toBe(3);
+    expect(candidate.lightMetabolismA).toBe(0.7);
+    expect(candidate.lightMetabolismB).toBe(0.1);
+  });
+
+  it("an allele mismatch ALONE, with no coreSystem divergence, never triggers a candidate", () => {
+    const population: Population = {
+      organisms: [
+        organism(1, [], { alive: false }),
+        organism(2, [], { alive: false }),
+        // Same measured coreSystem ("A") for both -- only their
+        // compatibilityAllele differs, the routine ordinary-sibling
+        // case this module's header comment explicitly excludes.
+        organism(3, [10], { parentIds: [1, 2], generation: 1, compatibilityAllele: 0 }),
+        organism(4, [11], { parentIds: [1, 2], generation: 1, compatibilityAllele: 3 }),
+      ],
+      nextId: 5,
+    };
+    const lecaCandidates = [leca(10, "A"), leca(11, "A")];
+
+    const result = stepSpeciation(population, lecaCandidates, EMPTY_SPECIATION_STATE, 1000);
+
+    expect(result.candidates).toHaveLength(0);
+    expect(result.confirmed).toHaveLength(0);
+  });
+
+  it("leaves genetic context fields undefined when an organism hasn't been assigned one yet", () => {
+    const population: Population = {
+      organisms: [
+        organism(1, [], { alive: false }),
+        organism(2, [], { alive: false }),
+        organism(3, [10], { parentIds: [1, 2], generation: 1 }), // no compatibilityAllele/lightMetabolism
+        organism(4, [11], { parentIds: [1, 2], generation: 1 }),
+      ],
+      nextId: 5,
+    };
+    const lecaCandidates = [leca(10, "A"), leca(11, "B")];
+
+    const result = stepSpeciation(population, lecaCandidates, EMPTY_SPECIATION_STATE, 1000);
+
+    expect(result.candidates).toHaveLength(1);
+    const candidate = result.candidates[0]!;
+    expect(candidate.compatibilityAlleleA).toBeUndefined();
+    expect(candidate.compatibilityAlleleB).toBeUndefined();
+    expect(candidate.lightMetabolismA).toBeUndefined();
+    expect(candidate.lightMetabolismB).toBeUndefined();
+  });
+});
