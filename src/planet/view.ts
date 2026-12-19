@@ -11,6 +11,8 @@ import { PERSISTENCE_CHECK_STEPS } from "@ias/index";
 import type { FieldChannelName } from "@core/types";
 import type { BiologicalRung } from "@biology/index";
 import { createSphereRenderer } from "./sphere-render";
+import { buildTreeOfLife } from "@biology/tree-of-life";
+import { renderTreeOfLifeSvg } from "./tree-of-life-render";
 
 /** Human-facing names for each real rung in @biology/index's ladder --
  * display only, no new criteria invented here. */
@@ -101,6 +103,8 @@ function runDeepDive(payloadData: NonNullable<typeof payload>): void {
           <p class="disclaimer">The real connection between this planet's own physics and its biology: the ladder below can only ever leave "substrate" if this world's real surface is, right now, genuinely liquid water (see Habitability above) -- not just whether this field's own chemistry structure happens to qualify. A lava world or a frozen world can have a perfectly qualifying field and still never produce LUCA.</p>
           <section><h2>Population (real energy &amp; age)</h2><div id="population">Not yet tracked -- begins once this world's biology reaches LECA.</div></section>
           <p class="disclaimer">Each tracked organism draws real energy from its own sustaining channels (density+energy or cohesion+volatility, depending on its own core system) at its own location, genuinely depleting them there -- and pays a real per-tick upkeep cost regardless. A strictly larger organism in real encounter range of a smaller one can also drain the smaller one's reserve directly (predation) -- a real, conservative transfer, not sourced from the field. One with zero reserve left has died, recorded as "starvation" or "predation" depending on which actually crossed it to zero; it stays listed (not erased) so population turnover is visible. Age also drains a small, separate amount directly out of the organism's own sustaining channels every tick, independent of whether it's finding food -- real cellular wear, not food scarcity. Once biology reaches sexual reproduction, two distinct well-fed organisms in encounter range can found real offspring (real inherited traits, a real field seed, a real paid cost) -- shown above as a generation number and parent ids once a new organism is actually detected realizing one.</p>
+          <section><h2>Tree of life</h2><div id="tree-of-life" class="tree-of-life"></div></section>
+          <p class="disclaimer">Every organism this world has ever tracked, alive or long dead (nothing here is ever erased), laid out left-to-right by real generation and connected by its two real recorded parents -- column position is generation, row position is a deterministic layout choice (nearest free slot to the midpoint of a node's own parents), not a measured quantity. Circle fill is alive (green) vs dead (gray, cause and tick in the tooltip); ring color is real persisted genetic allele (@biology/lineage); fade is real light-metabolism value. A gold-family ring marks the exact organisms a confirmed divergence event named below -- it is drawn ONLY on those specific organisms, never propagated onto their descendants, since this project has never measured what system any of those descendants actually carry.</p>
         </aside>
       </div>
     </main>`;
@@ -122,6 +126,7 @@ function runDeepDive(payloadData: NonNullable<typeof payload>): void {
   const systemsEl = element<HTMLDivElement>("#systems");
   const biologyEl = element<HTMLDListElement>("#biology");
   const populationEl = element<HTMLDivElement>("#population");
+  const treeOfLifeEl = element<HTMLDivElement>("#tree-of-life");
 
   const canvases: Record<FieldChannelName, HTMLCanvasElement> = {
     density: element("#c-density"),
@@ -237,6 +242,8 @@ function runDeepDive(payloadData: NonNullable<typeof payload>): void {
     } else if (sim.biology.rung !== "substrate" && sim.biology.rung !== "luca") {
       populationEl.innerHTML = `<p>No organisms detected yet this window.</p>`;
     }
+
+    treeOfLifeEl.innerHTML = renderTreeOfLifeSvg(buildTreeOfLife(sim.population, sim.speciation));
   }
 
   function setRunning(value: boolean): void {

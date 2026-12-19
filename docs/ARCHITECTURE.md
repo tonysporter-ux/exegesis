@@ -5334,3 +5334,121 @@ separate, bigger, still-unmade decision; an unmatched-but-previously-alive
 organism's true fate is still never resolved, only frozen; rings and
 moons emergent from real orbital mechanics remain the last unstarted
 stage from the original gravity-lab plan.
+
+## Tree-of-life visualization
+
+**What it adds:** a real, drawn ancestry graph of every organism a
+world has ever tracked (`@biology/tree-of-life`'s `buildTreeOfLife`),
+rendered as inline SVG (`@planet/tree-of-life-render`'s
+`renderTreeOfLifeSvg`) and wired into the Deep-Dive page's population
+section, redrawn every frame alongside the rest of that page's live
+state.
+
+**What it draws, stated plainly:** every real `TrackedOrganism`
+`Population.organisms` has ever held -- `metabolism.ts` never evicts a
+dead one, so this is the world's true, complete ancestry record, not a
+reconstruction -- and every real `parentIds` edge `@biology/lineage`
+ever recorded. Column position is the organism's own real `generation`
+value (read directly, never recomputed); row position is a
+deterministic layout choice (nearest free slot to the midpoint of a
+node's own already-placed parents' rows, falling back to the next free
+row for a root) -- stated as a layout convenience, not a measured
+quantity. Node fill is real alive/dead state; node ring color encodes
+the real, persisted `compatibilityAllele` value wired in the previous
+entry; node opacity encodes real `lightMetabolism`. A confirmed
+speciation event (`@biology/speciation`'s `ConfirmedSpeciationEvent`)
+is drawn as a distinct gold-family ring around ONLY the three real
+organisms it names (the MRCA and the two diverged descendants) --
+deliberately not connected by a drawn line to either, and deliberately
+never propagated onto any other node, including either descendant's own
+children, because this project has never actually measured what system
+any of those further descendants carry; inventing that would be exactly
+the kind of fabricated inference this project's own discipline forbids.
+
+**Why this is a real graph, not a strict tree:** every child has two
+real parent edges (sexual reproduction), and the same organism can
+parent more than one real event, so `TreeEdge` is a genuine two-parent
+DAG edge, not collapsed into an artificial single-trunk tree shape the
+way a conventional phylogenetic diagram is often drawn.
+
+**Stated invented/free parameters:** the layout constants
+(`COLUMN_SPACING`, `ROW_SPACING`, `MARGIN`, `NODE_RADIUS` in
+`tree-of-life-render.ts`) are arbitrary pixel choices with no real data
+to calibrate them against -- stated as such in that file, not
+disguised as measured values. The row-placement barycenter heuristic
+is one reasonable, deterministic choice among several that could draw
+the same real data; it is not claimed to minimize edge crossings or to
+be the only valid layout.
+
+**Stated limitations:**
+- Row placement is a simple nearest-free-slot heuristic, not a real
+  crossing-minimizing graph-layout algorithm -- at this project's real
+  population scale (dozens of organisms) this stays legible; it is not
+  engineered to stay legible at a much larger scale.
+- A confirmed divergence's ring intentionally does not connect its
+  three nodes with a line (the MRCA is often several real generations
+  removed from either descendant, and a direct line would misleadingly
+  imply a one-step relationship) -- the real path between them is only
+  ever visible by following the ordinary parent-child edges already
+  drawn.
+- The SVG is rendered fresh every draw tick from the full population;
+  fine at this project's real scale, not optimized for a much larger
+  one (no incremental redraw, no virtualization).
+
+**Verification:**
+- `src/biology/tree-of-life.test.ts`: 10 new tests -- an empty
+  population returns the shared empty structure; roots land at
+  generation 0 with distinct deterministic slots and no edges;
+  generation/x are read directly from the organism, never recomputed;
+  exactly one edge per real parent link (both parents for a child); a
+  child's y lands within 1 of its real parents' midpoint; three
+  same-generation siblings never collide onto the same slot; real
+  persisted `compatibilityAllele`/`lightMetabolism` are carried
+  through and correctly omitted when absent; dead-organism fields
+  (`causeOfDeath`, `diedAtTick`) are carried through honestly; a
+  confirmed divergence surfaces as a marker naming exactly its three
+  real organisms; and an unrelated fourth organism never has a system
+  propagated onto it by a nearby confirmed event.
+- `src/planet/tree-of-life-render.test.ts`: 6 new tests -- an empty
+  tree renders a real, non-zero-sized placeholder rather than an empty
+  SVG; one `<title>`-bearing circle per node; one `<line>` per real
+  edge, referencing both endpoints' real positions; an edge to a
+  missing node id is silently skipped rather than drawing a guessed
+  line; a confirmed divergence rings exactly its three named organisms
+  and no others (verified by an exact `<circle>` element count); the
+  viewBox scales from the tree's own real `maxGeneration`/`maxSlot`
+  bounds.
+- Full project suite: **476/476 passing across 34 files** (up from
+  460) -- zero regressions. `npx tsc --noEmit` and `npx vite build`
+  both clean.
+- Synthetic structural verification: this session's client had no
+  reachable browser tool (Claude in Chrome reported not connected; no
+  other browser or device bridge was available), so a genuine
+  screenshot of the rendered page was not obtained -- stated plainly
+  rather than left unclear. In its place, a hand-built representative
+  Population (10 organisms, 4 generations, mixed alive/dead/causes,
+  distinct alleles and light-metabolism values, two confirmed
+  divergence events sharing no organism) was run through the actual,
+  already-unit-tested `buildTreeOfLife`/`renderTreeOfLifeSvg` functions
+  (not a reimplementation) and the resulting SVG checked
+  programmatically: balanced open/close tags, zero `NaN`/`undefined`
+  in the markup, a sane positive viewBox, and exactly 6 ring `<circle>`
+  elements for the 2 divergence events naming 6 total distinct
+  organisms -- confirming the renderer's own internal consistency on
+  realistic data, though not a human visual check of legibility.
+- Live-browser verification of the actual simulation reaching this
+  state was not attempted, for the same stated reason as the two
+  entries above (reaching sexual-reproduction, let alone a confirmed
+  divergence, live from scratch is already judged unlikely within a
+  feasible compute budget).
+
+**Still outstanding:** a genuine visual/screenshot check of the
+rendered page, next time a reachable browser tool is available in this
+environment; turning on `groupIntoOrganisms`'s `compatibilityGate` in
+the live pipeline remains a separate, unmade decision; a real
+crossing-minimizing layout algorithm, if the population scale this
+project targets ever grows past "legible by eye"; an
+unmatched-but-previously-alive organism's true fate is still never
+resolved, only frozen; rings and moons emergent from real orbital
+mechanics remain the last unstarted stage from the original
+gravity-lab plan.

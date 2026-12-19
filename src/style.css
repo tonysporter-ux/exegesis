@@ -50,4 +50,6 @@ details summary { cursor: pointer; color: #aab9ce; font-size: 0.9rem; margin-bot
 .channel-cell span { font-size: 0.8rem; color: #aab9ce; }
 .protocell-grid { width: min(100%, 640px); height: auto; min-height: 0; aspect-ratio: 1; image-rendering: pixelated; }
 .protocell-graph { width: min(100%, 640px); height: 180px; min-height: 0; }
+.tree-of-life { overflow: auto; max-height: 420px; background: #080e19; border: 1px solid #34445c; border-radius: 6px; padding: 0.5rem; }
+.tree-of-life svg { display: block; }
 .experiments { flex-wrap: wrap; }
