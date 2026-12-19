@@ -300,6 +300,35 @@ describe("natural limits: division (the reward side)", () => {
     expect(state.counts.grow).toBeGreaterThan(0);
   });
 
+  it("guarantees the child at least 1 reserve when the parent has any to give, rather than rounding it away to 0 -- found by checking whether children ever divide again (docs/ARCHITECTURE.md): a reserve-0 child can never grow any chord, by model.ts's own grow rule", () => {
+    const state = create(10, "scatter");
+    const field = createChemicalField(10);
+    const c = state.circles[0]!;
+    c.energy = 20;
+    c.reserve = 1; // plain floor(1/2) would round to 0, permanently locking the child out
+    const reserveBefore = c.reserve;
+
+    attemptDivision(state, field);
+
+    const child = state.circles[state.circles.length - 1]!;
+    expect(child.reserve).toBe(1);
+    expect(c.reserve).toBe(reserveBefore - 1); // paid for by the parent, not fabricated
+  });
+
+  it("a parent with 0 reserve of its own has nothing to give: the child is still born, just with the same real reserve=0 limitation, not manufactured from nowhere", () => {
+    const state = create(11, "scatter");
+    const field = createChemicalField(11);
+    const c = state.circles[0]!;
+    c.energy = 20;
+    c.reserve = 0;
+
+    attemptDivision(state, field);
+
+    const child = state.circles[state.circles.length - 1]!;
+    expect(child.reserve).toBe(0);
+    expect(c.reserve).toBe(0);
+  });
+
   it("never divides onto an occupied cell: a circle fully surrounded by neighbors keeps its surplus instead", () => {
     const state = create(7, "cluster"); // cluster mode: center circle has all 6 neighbors occupied
     const field = createChemicalField(7);

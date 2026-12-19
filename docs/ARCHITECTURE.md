@@ -6000,3 +6000,71 @@ generational growth is wanted: e.g. guaranteeing a child reserve of at
 least 1 (at the parent's cost) rather than letting `Math.floor` zero
 it out, so every child at least has a chance rather than being born
 already structurally locked out.
+
+## Chemical Field Lab: fixing the reserve=0 birth defect (still no multi-generational division observed)
+
+Direct follow-up to the investigation above, applying the fix it
+flagged.
+
+**The fix:** `attemptDivision`'s reserve split was `Math.floor(circle.reserve
+/ 2)`, which rounds a parent reserve of 0 or 1 down to a child reserve
+of exactly 0 -- and model.ts's own real `grow` rule requires `reserve
+>= 1`, so such a child could never grow any chord, ever, for its entire
+life. Measured as affecting 38 of 84 children (45%) in the prior
+entry's sample. Now: when the floor would round to 0 but the parent
+has at least 1 reserve, the child is guaranteed exactly 1 instead --
+still paid for by the parent (`circle.reserve -= reserveShare` uses the
+same, now-possibly-bumped, `reserveShare`), never fabricated, so
+`material()` stays exactly closed. A parent with 0 reserve of its own
+genuinely has nothing to give; that narrower edge case is left as is
+rather than manufacturing reserve from nowhere. Two new tests cover
+both paths (parent reserve 1 -> child gets 1, parent pays 1; parent
+reserve 0 -> child still gets 0, nothing fabricated).
+
+**Re-ran the same lineage check after the fix (15 seeds x 150,000
+ticks, real committed code): still zero multi-generational
+divisions.** 75 divisions this run (vs. 84 before the fix -- expected
+noise, not a regression: giving children a real chance to grow changes
+what they do, which cascades through the same shared, deterministic
+random-number stream every other circle also draws from that tick,
+shifting later outcomes for unrelated circles too). So the reserve=0
+defect was real and worth fixing on its own terms, but it was not the
+single thing standing between children and ever dividing again --
+removing it didn't produce a multi-generational event in this sample
+either.
+
+**A further measurement, to ground the leading hypothesis rather than
+leave it a guess:** sampled the chemical field's own concentration at
+each of the 75 birth sites, at the moment of birth, against the
+lattice-wide average at that same tick. Result: a child's own birth
+cell averaged **87% of the lattice average** (3.68 vs 4.23, averaged
+per species) -- measurably depleted, as guessed, but only mildly, not
+dramatically. This confirms the direction of the "born into a patch
+the parent just drew down" hypothesis but shows it's a modest handicap
+(roughly an 13% reduction in available concentration), not nearly
+enough on its own to explain zero-for-121 (84 + the 75 from this run)
+multi-generational attempts. The more likely dominant factor, by
+elimination: division-to-threshold is already rare for *any* circle
+(original circles only managed it 121 times across roughly 230 circle-
+runs x 150,000-250,000 ticks each in total across both lineage-check
+batches), and the pool of children that even get a real chance to try
+is small (dozens, not hundreds) -- consistent with simply not having
+observed the rare event yet, rather than a hard structural wall.
+
+**Verification:**
+- `src/geometric/chemical-field.test.ts`: 2 new tests (25/25 in this
+  file, up from 23).
+- Full project suite: **515/515 passing across 37 files** (up from
+  513/37) -- zero regressions. `npx tsc --noEmit` and `npx vite build`
+  both clean.
+- Two scratch scripts (not committed): the lineage re-check (75
+  divisions, 0 multi-gen, confirmed via the same before/after-energy
+  parentage trace as the prior entry) and the field-depletion sample
+  (87% ratio, above).
+
+**Still outstanding:** multi-generational division has still never
+been directly observed. The reserve=0 fix is a correct, real
+improvement in its own right (removes an unearned structural penalty)
+but did not, by itself, produce the event -- whether it ever will
+without a further rebalance (e.g. a longer run, more seeds, or raising
+UPTAKE_RATE further) is still open.
