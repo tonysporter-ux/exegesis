@@ -11,6 +11,10 @@ if (experiment === "gravity") {
   void import("./planet/view");
 } else if (experiment === "protocell") {
   void import("./protocell/view");
+} else if (experiment === "collision") {
+  void import("./collision/view");
+} else if (experiment === "surface") {
+  void import("./surface/view");
 } else {
   void import("./cloud");
 }
