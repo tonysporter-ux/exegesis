@@ -1,5 +1,5 @@
 import {
-  AREA_RADIUS, DIRS, RULES, SITES, bondsOf, color, create, diagnostics, directionTo, edgeList, facingSite, importSnapshot, mutate, step,
+  AREA_RADIUS, DIRS, INPUT_PER_TICK, MAX_CAPACITY, MAX_INPUT_RATE, RESERVOIR, RULES, SITES, bondsOf, reservoirLeft, color, create, diagnostics, directionTo, edgeList, facingSite, importSnapshot, mutate, step,
   type Circle, type StartMode, type State,
 } from "./model";
 
@@ -20,6 +20,8 @@ app.innerHTML = `
           <div class="seed-row"><input id="geo-seed" type="number" min="0" max="4294967295" step="1" value="12345"><button id="geo-reset" type="button">Restart</button></div>
           <label for="geo-start">Starting arrangement</label>
           <select id="geo-start"><option value="cluster">One seven-circle cluster</option><option value="scatter">Random scattered circles</option></select>
+          <label for="geo-rate">Energy input: units per tick (0–${MAX_INPUT_RATE}) and reservoir capacity (0 = unlimited). Applied on restart.</label>
+          <div class="seed-row"><input id="geo-rate" type="number" min="0" max="${MAX_INPUT_RATE}" step="1" value="${INPUT_PER_TICK}" aria-label="Energy units per tick"><input id="geo-capacity" type="number" min="0" max="${MAX_CAPACITY}" step="1" value="${RESERVOIR}" aria-label="Reservoir capacity, 0 for unlimited"></div>
           <label for="geo-speed">Speed (ticks per second): <span id="geo-speed-value">8</span></label>
           <input id="geo-speed" type="range" min="1" max="60" value="8">
           <label>Mutate selected circle: toggle one chord between sites</label>
@@ -49,6 +51,8 @@ const ctx = context;
 const seed = el<HTMLInputElement>("#geo-seed");
 const start = el<HTMLSelectElement>("#geo-start");
 const speed = el<HTMLInputElement>("#geo-speed");
+const rateInput = el<HTMLInputElement>("#geo-rate");
+const capacityInput = el<HTMLInputElement>("#geo-capacity");
 const play = el<HTMLButtonElement>("#geo-play");
 const error = el<HTMLParagraphElement>("#geo-error");
 const output = el<HTMLDListElement>("#geo-diagnostics");
@@ -150,7 +154,8 @@ function render(): void {
   describe(output, [
     ["Tick", state.tick], ["Circles / bonded circles / bonds", `${state.circles.length} / ${d.bonded} / ${state.bonds.length}`],
     ["Total chords (material in structure)", d.chords],
-    ["Energy: remaining input / in circles / heat", `${state.reservoir} / ${state.initialEnergy - state.reservoir - state.heat} / ${state.heat}`],
+    ["Energy input: rate per tick / capacity / supplied so far", `${state.rate} / ${state.capacity === 0 ? "unlimited" : state.capacity} / ${state.injected}`],
+    ["Energy: remaining input / in circles / heat", `${state.capacity === 0 ? "∞" : reservoirLeft(state)} / ${state.circles.reduce((t, c) => t + c.energy, 0)} / ${state.heat}`],
     ["Energy / material conservation error", `${d.energyError} / ${d.materialError}`],
     ["Contacts with no reaction", state.nullContacts],
   ]);
@@ -161,8 +166,9 @@ function render(): void {
   status.textContent = halted ? halted
     : !running ? "Paused."
     : document.hidden ? "Browser tab hidden: animation frames are suspended, so ticks pause until the tab is visible again."
-    : state.reservoir === 0 && circleEnergy === 0 ? "Running, but energy is exhausted (input reservoir and all circles at 0). Ticks advance; no rule can fire until energy is added by restart or import."
-    : state.reservoir === 0 ? "Running on residual energy only: input reservoir is empty, remaining circle energy will dissipate to heat."
+    : reservoirLeft(state) === 0 && circleEnergy === 0 ? "Running, but energy is exhausted (input reservoir and all circles at 0). Ticks advance; no rule can fire. Raise the reservoir capacity (0 = unlimited) and restart to keep driving the system."
+    : reservoirLeft(state) === 0 ? "Running on residual energy only: input reservoir is empty, remaining circle energy will dissipate to heat."
+    : state.rate === 0 && circleEnergy === 0 ? "Running, but energy input rate is 0 and all circles are at 0 energy; nothing can fire."
     : "Running.";
   status.style.color = halted ? "#ffb7a9" : "";
   describe(perf, [
@@ -187,7 +193,10 @@ el<HTMLButtonElement>("#geo-step").addEventListener("click", () => { setRunning(
 el<HTMLButtonElement>("#geo-reset").addEventListener("click", () => {
   const n = Number(seed.value);
   if (seed.value.trim() === "" || !Number.isInteger(n) || n < 0 || n > 0xffffffff) { error.textContent = "Enter an integer seed from 0 to 4294967295."; return; }
-  state = create(n, start.value as StartMode); selected = null; error.textContent = ""; resetPerf();
+  try {
+    state = create(n, start.value as StartMode, { rate: Number(rateInput.value), capacity: Number(capacityInput.value) });
+  } catch (err) { error.textContent = err instanceof Error ? err.message : "Invalid energy input."; return; }
+  selected = null; error.textContent = ""; resetPerf();
   setRunning(false); render();
 });
 speed.addEventListener("input", () => { el<HTMLSpanElement>("#geo-speed-value").textContent = speed.value; });
@@ -217,7 +226,7 @@ el<HTMLInputElement>("#geo-import").addEventListener("change", async e => {
   try {
     if (file.size > 500_000) throw new Error("Snapshot is too large.");
     state = importSnapshot(await file.text()); selected = null;
-    seed.value = String(state.seed); start.value = state.mode; resetPerf();
+    seed.value = String(state.seed); start.value = state.mode; rateInput.value = String(state.rate); capacityInput.value = String(state.capacity); resetPerf();
     setRunning(false); error.textContent = ""; render();
   } catch (err) {
     error.textContent = `Import failed: ${err instanceof Error ? err.message : "invalid snapshot"}`;

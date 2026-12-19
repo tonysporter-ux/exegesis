@@ -24,8 +24,11 @@ export const STEP_COST = 1;
 export const SCATTER_COUNT = 24;
 export const INITIAL_ENERGY = 6;
 export const INITIAL_RESERVE = 4;
+/** Default finite energy budget; capacity 0 means an unlimited (open) input. */
 export const RESERVOIR = 3000;
 export const INPUT_PER_TICK = 2;
+export const MAX_INPUT_RATE = 50;
+export const MAX_CAPACITY = 10_000_000;
 
 export const RULES = ["adhere", "release", "transfer", "rearrange", "grow", "prune", "rotate", "drift", "stressBreak", "fragment", "mutate"] as const;
 export type Rule = (typeof RULES)[number];
@@ -42,7 +45,7 @@ export type StartMode = "cluster" | "scatter";
 export type State = {
   version: 1; seed: number; rng: number; tick: number; mode: StartMode;
   circles: Circle[]; bonds: Bond[]; nextId: number;
-  reservoir: number; heat: number; initialEnergy: number; initialMaterial: number;
+  capacity: number; rate: number; injected: number; heat: number; initialEnergy: number; initialMaterial: number;
   counts: Record<Rule, number>; nullContacts: number; events: Event[];
 };
 
@@ -133,10 +136,14 @@ function motif(s: State): Graph {
   return rotateGraph(g, random(s, SITES));
 }
 
-export function create(seed: number, mode: StartMode = "cluster"): State {
+export type EnergyInput = { capacity?: number; rate?: number };
+export function create(seed: number, mode: StartMode = "cluster", input: EnergyInput = {}): State {
+  const capacity = input.capacity ?? RESERVOIR, rate = input.rate ?? INPUT_PER_TICK;
+  if (!Number.isInteger(capacity) || capacity < 0 || capacity > MAX_CAPACITY) throw new Error(`Reservoir capacity must be an integer from 0 (unlimited) to ${MAX_CAPACITY}.`);
+  if (!Number.isInteger(rate) || rate < 0 || rate > MAX_INPUT_RATE) throw new Error(`Input rate must be an integer from 0 to ${MAX_INPUT_RATE}.`);
   const s: State = {
     version: 1, seed: seed >>> 0, rng: (seed >>> 0) || 1, tick: 0, mode, circles: [], bonds: [], nextId: 0,
-    reservoir: RESERVOIR, heat: 0, initialEnergy: 0, initialMaterial: 0,
+    capacity, rate, injected: 0, heat: 0, initialEnergy: 0, initialMaterial: 0,
     counts: Object.fromEntries(RULES.map(r => [r, 0])) as Record<Rule, number>, nullContacts: 0, events: [],
   };
   const add = (q: number, r: number): void => {
@@ -158,7 +165,10 @@ export function create(seed: number, mode: StartMode = "cluster"): State {
   return s;
 }
 
-export function energy(s: State): number { return s.reservoir + s.heat + s.circles.reduce((t, c) => t + c.energy, 0); }
+/** Energy in the closed ledger: everything in circles plus heat, minus what the input has supplied. */
+export function energy(s: State): number { return s.heat + s.circles.reduce((t, c) => t + c.energy, 0) - s.injected; }
+/** Remaining input, or Infinity for an unlimited (capacity 0) reservoir. */
+export function reservoirLeft(s: State): number { return s.capacity === 0 ? Infinity : Math.max(0, s.capacity - s.injected); }
 export function material(s: State): number { return s.circles.reduce((t, c) => t + c.reserve + edgeCount(c.graph), 0); }
 export function diagnostics(s: State): { energyError: number; materialError: number; bonded: number; chords: number } {
   const bondedIds = new Set(s.bonds.flatMap(b => [b.a, b.b]));
@@ -182,10 +192,10 @@ type Proposal =
 
 export function step(s: State): void {
   s.tick++;
-  if (s.reservoir > 0 && s.circles.length) {
+  const amount = Math.min(s.rate, reservoirLeft(s));
+  if (amount > 0 && s.circles.length) {
     const c = s.circles[random(s, s.circles.length)]!;
-    const amount = Math.min(INPUT_PER_TICK, s.reservoir);
-    c.energy += amount; s.reservoir -= amount;
+    c.energy += amount; s.injected += amount;
   }
   // Immutable pre-step view: positions, bonds and graphs frozen before any change.
   const frozen = new Map(s.circles.map(c => [c.id, { ...c, graph: [...c.graph] as Graph }]));
@@ -329,7 +339,8 @@ export function importSnapshot(text: string): State {
   if (o.version !== 1 || !isInt(o.seed, 0, 0xffffffff) || !isInt(o.rng, 1, 0xffffffff) || !isInt(o.tick, 0)) throw new Error("Bad header.");
   if (o.mode !== "cluster" && o.mode !== "scatter") throw new Error("Bad start mode.");
   if (!Array.isArray(o.circles) || !Array.isArray(o.bonds) || !Array.isArray(o.events) || o.circles.length > 400) throw new Error("Bad collections.");
-  if (!isInt(o.nextId, 0) || !isInt(o.reservoir, 0) || !isInt(o.heat, 0) || !isInt(o.initialEnergy, 0) || !isInt(o.initialMaterial, 0) || !isInt(o.nullContacts, 0)) throw new Error("Bad ledger.");
+  if (!isInt(o.nextId, 0) || !isInt(o.capacity, 0, MAX_CAPACITY) || !isInt(o.rate, 0, MAX_INPUT_RATE) || !isInt(o.injected, 0) || !isInt(o.heat, 0) || !isInt(o.initialEnergy, 0) || !isInt(o.initialMaterial, 0) || !isInt(o.nullContacts, 0)) throw new Error("Bad ledger.");
+  if (o.capacity !== 0 && o.injected > o.capacity) throw new Error("Injected energy exceeds reservoir capacity.");
   const counts = o.counts as Record<string, unknown> | undefined;
   if (!counts || typeof counts !== "object" || RULES.some(r => !isInt(counts[r], 0))) throw new Error("Bad rule counts.");
   const ids = new Set<number>(), cells = new Set<number>();
@@ -359,7 +370,7 @@ export function importSnapshot(text: string): State {
   });
   return {
     version: 1, seed: o.seed, rng: o.rng, tick: o.tick, mode: o.mode, circles, bonds, nextId: o.nextId,
-    reservoir: o.reservoir, heat: o.heat, initialEnergy: o.initialEnergy, initialMaterial: o.initialMaterial,
+    capacity: o.capacity, rate: o.rate, injected: o.injected, heat: o.heat, initialEnergy: o.initialEnergy, initialMaterial: o.initialMaterial,
     counts: Object.fromEntries(RULES.map(r => [r, counts[r] as number])) as Record<Rule, number>, nullContacts: o.nullContacts, events,
   };
 }
