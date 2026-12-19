@@ -9,6 +9,8 @@ if (experiment === "gravity") {
   void import("./geometric/view");
 } else if (experiment === "internal-geometry") {
   void import("./geometric/internal-lab");
+} else if (experiment === "chemical-field") {
+  void import("./geometric/chemical-field-lab");
 } else if (experiment === "chemistry") {
   void import("./chemistry/view");
 } else if (experiment === "planet") {

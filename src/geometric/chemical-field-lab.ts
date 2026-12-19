@@ -1,0 +1,289 @@
+/**
+ * Chemical Field Lab -- a standalone view wiring model.ts's own,
+ * already-tested circle mechanics (bonding, growth, fragmentation,
+ * movement, all via its real `step()`) together with
+ * chemical-field.ts's construction-gated background medium. Each
+ * frame: step(state) [existing circle rules], then
+ * stepChemicalField(field) [diffusion], then exploitField(state,
+ * field) [construction-gated uptake]. Neither module was changed to
+ * build this -- see chemical-field.ts's own header comment for what
+ * is and isn't modeled here.
+ */
+import {
+  create, step, mutate, edgeList, diagnostics, bondsOf, hasEdge, type Circle, type State,
+} from "./model";
+import {
+  NUM_SPECIES, SPECIES, RECEPTOR_PAIRS, UPTAKE_RATE, INITIAL_CONCENTRATION_MAX,
+  createChemicalField, stepChemicalField, exploitField, totalField, type ChemicalField,
+} from "./chemical-field";
+
+const app = document.querySelector<HTMLDivElement>("#app");
+if (!app) throw new Error("Missing app");
+
+const SPECIES_COLOR = ["#ff6b6b", "#4dd27a", "#5aa7ff"]; // one per species, same order as SPECIES
+const SPECIES_LEGEND = SPECIES.map((name, k) => `<span style="color:${SPECIES_COLOR[k]}">${name}</span> (receptor ${RECEPTOR_PAIRS[k]![0]}-${RECEPTOR_PAIRS[k]![1]})`).join(", ");
+
+app.innerHTML = `<main>
+  <header>
+    <h1>EXEGESIS | Chemical Field Lab</h1>
+    <p>Circles from Geometric Circle Chemistry, plus a real diffusing background of ${NUM_SPECIES} chemical channels (${SPECIES_LEGEND}). A circle can only draw energy from a species if its own chord graph currently has that species' specific receptor chord grown -- which species it can exploit depends entirely on its own construction, not on anything automatic. See the labs' own README/ARCHITECTURE notes: species names and the receptor mapping are deliberately arbitrary labels, not a model of real chemistry.</p>
+  </header>
+  <div class="layout">
+    <section class="view">
+      <canvas id="cf-canvas" width="900" height="720" style="width:100%;height:auto;background:#071321" aria-label="Circles over a diffusing chemical field"></canvas>
+      <p class="hint">Click a circle to inspect it. Faint hexagon tint behind each circle shows local field concentration (red = carbon, green = nitrogen, blue = sulfur). A colored line across a circle means it has grown that species' receptor chord.</p>
+    </section>
+    <aside>
+      <section>
+        <h2>Controls</h2>
+        <label for="cf-seed">Seed</label>
+        <input id="cf-seed" type="number" min="0" max="4294967295" value="12345">
+        <label for="cf-mode">Population</label>
+        <select id="cf-mode">
+          <option value="scatter">24 scattered circles</option>
+          <option value="cluster">7-circle cluster</option>
+        </select>
+        <div class="buttons">
+          <button id="cf-reset" type="button">Restart</button>
+          <button id="cf-step" type="button">Step</button>
+          <button id="cf-run" type="button">Run</button>
+        </div>
+        <label for="cf-circle">Inspect circle</label>
+        <select id="cf-circle"></select>
+        <label>Toggle chord between sites</label>
+        <div class="seed-row">
+          <input id="cf-a" type="number" min="0" max="11" value="0" aria-label="First site">
+          <input id="cf-b" type="number" min="0" max="11" value="6" aria-label="Second site">
+          <button id="cf-mutate" type="button">Toggle</button>
+        </div>
+        <p id="cf-error" class="error" role="status"></p>
+      </section>
+      <section>
+        <h2>Diagnostics</h2>
+        <dl id="cf-stats" aria-live="polite"></dl>
+      </section>
+    </aside>
+  </div>
+</main>`;
+
+function el<T extends HTMLElement>(id: string): T {
+  const e = document.getElementById(id);
+  if (!e) throw new Error(id);
+  return e as T;
+}
+
+const canvas = el<HTMLCanvasElement>("cf-canvas");
+const context = canvas.getContext("2d");
+if (!context) throw new Error("Canvas unavailable");
+// Narrowed to a fresh binding: TS doesn't carry the above null-check's
+// narrowing of `context` into the function declarations below.
+const ctx: CanvasRenderingContext2D = context;
+const selector = el<HTMLSelectElement>("cf-circle");
+const stats = el<HTMLElement>("cf-stats");
+const errorEl = el<HTMLElement>("cf-error");
+const runButton = el<HTMLButtonElement>("cf-run");
+
+let state: State = create(12345, "scatter");
+state.rate = 0; // the chemical field is this lab's only energy input -- model.ts's own flat reservoir stays off
+let field: ChemicalField = createChemicalField(12345);
+let selected = state.circles[0]!.id;
+let running = false;
+let last = 0;
+
+const RADIUS = 23;
+// Same hex pixel mapping internal-lab.ts uses for its own circles, so
+// field cells and circles line up exactly (both are positioned in the
+// same q, r space).
+function center(c: { q: number; r: number }): [number, number] {
+  return [450 + 43.5 * c.q, 360 + Math.sqrt(3) * 29 * (c.r + c.q / 2)];
+}
+function point(c: Circle, s: number): [number, number] {
+  const [x, y] = center(c);
+  const a = (s * Math.PI) / 6;
+  return [x + Math.cos(a) * RADIUS * 0.88, y + Math.sin(a) * RADIUS * 0.88];
+}
+function hexCorner(cx: number, cy: number, i: number): [number, number] {
+  const angle = (Math.PI / 180) * (60 * i);
+  return [cx + RADIUS * 1.02 * Math.cos(angle), cy + RADIUS * 1.02 * Math.sin(angle)];
+}
+
+function drawField(): void {
+  for (const [cellId, concentrations] of field.cells) {
+    const q = Math.floor(cellId / 128) - 64, r = (cellId % 128) - 64;
+    const [cx, cy] = center({ q, r });
+    if (cx < -RADIUS || cx > 900 + RADIUS || cy < -RADIUS || cy > 720 + RADIUS) continue;
+    const [cr, cg, cb] = concentrations.map((v) => Math.max(0, Math.min(255, Math.round((v / INITIAL_CONCENTRATION_MAX) * 255))));
+    ctx.fillStyle = `rgba(${cr}, ${cg}, ${cb}, 0.22)`;
+    ctx.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const [hx, hy] = hexCorner(cx, cy, i);
+      if (i === 0) ctx.moveTo(hx, hy);
+      else ctx.lineTo(hx, hy);
+    }
+    ctx.closePath();
+    ctx.fill();
+  }
+}
+
+function draw(): void {
+  ctx.fillStyle = "#071321";
+  ctx.fillRect(0, 0, 900, 720);
+  drawField();
+
+  const byId = new Map(state.circles.map((c) => [c.id, c]));
+  ctx.strokeStyle = "#f0f5ff";
+  ctx.lineWidth = 4;
+  for (const b of state.bonds) {
+    const a = byId.get(b.a), z = byId.get(b.b);
+    if (!a || !z) continue;
+    ctx.beginPath();
+    ctx.moveTo(...center(a));
+    ctx.lineTo(...center(z));
+    ctx.stroke();
+  }
+
+  for (const c of state.circles) {
+    const [x, y] = center(c);
+    ctx.beginPath();
+    ctx.arc(x, y, RADIUS, 0, Math.PI * 2);
+    ctx.fillStyle = c.id === selected ? "#355b79" : "#244357";
+    ctx.fill();
+    ctx.strokeStyle = c.id === selected ? "#ffdd84" : "#7094a8";
+    ctx.lineWidth = c.id === selected ? 3 : 1;
+    ctx.stroke();
+
+    // Every non-receptor chord in neutral white, same as the other geometric labs.
+    const receptorEdgeKeys = new Set(RECEPTOR_PAIRS.map(([a, b]) => `${a},${b}`));
+    ctx.strokeStyle = "#d0e9f4";
+    ctx.lineWidth = 1.2;
+    for (const [a, b] of edgeList(c.graph)) {
+      if (receptorEdgeKeys.has(`${a},${b}`)) continue;
+      ctx.beginPath();
+      ctx.moveTo(...point(c, a));
+      ctx.lineTo(...point(c, b));
+      ctx.stroke();
+    }
+    // Then each grown receptor chord in its own species color, on top.
+    for (let k = 0; k < NUM_SPECIES; k++) {
+      const [a, b] = RECEPTOR_PAIRS[k]!;
+      if (!hasEdge(c.graph, a, b)) continue;
+      ctx.strokeStyle = SPECIES_COLOR[k]!;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(...point(c, a));
+      ctx.lineTo(...point(c, b));
+      ctx.stroke();
+    }
+    ctx.fillStyle = "#f3f7ff";
+    ctx.font = "11px sans-serif";
+    ctx.fillText(String(c.id), x - 5, y + 4);
+  }
+
+  if (selector.options.length !== state.circles.length) {
+    selector.replaceChildren(
+      ...state.circles.map((c) => {
+        const o = document.createElement("option");
+        o.value = String(c.id);
+        o.textContent = `Circle ${c.id}`;
+        return o;
+      })
+    );
+  }
+  const c = byId.get(selected) ?? state.circles[0]!;
+  selector.value = String(c.id);
+  const d = diagnostics(state);
+  const fieldTotals = totalField(field);
+  const rows: [string, string][] = [
+    ["Tick", String(state.tick)],
+    ["Circles", String(state.circles.length)],
+    ["Bonds", String(state.bonds.length)],
+    ["Selected bonded neighbors", String(bondsOf(state, c.id).length)],
+    ...SPECIES.map((name, k): [string, string] => [
+      `Field total / absorbed: ${name}`,
+      `${fieldTotals[k]!.toFixed(1)} / ${field.totalAbsorbed[k]!.toFixed(1)}`,
+    ]),
+    ["Selected circle's receptors", SPECIES.filter((_, k) => hasEdge(c.graph, ...RECEPTOR_PAIRS[k]!)).join(", ") || "none"],
+    ["Model energy / material error", `${d.energyError.toFixed(2)} / ${d.materialError}`],
+    ["Uptake cap per circle per species per tick", String(UPTAKE_RATE)],
+  ];
+  stats.replaceChildren(
+    ...rows.flatMap(([k, v]) => {
+      const dt = document.createElement("dt"), dd = document.createElement("dd");
+      dt.textContent = k;
+      dd.textContent = v;
+      return [dt, dd];
+    })
+  );
+}
+
+function advance(): void {
+  try {
+    step(state);
+    stepChemicalField(field);
+    exploitField(state, field);
+    errorEl.textContent = "";
+  } catch (e) {
+    running = false;
+    runButton.textContent = "Run";
+    errorEl.textContent = String(e);
+  }
+  draw();
+}
+
+el<HTMLButtonElement>("cf-step").addEventListener("click", () => {
+  running = false;
+  runButton.textContent = "Run";
+  advance();
+});
+runButton.addEventListener("click", () => {
+  running = !running;
+  runButton.textContent = running ? "Pause" : "Run";
+  last = 0;
+});
+el<HTMLButtonElement>("cf-reset").addEventListener("click", () => {
+  const input = el<HTMLInputElement>("cf-seed");
+  const seed = Number(input.value);
+  if (input.value.trim() === "" || !Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) {
+    errorEl.textContent = "Invalid seed";
+    return;
+  }
+  state = create(seed, el<HTMLSelectElement>("cf-mode").value === "scatter" ? "scatter" : "cluster");
+  state.rate = 0;
+  field = createChemicalField(seed);
+  selected = state.circles[0]!.id;
+  running = false;
+  runButton.textContent = "Run";
+  errorEl.textContent = "";
+  draw();
+});
+selector.addEventListener("change", () => {
+  selected = Number(selector.value);
+  draw();
+});
+canvas.addEventListener("click", (e) => {
+  const r = canvas.getBoundingClientRect();
+  const x = ((e.clientX - r.left) * 900) / r.width;
+  const y = ((e.clientY - r.top) * 720) / r.height;
+  const c = state.circles.find((c) => {
+    const [cx, cy] = center(c);
+    return Math.hypot(cx - x, cy - y) <= RADIUS;
+  });
+  if (c) {
+    selected = c.id;
+    draw();
+  }
+});
+el<HTMLButtonElement>("cf-mutate").addEventListener("click", () => {
+  const a = Number(el<HTMLInputElement>("cf-a").value), b = Number(el<HTMLInputElement>("cf-b").value);
+  errorEl.textContent = Number.isInteger(a) && Number.isInteger(b) && mutate(state, selected, a, b) ? "" : "Invalid sites or insufficient energy/material";
+  draw();
+});
+function frame(time: number): void {
+  if (running && (last === 0 || time - last >= 125)) {
+    advance();
+    last = time;
+  }
+  requestAnimationFrame(frame);
+}
+draw();
+requestAnimationFrame(frame);

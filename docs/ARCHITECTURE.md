@@ -5452,3 +5452,121 @@ unmatched-but-previously-alive organism's true fate is still never
 resolved, only frozen; rings and moons emergent from real orbital
 mechanics remain the last unstarted stage from the original
 gravity-lab plan.
+
+## Chemical Field Lab: construction-gated exploitation of a diffusing background medium
+
+**What prompted this:** asked whether the recently-merged Geometric
+Chemistry / Internal Geometry labs could be used to simulate "cells
+developing in liquid." Read both in full first. Found, and said
+plainly before building anything: neither has real liquid physics.
+Geometric Chemistry (`src/geometric/model.ts`) has no medium concept
+at all. The Internal Geometry Lab's "Provisional aqueous gradient"
+option is cosmetic only -- its own UI text says so twice ("provisional
+visualization only", and a diagnostics row reading "Aqueous chemistry:
+Visual placeholder only"); the draw code confirms it's a static CSS
+gradient never read by `step()`. Clarified with the user what "liquid"
+should actually do (a diffusing field of distinct chemicals a circle
+can only exploit depending on its own construction) and which base to
+build on (a new standalone lab over the existing Geometric Chemistry
+circles, not the live biology/planet pipeline) before writing anything.
+
+**What this adds:** two new modules, neither modifying `model.ts`.
+
+- `src/geometric/chemical-field.ts` (pure, fully tested): a
+  multi-species (`NUM_SPECIES = 3`, flavor-labeled `carbon`,
+  `nitrogen`, `sulfur`) concentration field over the same bounded hex
+  lattice circles already live on. Each species has exactly one
+  "receptor" chord (`RECEPTOR_PAIRS`, an evenly-spaced invented
+  convention -- one diametric chord per species) -- a circle can only
+  draw energy from a species if its own real chord graph currently has
+  that exact chord, via `model.ts`'s own real `grow`/`mutate`. Nothing
+  else about a circle's position, bonding, or history matters to
+  uptake -- only its present construction.
+- `src/geometric/chemical-field-lab.ts`: a new standalone route
+  (`?experiment=chemical-field`, "Chemical Field Lab") that steps
+  `model.ts`'s own `step()` (every existing circle rule, unmodified)
+  alongside `stepChemicalField`/`exploitField` each frame, and draws
+  the field as a translucent per-cell RGB hex tint (one channel per
+  species) with each circle's grown receptor chords picked out in that
+  species' color, so which circles can exploit which chemicals is
+  visible at a glance.
+
+**Design choices stated plainly, as invented/simplifying conventions:**
+- Species names are arbitrary flavor labels for otherwise-interchangeable
+  numeric channels -- no stoichiometry, no reaction network, no claim
+  about real carbon/nitrogen/sulfur chemistry.
+- `RECEPTOR_PAIRS`' one-chord-per-species mapping is a deliberately
+  simple, evenly-spaced invented convention, independent of
+  `model.ts`'s own motif/bonding rules.
+- Diffusion is ordinary pairwise-flux relaxation at one global
+  `DIFFUSION_RATE`, not a real PDE solve -- no viscosity, temperature,
+  or turbulence.
+- Uptake is capped at `UPTAKE_RATE` per circle per species per tick,
+  and routed through `model.ts`'s own `state.injected` counter -- the
+  same counter its existing flat energy-reservoir input uses -- so the
+  field is modeled as a second, spatially distributed,
+  construction-gated input source, and `model.ts`'s own
+  `energy()`/`diagnostics()` closed-ledger check keeps balancing
+  exactly rather than needing a second, disconnected accounting system.
+  The lab turns `model.ts`'s own flat reservoir off (`state.rate = 0`)
+  so the field is the circles' only real energy input, but the two
+  mechanisms are otherwise independent and could run together.
+
+**A real bug found and fixed during this work, not just a test fix:**
+the first `stepChemicalField` implementation mutated cells in place
+while iterating the field's own `Map`, so a cell's diffusion result
+depended on Map iteration order within the same tick (effectively
+Gauss-Seidel) -- inconsistent with `model.ts`'s own explicitly stated
+discipline ("every step is evaluated against an immutable copy of the
+previous state"). Fixed by computing every flux from a frozen
+pre-tick snapshot and only then applying deltas to the live cells,
+matching that same discipline. A single-pair isolation test (flagged
+this exact bug on first run: 6.31 instead of the predicted 7.5)
+confirmed the fix produces the closed-form-exact result once properly
+isolated from the rest of the (randomly seeded) field.
+
+**Stated limitations:**
+- No cell division, growth of new circles, or shedding -- out of
+  scope for this change; `model.ts`'s own existing `fragment` rule
+  (total integrity collapse) is the only population-shrinking
+  mechanism, inherited unmodified.
+- `chemical-field-lab.ts` itself (the DOM-wiring view) has no
+  automated test coverage, consistent with this project's existing
+  convention for other lab view files (`internal-lab.ts`, Geometric
+  Chemistry's own `view.ts`) -- only the underlying pure model logic
+  (`chemical-field.ts`) is unit tested.
+- The field only exists over `AREA_RADIUS_FIELD` (kept numerically
+  equal to, but not imported from, `model.ts`'s own `AREA_RADIUS` --
+  cross-checked by a dedicated test so the two can't silently drift
+  apart without failing).
+
+**Verification:**
+- `src/geometric/chemical-field.test.ts`: 10 new tests -- the field's
+  own area radius matches model.ts's real one; every in-area cell is
+  seeded, deterministically, within the stated bounds; exactly
+  `NUM_SPECIES` distinct valid receptor chords exist; diffusion exactly
+  conserves each species' total quantity across the whole field over
+  many ticks; an isolated single-pair spike produces the exact
+  predicted flux (this is the test that caught the ordering bug above);
+  a circle with none of the receptor chords absorbs nothing and leaves
+  the field untouched; a circle with exactly one receptor chord
+  absorbs only that species, crediting its own energy and the field's
+  `totalAbsorbed` by the identical amount; uptake is capped at
+  `UPTAKE_RATE` even when the cell holds far more; uptake never draws
+  more than a near-empty cell actually holds; uptake correctly keeps
+  `model.ts`'s own real `energy()` ledger balanced end to end
+  (circles boosted via its own real `mutate()`, rebaselined the same
+  way `model.ts`'s own tests rebaseline a hand-built `State`).
+- Full project suite: **500/500 passing across 37 files** (up from
+  490/36) -- zero regressions. `npx tsc --noEmit` and `npx vite build`
+  both clean.
+- Live-browser verification was not attempted: this session's client
+  had no reachable browser tool again this turn (Claude in Chrome
+  reported not connected), stated plainly rather than left unclear,
+  same as the tree-of-life entry above.
+
+**Still outstanding:** cell division/shedding tied to accumulated
+species-specific resources, if that's wanted next; a genuine
+visual/screenshot check of this lab too, next time a reachable browser
+tool is available; everything listed as still outstanding in the
+entries above this one, unchanged.
