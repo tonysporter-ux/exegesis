@@ -128,6 +128,128 @@ export interface MergeEvent {
   readonly combined: ChemicalBody;
 }
 
+export interface ContactPair {
+  readonly aId: number;
+  readonly bId: number;
+  readonly normal: readonly [number, number];
+  readonly point: readonly [number, number];
+  readonly relativeVelocity: readonly [number, number];
+  readonly contactState: "swept first contact" | "already overlapping; prior contact unresolved";
+}
+
+export interface ContactStep {
+  readonly bodies: readonly ChemicalBody[];
+  readonly fraction: number;
+  readonly contactFraction: number;
+  readonly contacts: readonly ContactPair[];
+}
+
+function pairKey(aId: number, bId: number): string {
+  return `${Math.min(aId, bId)}:${Math.max(aId, bId)}`;
+}
+
+/**
+ * Advances one orbital step, stopping just before the earliest contact on
+ * the straight chord between its start and end states. This is a bounded
+ * swept-contact approximation, not a continuous N-body collision solver.
+ */
+export function stepChemicalSystemToContact(
+  bodies: readonly ChemicalBody[],
+  orbitOptions: OrbitStepOptions,
+  radiusScale: number = DEFAULT_RADIUS_SCALE,
+  ignoredPairs: ReadonlySet<string> = new Set(),
+): ContactStep {
+  const stepped = stepOrbits(bodies, orbitOptions);
+  const byId = new Map(stepped.map((body) => [body.id, body]));
+  const candidates: Array<{ pair: ContactPair; fraction: number; safeOffset: number }> = [];
+  const activeIgnored = new Set(ignoredPairs);
+
+  for (let i = 0; i < bodies.length; i++) {
+    const a = bodies[i]!;
+    const steppedA = byId.get(a.id)!;
+    for (let j = i + 1; j < bodies.length; j++) {
+      const b = bodies[j]!;
+      const steppedB = byId.get(b.id)!;
+      const key = pairKey(a.id, b.id);
+      const radius = bodyRadius(a.mass, radiusScale) + bodyRadius(b.mass, radiusScale);
+      const separationTolerance = Math.max(1e-6, radius * 1e-6);
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const startDistance = Math.hypot(dx, dy);
+      if (activeIgnored.has(key)) {
+        if (startDistance <= radius + separationTolerance) continue;
+        activeIgnored.delete(key);
+      }
+
+      const endDx = steppedB.x - steppedA.x;
+      const endDy = steppedB.y - steppedA.y;
+      const deltaX = endDx - dx;
+      const deltaY = endDy - dy;
+      const quadratic = deltaX * deltaX + deltaY * deltaY;
+      const linear = 2 * (dx * deltaX + dy * deltaY);
+      const constant = dx * dx + dy * dy - radius * radius;
+      let fraction: number | null = null;
+      if (startDistance < radius - separationTolerance) {
+        fraction = 0;
+      } else if (startDistance <= radius + separationTolerance) {
+        if (dx * deltaX + dy * deltaY <= 0) fraction = 0;
+      } else if (quadratic > 0) {
+        const discriminant = linear * linear - 4 * quadratic * constant;
+        if (discriminant >= 0) {
+          const root = (-linear - Math.sqrt(discriminant)) / (2 * quadratic);
+          if (root >= 0 && root <= 1) fraction = root;
+        }
+      }
+      if (fraction === null) continue;
+
+      const contactX = dx + deltaX * fraction;
+      const contactY = dy + deltaY * fraction;
+      const distance = Math.hypot(contactX, contactY) || 1;
+      const aX = a.x + (steppedA.x - a.x) * fraction;
+      const aY = a.y + (steppedA.y - a.y) * fraction;
+      const bX = b.x + (steppedB.x - b.x) * fraction;
+      const bY = b.y + (steppedB.y - b.y) * fraction;
+      candidates.push({
+        fraction,
+        safeOffset: Math.max(1e-12, separationTolerance * 0.5 / (Math.hypot(deltaX, deltaY) || 1)),
+        pair: {
+          aId: a.id,
+          bId: b.id,
+          normal: [contactX / distance, contactY / distance],
+          point: [
+            (aX + bX) / 2 + contactX / distance * (bodyRadius(a.mass, radiusScale) - bodyRadius(b.mass, radiusScale)) / 2,
+            (aY + bY) / 2 + contactY / distance * (bodyRadius(a.mass, radiusScale) - bodyRadius(b.mass, radiusScale)) / 2,
+          ],
+          relativeVelocity: [steppedB.vx - steppedA.vx, steppedB.vy - steppedA.vy],
+          contactState: startDistance < radius - separationTolerance
+            ? "already overlapping; prior contact unresolved"
+            : "swept first contact",
+        },
+      });
+    }
+  }
+
+  if (candidates.length === 0) return { bodies: stepped.map((body) => ({ ...body, chemistry: bodies.find((source) => source.id === body.id)!.chemistry })), fraction: 1, contactFraction: 1, contacts: [] };
+  const firstContact = Math.min(...candidates.map((candidate) => candidate.fraction));
+  const simultaneousCandidates = candidates
+    .filter((candidate) => Math.abs(candidate.fraction - firstContact) <= 1e-8);
+  const simultaneous = simultaneousCandidates
+    .map((candidate) => candidate.pair)
+    .sort((a, b) => a.aId - b.aId || a.bId - b.bId);
+  const safeFraction = Math.max(0, firstContact - Math.max(...simultaneousCandidates.map((candidate) => candidate.safeOffset)));
+  const contactBodies = bodies.map((body) => {
+    const end = byId.get(body.id)!;
+    return {
+      ...body,
+      x: body.x + (end.x - body.x) * safeFraction,
+      y: body.y + (end.y - body.y) * safeFraction,
+      vx: body.vx + (end.vx - body.vx) * safeFraction,
+      vy: body.vy + (end.vy - body.vy) * safeFraction,
+    };
+  });
+  return { bodies: contactBodies, fraction: safeFraction, contactFraction: firstContact, contacts: simultaneous };
+}
+
 export function stepChemicalSystem(
   bodies: readonly ChemicalBody[],
   orbitOptions: OrbitStepOptions,
