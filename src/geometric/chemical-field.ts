@@ -85,7 +85,7 @@
  * split, not a reimplementation of anything in model.ts.
  */
 
-import { SITES, cellKey, edgeCount, emptyGraph, hasEdge, inArea, MAX_INTEGRITY, type Circle, type State } from "./model";
+import { GROW_COST, SITES, cellKey, edgeCount, emptyGraph, hasEdge, inArea, MAX_INTEGRITY, type Circle, type State } from "./model";
 
 export const NUM_SPECIES = 3;
 /** Arbitrary flavor labels for the three channels -- see header comment. */
@@ -287,15 +287,54 @@ function starve(state: State, field: ChemicalField, circle: Circle): void {
   circle.graph = emptyGraph();
   circle.integrity = MAX_INTEGRITY;
   if (circle.energy < 0) { state.heat += circle.energy; circle.energy = 0; }
+  // Bootstrap, added after actually running this lab and measuring what
+  // happened without it: a circle that just lost every chord, including
+  // any receptor, can never earn energy again under this lab's own rules
+  // (field access requires an already-grown receptor chord; growing any
+  // chord back, model.ts's own real `grow` rule or the operator `mutate`,
+  // costs GROW_COST -- more energy than a just-starved circle has). With
+  // state.rate left at 0 (the field is this lab's only other income),
+  // that is a real, measured, permanent dead end, not a pressure a
+  // circle can act against -- the entire starting population hit it
+  // within about 20 ticks in every run tried. This pulls GROW_COST back
+  // out of state.heat (not fabricated: the same closed pool spend() and
+  // the clamp just above both pay into, transferred back rather than
+  // created, so energy(s) stays exactly closed) and credits it to the
+  // circle, giving it exactly one real shot at regrowing some chord --
+  // construction is still gated and still left to real chance, nothing
+  // here grows a receptor chord directly or guarantees survival.
+  const bootstrap = Math.min(GROW_COST, Math.max(0, state.heat));
+  circle.energy += bootstrap;
+  state.heat -= bootstrap;
   state.bonds = state.bonds.filter((b) => b.a !== circle.id && b.b !== circle.id);
   logStarvation(state, field, circle.id, chordsLost);
 }
 
 /** Energy level at which a circle has enough of a sustained surplus,
- * beyond its own ongoing upkeep, to bud off a new circle. An invented,
- * tunable threshold like every other constant in this file: kept well
- * above UPKEEP_RATE and UPTAKE_RATE so it takes several ticks of real
- * field exploitation, not one lucky tick, to reach. */
+ * beyond its own ongoing upkeep, to bud off a new circle. MUST stay
+ * above INITIAL_ENERGY (model.ts's own starting energy per circle, 6)
+ * -- a threshold at or below that would trigger on the population's
+ * own starting deposit (which only ever drains, one tick of upkeep
+ * already brings a fresh circle to 5.7) rather than on anything
+ * actually earned, which is a different mechanic entirely (a one-time
+ * initial thinning, not a reward for play) and not what was asked for.
+ *
+ * Actually running this lab for 100,000 ticks (see
+ * docs/ARCHITECTURE.md) measured the real ceiling: once the initial
+ * deposit has fully drained (tick > 50), the highest energy any
+ * circle reached from genuine, ongoing field exploitation alone, over
+ * the entire run, was ~2.6 -- far below 6. Receptor chords are rare to
+ * grow by chance and easily lost again (to a random prune/rearrange
+ * roll, or to starvation), so a circle essentially never sustains
+ * exploitation long enough to climb far above its own upkeep. That
+ * means no number both clears the INITIAL_ENERGY floor above AND sits
+ * within the genuinely-reachable range below -- there is currently no
+ * value for this constant that makes division a real, earned, ongoing
+ * mechanic rather than either (a) silent dead code, or (b) a fluke of
+ * the starting deposit. Kept at 12 (safely above the floor, so (b)
+ * cannot happen) rather than lowered into (b)'s range -- division is
+ * honestly rare-to-never under the current UPKEEP_RATE/UPTAKE_RATE/
+ * receptor-rarity balance, not quietly made to look functional. */
 export const DIVISION_THRESHOLD = 12;
 
 /**

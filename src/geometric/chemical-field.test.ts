@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AREA_RADIUS, cellKey, create, diagnostics, edgeCount, energy, material, mutate, setEdge, emptyGraph, MAX_INTEGRITY } from "./model";
+import { AREA_RADIUS, cellKey, create, diagnostics, edgeCount, energy, material, mutate, setEdge, emptyGraph, MAX_INTEGRITY, GROW_COST } from "./model";
 import {
   AREA_RADIUS_FIELD, DIFFUSION_RATE, INITIAL_CONCENTRATION_MAX, NUM_SPECIES, RECEPTOR_PAIRS, UPKEEP_RATE, UPTAKE_RATE, DIVISION_THRESHOLD,
   applyUpkeep, attemptDivision, createChemicalField, exploitField, stepChemicalField, totalField,
@@ -170,7 +170,7 @@ describe("natural limits: metabolic upkeep and starvation", () => {
     expect(c.integrity).toBe(MAX_INTEGRITY);
   });
 
-  it("a circle driven negative by upkeep starves: chords shed to reserve, graph emptied, integrity restored, bonds released, energy clamped to 0", () => {
+  it("a circle driven negative by upkeep starves: chords shed to reserve, graph emptied, integrity restored, bonds released", () => {
     const state = create(2, "cluster");
     const field = createChemicalField(2);
     const c = state.circles[0]!;
@@ -190,8 +190,36 @@ describe("natural limits: metabolic upkeep and starvation", () => {
     expect(edgeCount(c.graph)).toBe(0);
     expect(c.reserve).toBe(reserveBefore + 2);
     expect(c.integrity).toBe(MAX_INTEGRITY);
-    expect(c.energy).toBe(0);
+    expect(c.energy).toBeGreaterThanOrEqual(0); // clamped, then given whatever small bootstrap state.heat could afford -- see the dedicated bootstrap tests below for the exact amount
     expect(state.bonds.some((b) => b.a === c.id || b.b === c.id)).toBe(false);
+  });
+
+  it("starving leaves the circle with a small bootstrap (capped at GROW_COST) pulled back out of state.heat, rather than exactly 0 -- found by actually running the lab: without this, a chordless, zero-energy circle can never earn again (field access needs a chord; growing one back costs more energy than it has) and the whole population permanently flatlines within ~20 ticks", () => {
+    const state = create(2, "cluster");
+    const field = createChemicalField(2);
+    const c = state.circles[0]!;
+    c.energy = 0.1; // will go negative under upkeep
+    state.heat = 100; // plenty already banked, so the bootstrap is capped by GROW_COST itself, not by scarcity -- isolates this assertion from exactly how much heat this tick's own upkeep happened to credit first
+
+    applyUpkeep(state, field);
+
+    expect(c.energy).toBeCloseTo(GROW_COST, 6);
+  });
+
+  it("the bootstrap never manufactures energy: when state.heat has almost nothing banked yet, it tops the circle up only as far as the heat actually allows", () => {
+    const state = create(2, "cluster");
+    const field = createChemicalField(2);
+    const c = state.circles[0]!; // processed first in applyUpkeep's own iteration order (cluster mode's center circle, added first by create())
+    c.energy = 0.1;
+    state.heat = 0; // nothing banked yet; this circle's own upkeep credit is the only heat that will exist by the time it starves
+
+    applyUpkeep(state, field);
+
+    // By hand: 0.1 - UPKEEP_RATE(0.3) = -0.2, crediting heat to 0.3; the
+    // clamp absorbs the -0.2 back into heat (-> 0.1); bootstrap =
+    // min(GROW_COST, 0.1) = 0.1.
+    expect(c.energy).toBeCloseTo(0.1, 6);
+    expect(c.energy).toBeLessThan(GROW_COST);
   });
 
   it("logs a starvation event under the existing 'fragment' rule, bumps its shared count AND field.starved specifically", () => {

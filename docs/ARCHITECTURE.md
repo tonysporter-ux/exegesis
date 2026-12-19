@@ -5768,3 +5768,115 @@ involved.
 entries above, unchanged, plus the two limitations named just above
 (division doesn't add new net resources; long-run population dynamics
 unobserved).
+
+## Chemical Field Lab: actually running it -- a real deadlock found and fixed, and an honest look at division
+
+Follow-up to the division/separate-counters/irregular-bodies entry
+above, prompted directly: "Run it." Previously, no one had actually
+run this lab for any length of time; everything about its long-run
+behavior was reasoning, not measurement. This entry is what came from
+doing that, with a real headless script running the exact same
+per-tick sequence `chemical-field-lab.ts`'s own `advance()` uses
+(`step` -> `stepChemicalField` -> `exploitField` -> `applyUpkeep` ->
+`attemptDivision`), for tens of thousands of ticks, across multiple
+seeds (a scratch script, not committed -- see the repeated note on
+`scripts/` elsewhere in this doc).
+
+**A real bug, found by running it: permanent population lockup.**
+The very first run (2,000-5,000 ticks, 3 seeds) showed something
+alarming: population held steady, but `field.starved` climbed by
+roughly the full population size *every single tick*, forever, after
+about tick 20 -- and mean energy settled at exactly 0.00 and stayed
+there. Deeper instrumentation (tracking which circles still held a
+receptor chord, and how many had positive energy) showed the actual
+mechanism: once a circle starves, it loses every chord, including any
+receptor, and its energy is clamped to 0. But in this lab `state.rate
+= 0` (the field is the only other income, by original design), and
+regrowing *any* chord -- via model.ts's own real `grow` rule, or the
+operator `mutate` -- costs `GROW_COST` (2), which a circle holding
+exactly 0 energy can never afford. A chordless circle therefore can
+never earn again under any path: no receptor means no field income,
+and no energy means it can't grow a new receptor either. Every circle
+in every run hit this within about 20 ticks and never recovered --
+the "natural limit" as first built wasn't an ongoing pressure a circle
+could act against, it was a one-way trap for the entire population,
+directly contradicting the stated goal ("so they have to do something
+to continue").
+
+**The fix:** `starve()` now pulls a small bootstrap, capped at
+`GROW_COST`, back out of `state.heat` and credits it to the circle.
+This is not fabricated energy -- `state.heat` is the same closed pool
+`spend()` (and this very starvation clamp) pay into, so pulling a
+little back out and crediting the circle keeps `energy(s)` exactly
+conserved, verified by two new dedicated tests (one with heat
+plentiful, confirming the bootstrap is capped at exactly
+`GROW_COST`; one with heat scarce, confirming it never manufactures
+more than what's actually banked). Construction is still gated by real
+chance afterward -- this only gives a starved circle one real shot at
+regrowing *some* chord, same odds as any other circle, nothing targets
+a receptor specifically. Re-running after the fix: population holds
+steady (24, never fewer -- model.ts never removes a circle, only
+resets it), mean energy stabilizes into a steady, non-collapsing band
+(~1.0-1.3) indefinitely across 100,000 ticks x 3 seeds, and
+`energy()`/`material()` stay exactly closed throughout.
+
+**Division's honest reality, also found only by running it.** With
+the deadlock fixed, `DIVISION_THRESHOLD` was tried at several values
+(12, 8, 6, 5, 4) against the actual running lab. The first attempt to
+tune this went wrong in an instructive way: lowering the threshold to
+4 produced real divisions -- but tracing them down showed they weren't
+earned at all. `INITIAL_ENERGY` (model.ts's own starting value per
+circle) is 6, and by the time a fresh circle's first `applyUpkeep`
+runs it's already at 5.7 -- so any threshold at or below roughly 6
+triggers on the population's own starting deposit as it drains, not
+on anything a circle did. That's a different mechanic (a one-time
+initial thinning of the starting population) than what was asked for
+(a reward for sustained play), so it was reverted.
+
+The real, measured ceiling from genuine ongoing field exploitation
+alone (excluding the first ~50 ticks' initial-deposit transient) was
+then measured directly: across 100,000 ticks, no circle's energy ever
+exceeded **~2.6** from honest, sustained exploitation -- receptor
+chords are rare to grow by chance in the first place, and easily lost
+again to a random prune/rearrange roll or to a fresh starvation event,
+so a circle essentially never holds one long enough to climb far
+above its own upkeep. That leaves no value for `DIVISION_THRESHOLD`
+that is simultaneously safely above the ~6 initial-deposit floor
+(required, or division becomes the fluke described above) and within
+the ~2.6 genuinely-reachable ceiling (required, or division is dead
+code). `DIVISION_THRESHOLD` was left at 12 -- safely above the floor,
+so the fluke can't happen -- rather than lowered into a range where it
+would only look like it worked. Division is therefore, honestly,
+essentially unreachable under the current balance of `UPKEEP_RATE`,
+`UPTAKE_RATE`, and receptor rarity; the code for it is real, tested in
+isolation, and conservation-correct, but a 100,000-tick x 3-seed run of
+the actual lab produced zero division events.
+
+**What it would actually take to make division reachable (not done
+here -- a real design fork, not a bug fix):** some combination of
+raising `UPTAKE_RATE` relative to `UPKEEP_RATE` so a held receptor nets
+more per tick, lowering `UPKEEP_RATE` itself, or protecting a grown
+receptor chord from the random prune/rearrange rolls that currently
+dislodge it before it can accumulate anything -- any of which changes
+the lab's whole balance, not just one constant, and was left as an
+open question rather than guessed at.
+
+**Verification:**
+- `src/geometric/chemical-field.test.ts`: 2 new tests for the
+  bootstrap (23/23 in this file, up from 21); the two prior division
+  tests continue to pass unchanged at the reverted `DIVISION_THRESHOLD
+  = 12`.
+- Full project suite: **513/513 passing across 37 files** (up from
+  511/37) -- zero regressions. `npx tsc --noEmit` and `npx vite build`
+  both clean.
+- The headless scratch run itself (not part of the committed suite,
+  but the actual basis for every claim in this entry): 100,000 ticks x
+  3 seeds, post-fix, zero extinctions, zero ledger drift, zero
+  divisions, population steady at the 24 each run started with.
+
+**Still outstanding:** everything listed above, unchanged, plus:
+whether/how to retune the lab so division is actually reachable
+through play rather than honestly dead code at current constants; a
+real division child, once one does occur, has never been observed
+living long enough to itself divide or starve, since none has occurred
+in any run so far.
