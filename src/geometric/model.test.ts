@@ -112,6 +112,29 @@ describe("Geometric Circle Chemistry", () => {
     expect(s.events.length).toBeLessThanOrEqual(200);
   });
 
+  it("keeps advancing past 20,000 ticks with bounded memory and no slow-down after energy runs out", () => {
+    for (const mode of ["cluster", "scatter"] as const) {
+      const s = create(4475, mode);
+      let worst = 0;
+      for (let i = 0; i < 20000; i++) {
+        const t0 = performance.now();
+        step(s);
+        worst = Math.max(worst, performance.now() - t0);
+        if (i % 1000 === 999) {
+          expect(s.events.length).toBeLessThanOrEqual(200);
+          expect(diagnostics(s).energyError).toBe(0);
+          expect(diagnostics(s).materialError).toBe(0);
+        }
+      }
+      expect(s.tick).toBe(20000);
+      expect(s.reservoir).toBe(0);
+      expect(worst).toBeLessThan(50);
+      const snapshot = JSON.stringify(s);
+      expect(snapshot.length).toBeLessThan(100_000);
+      expect(importSnapshot(snapshot)).toEqual(s);
+    }
+  });
+
   it("rejects malformed snapshots", () => {
     const s = create(5);
     expect(() => importSnapshot(JSON.stringify({ ...s, version: 2 }))).toThrow();
