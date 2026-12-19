@@ -5677,3 +5677,94 @@ language.
 Chemical Field Lab entry above, unchanged, plus the two limitations
 named just above (no starvation-specific counter; no upside mechanic
 yet, only a downside for neglect).
+
+## Chemical Field Lab: reward side (division), separate counters, irregular circle bodies
+
+Follow-up to the natural-limits entry above, requested directly: break
+the shared starvation/structural-collapse counter apart so the lab can
+report starvation specifically, give circles that keep ahead of
+upkeep an actual benefit instead of only avoiding collapse, and make
+the circles visually irregular.
+
+**Separate counters (`chemical-field.ts`):** `ChemicalField` gained
+two own counters, `starved` and `divided`. Both `starve()` and the new
+`attemptDivision()` (below) still log under one of model.ts's own
+existing rule labels ("fragment" / "grow" respectively) so model.ts's
+shared `state.counts` stay meaningful and consistent with the
+precedent set in the prior entry -- but each also increments its own
+dedicated field counter, so the diagnostics panel can now show, side
+by side, the shared count and the lab-specific cause within it
+("Collapse events, structural or starved (shared counter)" next to
+"...of which starved specifically").
+
+**Division, the reward side (`attemptDivision`, `DIVISION_THRESHOLD =
+12`):** a circle whose energy reaches the threshold -- a sustained
+surplus well above both `UPKEEP_RATE` and `UPTAKE_RATE`, not one lucky
+tick -- buds off a new circle onto an adjacent empty lattice cell, if
+one exists this tick. The parent's own energy and reserve are each
+split exactly in half between parent and child (`Math.floor` on the
+integer `reserve` split keeps the remainder with the parent, so
+nothing is lost even on an odd number); nothing is created or
+destroyed, so model.ts's own `energy()`/`material()` ledgers stay
+closed through a division exactly as they do through upkeep and
+starvation, with no need to touch `state.heat` or `state.injected` at
+all -- a division is a pure transfer, not a cost. The child starts
+with an empty chord graph at full integrity: it inherits a stake of
+energy and reserve but no structure, the same as a freshly `create()`-d
+circle except costed from its parent instead of free. A circle with no
+empty neighboring cell keeps its surplus and can try again next tick;
+division is never forced onto an occupied cell. Logged under the
+existing "grow" rule label, the same precedent `starve()` set for
+"fragment": new growth in the population sense, not a new rule
+category model.ts doesn't have.
+
+**Irregular circle bodies (`chemical-field-lab.ts`, visual only, per
+the user's own explicit choice):** each circle's drawn body is now a
+smooth, deterministic "blob" (16 points around the circle, radius
+perturbed by two low-order sine harmonics seeded from the circle's own
+id, joined by quadratic curves through each pair's midpoint) instead
+of a perfect `ctx.arc`. Seeded from `id` alone, so it's stable frame to
+frame -- no flicker as a circle moves or changes. This is skin only:
+`point()`, which places chord/receptor sites on the RADIUS*0.88
+circle, is untouched, so every structural line drawn on top of a body
+still lands exactly where the real chord graph says it should.
+Verified synthetically (no live browser available) that the radius
+factor stays in [0.83, 1.17] across 500 sampled ids -- always
+positive, close enough to 1 that the shape stays a simple, convex-ish
+blob with no self-intersection risk from the two low harmonics
+involved.
+
+**Honest limitations:**
+- Division only transfers existing energy/reserve; it adds no new
+  capacity to the system (no new reservoir/field input), so a
+  population can grow its circle *count* this way but not create new
+  net resources -- growth is still bounded by what the field and the
+  (now disabled, `state.rate = 0`) flat reservoir actually provide.
+- No upper bound on population growth yet beyond running out of empty
+  adjacent cells and the field itself running dry under more mouths to
+  feed; whether this settles into an equilibrium, oscillates, or simply
+  stalls once the lattice fills has not been observed or characterized
+  here -- that would need an actual run, which wasn't done this round.
+- Live-browser verification of the blob rendering was not attempted:
+  no reachable browser tool this turn (Claude in Chrome reported not
+  connected), checked synthetically instead and stated plainly, same
+  as every prior entry in this doc.
+
+**Verification:**
+- `src/geometric/chemical-field.test.ts`: 5 new tests (21/21 in this
+  file, up from 16) -- a circle below `DIVISION_THRESHOLD` never
+  divides; a circle at or above it with an empty neighbor buds off a
+  child with energy and reserve split exactly in half, an empty graph,
+  and full integrity; a circle with no empty neighboring cell (cluster
+  mode's center circle, surrounded by all 6) keeps its surplus instead
+  of being forced to split onto an occupied cell; a division event
+  logs under "grow" and leaves `field.starved` untouched; a division
+  keeps `energy()` and `material()` exactly balanced.
+- Full project suite: **511/511 passing across 37 files** (up from
+  506/37) -- zero regressions. `npx tsc --noEmit` and `npx vite build`
+  both clean.
+
+**Still outstanding:** everything listed as still outstanding in the
+entries above, unchanged, plus the two limitations named just above
+(division doesn't add new net resources; long-run population dynamics
+unobserved).

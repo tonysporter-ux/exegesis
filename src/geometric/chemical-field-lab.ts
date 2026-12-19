@@ -13,8 +13,8 @@ import {
   create, step, mutate, edgeList, diagnostics, bondsOf, hasEdge, type Circle, type State,
 } from "./model";
 import {
-  NUM_SPECIES, SPECIES, RECEPTOR_PAIRS, UPTAKE_RATE, UPKEEP_RATE, INITIAL_CONCENTRATION_MAX,
-  createChemicalField, stepChemicalField, exploitField, applyUpkeep, totalField, type ChemicalField,
+  NUM_SPECIES, SPECIES, RECEPTOR_PAIRS, UPTAKE_RATE, UPKEEP_RATE, DIVISION_THRESHOLD, INITIAL_CONCENTRATION_MAX,
+  createChemicalField, stepChemicalField, exploitField, applyUpkeep, attemptDivision, totalField, type ChemicalField,
 } from "./chemical-field";
 
 const app = document.querySelector<HTMLDivElement>("#app");
@@ -26,7 +26,7 @@ const SPECIES_LEGEND = SPECIES.map((name, k) => `<span style="color:${SPECIES_CO
 app.innerHTML = `<main>
   <header>
     <h1>EXEGESIS | Chemical Field Lab</h1>
-    <p>Circles from Geometric Circle Chemistry, plus a real diffusing background of ${NUM_SPECIES} chemical channels (${SPECIES_LEGEND}). A circle can only draw energy from a species if its own chord graph currently has that species' specific receptor chord grown -- which species it can exploit depends entirely on its own construction, not on anything automatic. Existing is not free: every circle pays a flat metabolic upkeep every tick regardless of what it does, so a circle that never grows (and keeps) a receptor, or that drifts somewhere already drawn down, runs a deficit and eventually starves -- the same real consequence as a structural collapse (every chord shed, every bond released, reset to blank). See the labs' own README/ARCHITECTURE notes: species names and the receptor mapping are deliberately arbitrary labels, not a model of real chemistry.</p>
+    <p>Circles from Geometric Circle Chemistry, plus a real diffusing background of ${NUM_SPECIES} chemical channels (${SPECIES_LEGEND}). A circle can only draw energy from a species if its own chord graph currently has that species' specific receptor chord grown -- which species it can exploit depends entirely on its own construction, not on anything automatic. Existing is not free: every circle pays a flat metabolic upkeep every tick regardless of what it does, so a circle that never grows (and keeps) a receptor, or that drifts somewhere already drawn down, runs a deficit and eventually starves -- the same real consequence as a structural collapse (every chord shed, every bond released, reset to blank). A circle that instead keeps a sustained real surplus buds off a new circle onto an adjacent empty cell, splitting its energy and reserve in half -- the reward side of the same pressure. See the labs' own README/ARCHITECTURE notes: species names and the receptor mapping are deliberately arbitrary labels, not a model of real chemistry.</p>
   </header>
   <div class="layout">
     <section class="view">
@@ -107,6 +107,41 @@ function hexCorner(cx: number, cy: number, i: number): [number, number] {
   return [cx + RADIUS * 1.02 * Math.cos(angle), cy + RADIUS * 1.02 * Math.sin(angle)];
 }
 
+// Purely cosmetic: each circle's drawn body is a smooth, irregular
+// "blob" instead of a perfect circle, so the lab doesn't visually
+// imply a uniformity the model never claimed. This is skin only --
+// deterministic and seeded from the circle's own id so it's stable
+// frame to frame (no flicker), and it never touches the perfect
+// RADIUS*0.88 circle `point()` uses for chord/site geometry, which
+// stays exact for every structural line drawn on top.
+function blobRadiusFactor(id: number, angle: number): number {
+  const seed = (id * 2654435761) >>> 0;
+  const h1 = ((seed % 97) / 97) * Math.PI * 2;
+  const h2 = (((seed >>> 8) % 89) / 89) * Math.PI * 2;
+  const a1 = 0.07 + ((seed % 11) / 11) * 0.05;
+  const a2 = 0.03 + (((seed >>> 4) % 7) / 7) * 0.03;
+  return 1 + a1 * Math.sin(3 * angle + h1) + a2 * Math.sin(5 * angle + h2);
+}
+function drawBlobBody(cx: number, cy: number, id: number): void {
+  const n = 16;
+  const pts: [number, number][] = [];
+  for (let i = 0; i < n; i++) {
+    const angle = (i / n) * Math.PI * 2;
+    const r = RADIUS * blobRadiusFactor(id, angle);
+    pts.push([cx + Math.cos(angle) * r, cy + Math.sin(angle) * r]);
+  }
+  const mid = (a: [number, number], b: [number, number]): [number, number] => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  ctx.beginPath();
+  const start = mid(pts[n - 1]!, pts[0]!);
+  ctx.moveTo(start[0], start[1]);
+  for (let i = 0; i < n; i++) {
+    const cur = pts[i]!, next = pts[(i + 1) % n]!;
+    const m = mid(cur, next);
+    ctx.quadraticCurveTo(cur[0], cur[1], m[0], m[1]);
+  }
+  ctx.closePath();
+}
+
 function drawField(): void {
   for (const [cellId, concentrations] of field.cells) {
     const q = Math.floor(cellId / 128) - 64, r = (cellId % 128) - 64;
@@ -144,8 +179,7 @@ function draw(): void {
 
   for (const c of state.circles) {
     const [x, y] = center(c);
-    ctx.beginPath();
-    ctx.arc(x, y, RADIUS, 0, Math.PI * 2);
+    drawBlobBody(x, y, c.id);
     ctx.fillStyle = c.id === selected ? "#355b79" : "#244357";
     ctx.fill();
     ctx.strokeStyle = c.id === selected ? "#ffdd84" : "#7094a8";
@@ -207,6 +241,10 @@ function draw(): void {
     ["Uptake cap per circle per species per tick", String(UPTAKE_RATE)],
     ["Metabolic upkeep per circle per tick (natural limit)", String(UPKEEP_RATE)],
     ["Collapse events, structural or starved (shared counter)", String(state.counts.fragment)],
+    ["...of which starved specifically (unmet upkeep)", String(field.starved)],
+    ["Division threshold (energy, natural limit's reward)", String(DIVISION_THRESHOLD)],
+    ["Division events, model-shared grow counter", String(state.counts.grow)],
+    ["...of which were divisions specifically", String(field.divided)],
   ];
   stats.replaceChildren(
     ...rows.flatMap(([k, v]) => {
@@ -223,7 +261,8 @@ function advance(): void {
     step(state);
     stepChemicalField(field);
     exploitField(state, field);
-    applyUpkeep(state); // natural limit: existing is not free -- see chemical-field.ts's own header comment
+    applyUpkeep(state, field); // natural limit, cost side: existing is not free -- see chemical-field.ts's own header comment
+    attemptDivision(state, field); // natural limit, reward side: sustained surplus buds off a new circle
     errorEl.textContent = "";
   } catch (e) {
     running = false;

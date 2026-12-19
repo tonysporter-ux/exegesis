@@ -65,7 +65,24 @@
  * pressure that makes exploiting the field matter: a circle that never
  * grows (and keeps) a receptor chord, or that sits somewhere the field
  * has already been drawn down, runs an energy deficit every tick and
- * eventually starves back to a blank slate.
+ * eventually starves back to a blank slate. Both starve() and
+ * attemptDivision() (below) log under one of model.ts's own existing
+ * rule labels ("fragment" / "grow") so model.ts's shared counters stay
+ * meaningful, but each also bumps a dedicated `field.starved` /
+ * `field.divided` counter so this lab's own diagnostics can report the
+ * two causes separately rather than folding a lab-specific event into
+ * a count that, from model.ts's own code, could only mean one thing.
+ *
+ * NATURAL LIMITS, the reward side (attemptDivision, below): a circle
+ * that keeps its energy comfortably ahead of upkeep -- at or above
+ * DIVISION_THRESHOLD -- buds off a new circle onto an adjacent empty
+ * lattice cell, if one exists. The parent's own energy and reserve are
+ * each split in half between parent and child (never created or
+ * destroyed, so model.ts's own energy()/material() ledgers stay
+ * closed through a division exactly as they do through upkeep and
+ * starvation); the child starts with an empty chord graph at full
+ * integrity, inheriting a stake but no structure -- a plain budding
+ * split, not a reimplementation of anything in model.ts.
  */
 
 import { SITES, cellKey, edgeCount, emptyGraph, hasEdge, inArea, MAX_INTEGRITY, type Circle, type State } from "./model";
@@ -98,6 +115,10 @@ export type ChemicalField = {
   readonly cells: Map<number, number[]>;
   /** Running per-species total ever absorbed by any circle -- the other half of this module's conservation invariant. */
   readonly totalAbsorbed: number[];
+  /** Count of starvation events specifically -- see header comment on why this is tracked separately from model.ts's shared state.counts.fragment. */
+  starved: number;
+  /** Count of division events specifically -- see header comment on why this is tracked separately from model.ts's shared state.counts.grow. */
+  divided: number;
 };
 
 /** Same small xorshift32 family model.ts's own (private, unexported)
@@ -117,7 +138,7 @@ function forEachAreaCell(radius: number, fn: (q: number, r: number) => void): vo
 }
 
 export function createChemicalField(seed: number): ChemicalField {
-  const field: ChemicalField = { seed: seed >>> 0, rng: (seed >>> 0) || 1, tick: 0, cells: new Map(), totalAbsorbed: new Array(NUM_SPECIES).fill(0) };
+  const field: ChemicalField = { seed: seed >>> 0, rng: (seed >>> 0) || 1, tick: 0, cells: new Map(), totalAbsorbed: new Array(NUM_SPECIES).fill(0), starved: 0, divided: 0 };
   forEachAreaCell(AREA_RADIUS_FIELD, (q, r) => {
     // Two-decimal real-valued concentrations, not model.ts's own
     // integer-costed convention -- see header comment: diffusion
@@ -227,11 +248,11 @@ export const UPKEEP_RATE = 0.3;
  * through model.ts's own code. A circle whose energy goes negative
  * from this charge immediately starves (see `starve`, below).
  */
-export function applyUpkeep(state: State): void {
+export function applyUpkeep(state: State, field: ChemicalField): void {
   for (const circle of state.circles) {
     circle.energy -= UPKEEP_RATE;
     state.heat += UPKEEP_RATE;
-    if (circle.energy < 0) starve(state, circle);
+    if (circle.energy < 0) starve(state, field, circle);
   }
 }
 
@@ -240,9 +261,11 @@ export function applyUpkeep(state: State): void {
  * duplicated above: model.ts doesn't export it. Logged under the
  * existing "fragment" rule label since it is, deliberately, the exact
  * same visible consequence under a new real cause, not a new category
- * of its own. */
-function logStarvation(state: State, circleId: number, chordsLost: number): void {
+ * of its own; `field.starved` is where this lab tracks the cause
+ * separately (see header comment). */
+function logStarvation(state: State, field: ChemicalField, circleId: number, chordsLost: number): void {
   state.counts.fragment++;
+  field.starved++;
   state.events.push({ tick: state.tick, circle: circleId, rule: "fragment", text: `starved (unmet metabolic upkeep); ${chordsLost} chords shed and all bonds released` });
   if (state.events.length > 200) state.events.shift();
 }
@@ -258,12 +281,66 @@ function logStarvation(state: State, circleId: number, chordsLost: number): void
  * exact through a starvation event too, not just through ordinary
  * upkeep.
  */
-function starve(state: State, circle: Circle): void {
+function starve(state: State, field: ChemicalField, circle: Circle): void {
   const chordsLost = edgeCount(circle.graph);
   circle.reserve += chordsLost;
   circle.graph = emptyGraph();
   circle.integrity = MAX_INTEGRITY;
   if (circle.energy < 0) { state.heat += circle.energy; circle.energy = 0; }
   state.bonds = state.bonds.filter((b) => b.a !== circle.id && b.b !== circle.id);
-  logStarvation(state, circle.id, chordsLost);
+  logStarvation(state, field, circle.id, chordsLost);
+}
+
+/** Energy level at which a circle has enough of a sustained surplus,
+ * beyond its own ongoing upkeep, to bud off a new circle. An invented,
+ * tunable threshold like every other constant in this file: kept well
+ * above UPKEEP_RATE and UPTAKE_RATE so it takes several ticks of real
+ * field exploitation, not one lucky tick, to reach. */
+export const DIVISION_THRESHOLD = 12;
+
+/**
+ * The reward side of this module's natural limits (see header
+ * comment): a circle at or above DIVISION_THRESHOLD energy buds off a
+ * new circle onto an adjacent empty lattice cell, if one exists this
+ * tick. Energy and reserve are each split exactly in half between
+ * parent and child -- nothing created or destroyed, so model.ts's own
+ * energy()/material() ledgers stay closed through a division exactly
+ * as they do through upkeep and starvation -- and the child starts
+ * with an empty chord graph at full integrity, inheriting a stake but
+ * no structure, same as a freshly `create()`-d circle except costed
+ * from its parent instead of free. A circle with no empty neighboring
+ * cell this tick keeps its surplus and can try again next tick;
+ * division is never forced onto an occupied cell.
+ *
+ * Logged under the existing "grow" rule label, the same precedent
+ * starve() sets by reusing "fragment": this is new growth in the
+ * population sense, not a new rule category of its own. `field.divided`
+ * is where this lab tracks the cause separately from model.ts's own
+ * real chord-growth events, which also increment state.counts.grow.
+ */
+export function attemptDivision(state: State, field: ChemicalField): void {
+  const occupied = new Set(state.circles.map((c) => cellKey(c.q, c.r)));
+  for (const circle of [...state.circles]) {
+    if (circle.energy < DIVISION_THRESHOLD) continue;
+    let spot: readonly [number, number] | undefined;
+    for (const [dq, dr] of FIELD_DIRS) {
+      const q = circle.q + dq, r = circle.r + dr;
+      if (!inArea(q, r) || occupied.has(cellKey(q, r))) continue;
+      spot = [q, r];
+      break;
+    }
+    if (!spot) continue;
+    const [q, r] = spot;
+    const energyShare = circle.energy / 2;
+    const reserveShare = Math.floor(circle.reserve / 2);
+    circle.energy -= energyShare;
+    circle.reserve -= reserveShare;
+    const child: Circle = { id: state.nextId++, q, r, rot: 0, graph: emptyGraph(), energy: energyShare, integrity: MAX_INTEGRITY, reserve: reserveShare };
+    state.circles.push(child);
+    occupied.add(cellKey(q, r));
+    field.divided++;
+    state.counts.grow++;
+    state.events.push({ tick: state.tick, circle: circle.id, rule: "grow", text: `divided: budded circle ${child.id} with ${energyShare.toFixed(2)} energy and ${reserveShare} reserve` });
+    if (state.events.length > 200) state.events.shift();
+  }
 }

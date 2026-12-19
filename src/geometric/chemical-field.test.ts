@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { AREA_RADIUS, cellKey, create, diagnostics, edgeCount, energy, material, mutate, setEdge, emptyGraph, MAX_INTEGRITY } from "./model";
 import {
-  AREA_RADIUS_FIELD, DIFFUSION_RATE, INITIAL_CONCENTRATION_MAX, NUM_SPECIES, RECEPTOR_PAIRS, UPKEEP_RATE, UPTAKE_RATE,
-  applyUpkeep, createChemicalField, exploitField, stepChemicalField, totalField,
+  AREA_RADIUS_FIELD, DIFFUSION_RATE, INITIAL_CONCENTRATION_MAX, NUM_SPECIES, RECEPTOR_PAIRS, UPKEEP_RATE, UPTAKE_RATE, DIVISION_THRESHOLD,
+  applyUpkeep, attemptDivision, createChemicalField, exploitField, stepChemicalField, totalField,
 } from "./chemical-field";
 
 describe("chemical field", () => {
@@ -151,25 +151,28 @@ describe("chemical field", () => {
 describe("natural limits: metabolic upkeep and starvation", () => {
   it("charges every circle UPKEEP_RATE regardless of its own action, crediting state.heat the identical amount", () => {
     const state = create(1, "cluster");
+    const field = createChemicalField(1);
     const energyBefore = state.circles.map((c) => c.energy);
     const heatBefore = state.heat;
-    applyUpkeep(state);
+    applyUpkeep(state, field);
     state.circles.forEach((c, i) => expect(c.energy).toBeCloseTo(energyBefore[i]! - UPKEEP_RATE, 6));
     expect(state.heat).toBeCloseTo(heatBefore + UPKEEP_RATE * state.circles.length, 6);
   });
 
   it("a circle with enough energy to cover upkeep keeps its chords and bonds", () => {
     const state = create(2, "cluster");
+    const field = createChemicalField(2);
     const c = state.circles[0]!;
     c.energy = 10;
     const chordsBefore = edgeCount(c.graph);
-    applyUpkeep(state);
+    applyUpkeep(state, field);
     expect(edgeCount(c.graph)).toBe(chordsBefore);
     expect(c.integrity).toBe(MAX_INTEGRITY);
   });
 
   it("a circle driven negative by upkeep starves: chords shed to reserve, graph emptied, integrity restored, bonds released, energy clamped to 0", () => {
     const state = create(2, "cluster");
+    const field = createChemicalField(2);
     const c = state.circles[0]!;
     c.energy = 0.1; // less than UPKEEP_RATE -- will go negative
     c.graph = emptyGraph();
@@ -182,7 +185,7 @@ describe("natural limits: metabolic upkeep and starvation", () => {
     const neighbor = state.circles[1]!;
     state.bonds.push({ a: c.id, b: neighbor.id });
 
-    applyUpkeep(state);
+    applyUpkeep(state, field);
 
     expect(edgeCount(c.graph)).toBe(0);
     expect(c.reserve).toBe(reserveBefore + 2);
@@ -191,13 +194,16 @@ describe("natural limits: metabolic upkeep and starvation", () => {
     expect(state.bonds.some((b) => b.a === c.id || b.b === c.id)).toBe(false);
   });
 
-  it("logs a starvation event under the existing 'fragment' rule and bumps its count", () => {
+  it("logs a starvation event under the existing 'fragment' rule, bumps its shared count AND field.starved specifically", () => {
     const state = create(2, "cluster");
+    const field = createChemicalField(2);
     const c = state.circles[0]!;
     c.energy = 0;
     const fragmentCountBefore = state.counts.fragment;
-    applyUpkeep(state);
+    const starvedBefore = field.starved;
+    applyUpkeep(state, field);
     expect(state.counts.fragment).toBe(fragmentCountBefore + 1);
+    expect(field.starved).toBe(starvedBefore + 1);
     const lastEvent = state.events[state.events.length - 1]!;
     expect(lastEvent.rule).toBe("fragment");
     expect(lastEvent.circle).toBe(c.id);
@@ -206,23 +212,100 @@ describe("natural limits: metabolic upkeep and starvation", () => {
 
   it("the boundary is exact: energy landing at precisely 0 after upkeep does not starve", () => {
     const state = create(2, "cluster");
+    const field = createChemicalField(2);
     const c = state.circles[0]!;
     c.energy = UPKEEP_RATE; // lands exactly at 0, never negative
     const chordsBefore = edgeCount(c.graph);
-    applyUpkeep(state);
+    const starvedBefore = field.starved;
+    applyUpkeep(state, field);
     expect(c.energy).toBe(0);
     expect(edgeCount(c.graph)).toBe(chordsBefore); // untouched -- did not starve
+    expect(field.starved).toBe(starvedBefore);
   });
 
   it("keeps model.ts's own real energy() AND material() ledgers exactly balanced through ordinary upkeep and through a starvation event", () => {
     const state = create(4, "scatter");
+    const field = createChemicalField(4);
     state.rate = 0;
     // Force a mix: some circles will starve, some won't.
     state.circles.forEach((c, i) => { c.energy = i % 2 === 0 ? 0.1 : 50; });
     state.initialEnergy = energy(state);
     state.initialMaterial = material(state);
 
-    for (let i = 0; i < 5; i++) applyUpkeep(state);
+    for (let i = 0; i < 5; i++) applyUpkeep(state, field);
+
+    const d = diagnostics(state);
+    expect(d.energyError).toBeCloseTo(0, 6);
+    expect(d.materialError).toBeCloseTo(0, 6);
+  });
+});
+
+describe("natural limits: division (the reward side)", () => {
+  it("a circle below DIVISION_THRESHOLD never divides", () => {
+    const state = create(5, "cluster");
+    const field = createChemicalField(5);
+    state.circles.forEach((c) => { c.energy = DIVISION_THRESHOLD - 0.01; });
+    const countBefore = state.circles.length;
+    attemptDivision(state, field);
+    expect(state.circles.length).toBe(countBefore);
+    expect(field.divided).toBe(0);
+  });
+
+  it("a circle at or above DIVISION_THRESHOLD with an empty neighboring cell buds off a child, splitting energy and reserve exactly in half", () => {
+    const state = create(6, "scatter"); // scattered, isolated circles -- guarantees empty neighbor cells
+    const field = createChemicalField(6);
+    const c = state.circles[0]!;
+    c.energy = 20;
+    c.reserve = 7;
+    const energyBefore = c.energy, reserveBefore = c.reserve, countBefore = state.circles.length;
+
+    attemptDivision(state, field);
+
+    expect(state.circles.length).toBe(countBefore + 1);
+    const child = state.circles[state.circles.length - 1]!;
+    expect(c.energy + child.energy).toBeCloseTo(energyBefore, 6);
+    expect(c.reserve + child.reserve).toBe(reserveBefore);
+    expect(child.energy).toBeCloseTo(energyBefore / 2, 6);
+    expect(edgeCount(child.graph)).toBe(0);
+    expect(child.integrity).toBe(MAX_INTEGRITY);
+    expect(field.divided).toBe(1);
+    expect(state.counts.grow).toBeGreaterThan(0);
+  });
+
+  it("never divides onto an occupied cell: a circle fully surrounded by neighbors keeps its surplus instead", () => {
+    const state = create(7, "cluster"); // cluster mode: center circle has all 6 neighbors occupied
+    const field = createChemicalField(7);
+    const center = state.circles.find((c) => c.q === 0 && c.r === 0)!;
+    center.energy = 50;
+    const countBefore = state.circles.length;
+    const energyBefore = center.energy;
+    attemptDivision(state, field);
+    expect(state.circles.length).toBe(countBefore);
+    expect(center.energy).toBe(energyBefore); // kept its surplus, did not split it away for nothing
+    expect(field.divided).toBe(0);
+  });
+
+  it("logs a division event under the existing 'grow' rule, distinct from field.starved", () => {
+    const state = create(8, "scatter");
+    const field = createChemicalField(8);
+    const c = state.circles[0]!;
+    c.energy = 30;
+    attemptDivision(state, field);
+    const lastEvent = state.events[state.events.length - 1]!;
+    expect(lastEvent.rule).toBe("grow");
+    expect(lastEvent.text).toContain("divided");
+    expect(field.starved).toBe(0);
+  });
+
+  it("keeps model.ts's own real energy() AND material() ledgers exactly balanced through a division", () => {
+    const state = create(9, "scatter");
+    const field = createChemicalField(9);
+    state.rate = 0;
+    state.circles.forEach((c) => { c.energy = 30; c.reserve = 9; });
+    state.initialEnergy = energy(state);
+    state.initialMaterial = material(state);
+
+    attemptDivision(state, field);
 
     const d = diagnostics(state);
     expect(d.energyError).toBeCloseTo(0, 6);
