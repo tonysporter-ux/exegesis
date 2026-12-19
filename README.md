@@ -259,6 +259,58 @@ impact/fragmentation model is required before claiming that status. The
 legacy merge mode remains available for prior behavior but still is not
 a supported reaction or collision-physics model.
 
+## Geometric Chemistry
+
+Open **Geometric Chemistry** or use `?experiment=geometric` (on GitHub
+Pages: `https://tonysporter-ux.github.io/exegesis/?experiment=geometric`).
+It sits alongside Matrix Chemistry 001 and leaves that lab unchanged. It
+is an invented, deterministic sandbox, **not literal chemistry**, and it
+contains no "reproduce" or "create life" rule. Code lives in
+`src/geometric/`.
+
+Circles occupy a bounded hexagonal lattice of radius 6 (six-around-one
+packing). Each circle has 12 perimeter sites at 30° spacing and an internal
+graph of chords between sites, stored as a 66-bit edge bitset (three 22-bit
+words). Rotations are multiples of 30°; the six neighbor directions face
+sites 1, 3, 5, 7, 9, 11, and the opposite neighbor faces the site six steps
+around. Each circle carries energy, integrity (max 8), a material reserve,
+and a derived color: hue from chord count and rotation, saturation (shade)
+from integrity, lightness (tone) from energy. Starting arrangements are one
+seven-circle cluster or 24 scattered circles; each gets a random motif
+(star, triangle, square, hexagon or four asymmetric chords) at a random
+rotation.
+
+Every tick first moves up to 2 units from a finite 3,000-unit input
+reservoir into one random circle, then evaluates one universal local
+rulebook against an immutable copy of the previous state, resolving
+proposals in fixed id order:
+
+- **stressBreak / fragment** — a bond whose facing site has no chord, or
+  more bonds than chords, drains integrity; at half integrity one
+  unsupported bond breaks, at zero the circle sheds all chords (material
+  returns to its reserve) and all bonds.
+- **adhere** — unbonded neighbors whose facing sites both carry chords bond
+  with probability `(degA + degB) / 8`; otherwise the contact is counted
+  as **no reaction**.
+- **transfer** — bonded pairs with an energy gap of 2 or more pass 1 unit.
+- **release** — a bonded pair whose facing support was lost (or rarely at
+  random) breaks if one side can pay 1 energy to heat.
+- **grow / prune / rearrange** — adding a chord costs 2 energy and 1
+  material, removing one costs 1 energy and returns 1 material, moving a
+  chord endpoint one site costs 1 energy. Geometry visibly changes.
+- **rotate** — an unbonded circle next to neighbors it cannot face rotates
+  by the smallest multiple of 30° that aligns a chord with a neighbor.
+- **drift** — an unbonded circle moves to a free adjacent cell (1 energy).
+
+Conserved energy is `reservoir + Σ circle energy + heat`; conserved
+material is `Σ (reserve + chord count)`. The panel shows both errors, total
+no-reaction contacts, and per-rule activation counts. Select a circle to
+see its position, rotation, ledger values, chord list, bonds (with facing
+site) and recent rule-trigger history. "Toggle chord" applies a controlled
+one-chord mutation to the selected circle at the normal cost. Export writes
+the full state including the RNG; import validates and pauses. The same
+seed, arrangement and sequence of actions replay exactly.
+
 ## Chemical Collision experiment
 
 The separate **Chemical Collision** view is a small, deterministic
