@@ -6202,3 +6202,47 @@ Circle Chemistry). A scan of `INITIAL_CONCENTRATION_MAX` (the one
 knob that controls the size of the initial deposit without changing
 its finite nature) is in progress to check the cheaper option before
 considering the bigger one.
+
+## Chemical Field Lab x Compartment Permeability Lab: checked for a real hook, found none yet (investigation, no code change)
+
+A second, separate lab landed on `main` (PRs #18/#19): a standalone
+Compartment Permeability experiment (`src/geometric/compartment-lab.ts`,
+explicitly its own "independent reduced-order experiment... not the
+existing cell engine") -- flowing chemical field, two chambers with
+a tunable permeable opening, excess accumulation causing swelling and
+rupture. Checked whether this lab's "permeability bounds exchange,
+overload ruptures" idea has a real, already-computed hook into the
+Chemical Field Lab's circles, rather than assuming one.
+
+**Hook 1: tie uptake rate to `integrity` (model.ts's own bond-load
+stress stat), as a permeability dial.** Measured directly: across 5
+seeds x 150,000 ticks, sampled every 1,000 ticks (24,000 samples),
+`integrity` never once dropped below `MAX_INTEGRITY`, and zero bonds
+ever formed. This lab runs circles in `"scatter"` mode and nothing in
+its tick sequence causes adjacent circles to bond, so `integrity` is
+a dead stat here -- reusing it would be a no-op, not a real hook.
+
+**Hook 2: give a circle a rupture consequence when it's stuck at/above
+`DIVISION_THRESHOLD` with no empty neighbor to divide into** (the
+already-possible but currently inert branch in `attemptDivision`:
+`if (!spot) continue;`) -- the direct analog of the Compartment Lab's
+"transfer keeps happening, nothing relieves it until rupture."
+Measured directly against the real committed code: across 8 seeds x
+150,000 ticks, checked every tick (1.2 million checks), a circle sat
+blocked at/above threshold only 3 times total, peaking at 13.99
+before a neighboring cell opened back up. The lattice has enough
+room relative to population that landlocked overload practically
+never happens -- building a rupture mechanic on this hook would be
+dead code, the same mistake as the earlier `DIVISION_THRESHOLD=4`
+false positive.
+
+**Conclusion:** the two labs are honestly exploring different pieces
+of the same larger puzzle (construction-gated resource exploitation
+vs. boundary permeability and catastrophic overload), but at current
+population densities there is no real mechanical intersection point
+between them to wire together without inventing a scenario that
+doesn't actually arise in either lab's real dynamics. No code
+changed. A genuine wire-up would need a deliberate, larger change to
+population density or lattice crowding first (not attempted here, and
+not requested) -- or acceptance that these stay separate experiments
+until a real need to combine them appears.
