@@ -6120,3 +6120,85 @@ field cells grow scarce), both by design; this entry made a third
 generation and branching lineages reachable, it did not make division
 common or remove the self-limiting plateau. Deeper lineages (four
 generations or more) have not been looked for specifically.
+
+## Chemical Field Lab: why generation depth caps at 2 -- the field never refills (investigation, no code change)
+
+Following up on "deeper lineages (four generations or more) have not
+been looked for specifically": chased generation depth directly.
+
+**First attempt: raise `UPTAKE_RATE` further.** A scratch script
+(matching the real committed `exploitField`/`applyUpkeep`/
+`attemptDivision` logic, including the reserve-guarantee fix) scanned
+`UPTAKE_RATE` at 2, 2.5, 3, 4, and 5 against 10 seeds x 150,000 ticks
+each, tracing real parentage to find the deepest lineage at each
+value:
+
+```
+UPTAKE_RATE=2:   max generation depth = 2, total divisions = 88
+UPTAKE_RATE=2.5: max generation depth = 2, total divisions = 109
+UPTAKE_RATE=3:   max generation depth = 2, total divisions = 137
+UPTAKE_RATE=4:   max generation depth = 2, total divisions = 148
+UPTAKE_RATE=5:   max generation depth = 2, total divisions = 147
+```
+
+Raising the uptake rate 2.5x past its shipped value increases total
+divisions but never once unlocks generation 3 -- the lever that made
+generation 1 and generation 2 reachable stops working here. That is
+a real, measured result, not a guess.
+
+**Second attempt: check whether grandchildren are blocked by
+crowding or simply never earn enough.** A diagnostic against the real
+committed code tracked, for every generation->=2 circle, its peak-ever
+energy and whether it ever reached `DIVISION_THRESHOLD` (12) at all.
+Across the seeds sampled, grandchildren's peak-ever energy topped out
+around 6.3-6.4 -- roughly half the threshold -- and zero of them ever
+reached 12, whether or not an empty neighboring cell was available.
+Lattice crowding is not the bottleneck; grandchildren simply never
+accumulate enough energy to approach division in the first place.
+
+**Root cause, confirmed directly: the chemical field is a one-time,
+non-renewing resource, and it is almost entirely consumed within the
+first ~10-20% of any run.** Instrumented a direct measurement of
+total remaining field quantity (summed across all species and cells)
+over a full 150,000-tick run:
+
+```
+initial total field quantity (all species): 1798.52
+t=15000  remaining=87.00  (4.8% of initial)  totalAbsorbed=1711.52
+t=30000  remaining=20.32  (1.1% of initial)  totalAbsorbed=1778.20
+t=45000  remaining=4.68   (0.3% of initial)  totalAbsorbed=1793.84
+t=60000  remaining=0.94   (0.1% of initial)  totalAbsorbed=1797.58
+t=90000  remaining=0.05   (0.0% of initial)  totalAbsorbed=1798.47
+t=150000 remaining=0.00   (0.0% of initial)  totalAbsorbed=1798.52
+```
+
+The field has no regeneration mechanism (`createChemicalField` seeds
+it once; `stepChemicalField` only diffuses existing material, never
+adds any); `totalAbsorbed` converges on the full initial deposit and
+then everything goes flat. Population (30 circles here) stops
+changing once the field is dry, because nobody can earn fresh energy
+from it anymore -- diffusion just keeps redistributing dust. In other
+words, every division event this lab has ever produced, across every
+prior entry in this log, happened inside a brief "gold rush" window
+covering roughly the first 15,000-30,000 ticks of a 150,000-tick run
+-- the remaining 80-90% of every long run we've been using to hunt
+for deeper lineages was pure, confirmed stasis. Raising `UPTAKE_RATE`
+only makes the gold rush shorter (the same fixed pie gets consumed
+faster), which is exactly why it stopped moving the needle on depth:
+there was never more total resource to divide up, no matter how fast
+any one circle could draw on it.
+
+**Implication, not yet acted on:** generation-3+ lineages are gated
+by the total one-time resource budget divided among a growing
+population, not by any per-tick rate. Unlocking them would mean
+changing the field's resource budget itself (a bigger initial
+deposit, to extend the gold-rush window and give more generations a
+chance to cycle through it before the well runs dry) or introducing
+genuine regeneration (a structurally bigger change, and one that cuts
+against this lab's deliberate design so far: the field has been a
+strictly finite, non-renewing quantity, matching the project's
+closed-ledger conservation ethos used everywhere else in Geometric
+Circle Chemistry). A scan of `INITIAL_CONCENTRATION_MAX` (the one
+knob that controls the size of the initial deposit without changing
+its finite nature) is in progress to check the cheaper option before
+considering the bigger one.
