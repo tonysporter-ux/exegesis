@@ -114,12 +114,16 @@ export const DIFFUSION_RATE = 0.15; // fraction of the gradient between two neig
 // division was correct but dead code, never reachable without also
 // triggering on the population's own initial-energy deposit instead
 // (a different, unwanted mechanic; see DIVISION_THRESHOLD's own
-// comment). Raised to 1.5 on the same basis, not re-guessed: a scan
-// against the actual running lab (0.5, 1, 1.5, 2, 3, 4) found 1.5 is
-// the lowest value at which genuine, earned division -- from real
-// sustained field exploitation, well after the initial deposit has
-// drained -- actually occurs, confirmed by measurement, not assumed.
-export const UPTAKE_RATE = 1.5;
+// comment). Raised to 1.5, which made first-generation division real
+// (see docs/ARCHITECTURE.md), but a further check -- does a division's
+// own child ever go on to divide itself? -- found that at 1.5, across
+// 121 real divisions over two separate runs, it never once did.
+// Raised again to 2, on the same measured basis: a scan (1.5, 2, 2.5,
+// 3) against the actual running lab, tracing real parentage, found 1.5
+// produces zero multi-generational divisions but 2 produces some (2 in
+// an 8-seed x 150,000-tick sample) -- the margin a held receptor nets
+// per tick needed to grow again, not just enough for one generation.
+export const UPTAKE_RATE = 2;
 export const INITIAL_CONCENTRATION_MAX = 10; // upper bound (exclusive) of each cell's real initial seeded concentration per species
 
 export type ChemicalField = {

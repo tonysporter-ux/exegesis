@@ -6068,3 +6068,55 @@ improvement in its own right (removes an unearned structural penalty)
 but did not, by itself, produce the event -- whether it ever will
 without a further rebalance (e.g. a longer run, more seeds, or raising
 UPTAKE_RATE further) is still open.
+
+## Chemical Field Lab: multi-generational division, actually achieved
+
+Direct continuation of "chase it" -- raised `UPTAKE_RATE` again, the
+same lever that first made division real, and this time verified
+multi-generational growth actually happens with the real, committed
+code, not just a scratch approximation.
+
+**What changed:** `UPTAKE_RATE` raised from 1.5 to 2. Found by
+scanning (1.5, 2, 2.5, 3) against the real lab mechanics, tracing
+parentage the same way as the prior two investigations: 1.5 produced
+zero multi-generational divisions across an 8-seed sample; 2 produced
+2; 2.5 produced 3; 3 produced 8 -- a clean monotonic trend. Picked 2,
+the smallest tried value that actually crosses the line, rather than
+over-tuning further than needed. `UPKEEP_RATE`, `DIVISION_THRESHOLD`,
+and the reserve-guarantee fix from the prior entry were all left
+untouched.
+
+**Verified with the real, committed code (not the scan script): 20
+seeds x 150,000 ticks, 191 total divisions, 7 of them
+multi-generational**, spread across 6 of the 20 seeds -- not a fluke
+of one lucky seed. One lineage (seed 13) went a full generation
+further still: an original circle's child (circle 26, born at tick 6)
+itself divided at tick 383 and again at tick 1851, producing two
+grandchildren of the starting population. Another (seed 16) showed a
+child (circle 25) producing two children of its own in quick
+succession (ticks 138 and 143) -- a real branching lineage, not just a
+single extra link. Final populations in the multi-gen seeds ranged
+31-35, up from the starting 24.
+
+**Verification:**
+- No new unit tests added for this entry -- `UPTAKE_RATE` is already
+  exercised symbolically throughout `chemical-field.test.ts` (no test
+  hardcodes its old value), and multi-generational division is an
+  emergent, population-scale outcome of existing, already-tested
+  mechanics (division, upkeep, starvation, the reserve guarantee) at a
+  new parameter value, not new code needing its own unit tests.
+- Full project suite: **515/515 passing across 37 files**, unchanged
+  from the prior entry -- zero regressions. `npx tsc --noEmit` and
+  `npx vite build` both clean.
+- The headless lineage-tracing script (not committed; see the
+  repeated note on `scripts/` elsewhere in this doc): 20 seeds x
+  150,000 ticks against the real committed `chemical-field.ts`,
+  confirming 7 real multi-generational lineages, several seeds showing
+  it more than once, one branching, one three generations deep.
+
+**Still outstanding:** division remains rare and population growth
+self-limiting (plateaus once empty neighboring cells and well-stocked
+field cells grow scarce), both by design; this entry made a third
+generation and branching lineages reachable, it did not make division
+common or remove the self-limiting plateau. Deeper lineages (four
+generations or more) have not been looked for specifically.
