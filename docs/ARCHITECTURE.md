@@ -6759,3 +6759,77 @@ comments, not silently assumed done. The five-stage roadmap itself
 reactive transformation/cross-feeding) is complete as geometry;
 wiring it into the running Chemical Field Lab as the field's actual
 particle economy is a distinct next decision.
+
+## Chamber/metabolism roadmap: wiring cross-feeding into the live lab
+
+Stages 1-5 built the geometry (field regeneration, openings, chambers,
+particle shape-classes, reactive transformation/cross-feeding) as pure
+modules, each explicitly NOT wired into the running Chemical Field
+Lab. This closes that gap: added `src/geometric/cross-feeding.ts` and
+called its `crossFeedAdjacentCircles` from `chemical-field-lab.ts`'s
+own tick loop, right after `attemptDivision`.
+
+MEASURED, NOT ASSUMED, TRIGGER CONDITION: the two literal candidates
+for "when should two circles cross-feed" were both measured against
+the real running lab first (cluster start, multiple seeds, real
+`step()`/field economy together) and found to be dead code at this
+population's actual dynamics:
+- Gating on model.ts's own real BOND relationship: only 20 of 100,000
+  ticks (one seed) had ANY bond at all; the adhere count stopped
+  climbing almost immediately once the population grew past its
+  starting cluster.
+- Gating on the EXACT site facing a given neighbor (the same geometry
+  model.ts's own `adhere`/`transfer` already use): 223 of 112,020,005
+  adjacent-pair-tick samples (5 seeds x 100,000 ticks) -- 0.00%. Most
+  circles hold at most one or two chords, and the odds that one of
+  them happens to touch the ONE specific site (of 12) facing a
+  PARTICULAR neighbor compound on top of that existing chord rarity --
+  the same "correct but dead code" trap chemical-field.ts's own
+  UPTAKE_RATE history already went through once.
+
+Shipped instead on mere lattice ADJACENCY (reusing model.ts's own
+DIRS/cellKey occupancy check, the same cheap test `step()` already
+runs for its own pair proposals) paired with each circle's own
+strongest (highest-degree) opening, rather than specifically whichever
+one faces that neighbor -- measured at 533 of 993,736 samples (3 seeds
+x 20,000 ticks), 0.054%, about 250x more frequent than the exact-
+facing-site condition, and genuinely selective once triggered: 81.6%
+fit one direction, 79.9% the other, both at once only 61.5% -- not a
+degenerate always-succeeds case.
+
+STATED PLAINLY: using a circle's own best opening regardless of which
+neighbor it actually faces is a deliberate simplification, not a claim
+about real geometric alignment -- chosen the same way ambient
+regeneration (stage 1) was chosen over a bigger one-time pool, because
+the literal alternative was measured to be vanishingly rare. Routing
+this through a specific chamber/opening pairing instead is future work
+chambers.ts does not yet support (it counts regions, not which
+openings border which side of a circle).
+
+THE REAL CONSEQUENCE: CROSS_FEED_AMOUNT (1, the same flat magnitude as
+model.ts's own existing bonded-pair `transfer` rule) moves from one
+circle's own energy to the other's, independently in each direction,
+only when `reactAtOpening` (stage 5) composed with `fitsOpening`
+(stage 4) says the donor's transformed particle -- synthesized fresh
+each tick from whichever species holds the highest concentration at
+its own field cell, a read-only snapshot, never a debit -- fits the
+receiver's own best opening. Guarded against going negative exactly as
+model.ts's own `transfer` guards itself. Logged under model.ts's own
+"transfer" rule label (field.crossFed is this module's own dedicated
+counter, same pattern as field.starved/field.divided).
+
+VERIFIED: 15 new tests (bestOpening incl. a tie-break case,
+dominantSpecies incl. its out-of-area fallback, and
+crossFeedAdjacentCircles's hand-verified asymmetric scenario -- a
+"narrow" opening facing a "complex" one transfers one direction but
+not the other, exact energies checked, guarded against negative
+energy, inert for non-adjacent circles, conserves total energy
+exactly). Full suite green. A real 50,000-tick run (3 seeds) with
+cross-feeding active confirmed model.ts's own energy/material ledgers
+stay closed (`diagnostics().energyError`/`materialError` unaffected --
+cross-feeding only moves energy between two circles' own `energy`
+fields, the same quantity that ledger already sums). This finishes the
+chamber/metabolism roadmap end to end: five geometric stages, now
+actually running in the live simulation, with every invented
+convention and every measured frequency stated plainly rather than
+assumed.

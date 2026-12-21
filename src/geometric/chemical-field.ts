@@ -212,6 +212,13 @@ export type ChemicalField = {
   starved: number;
   /** Count of division events specifically -- see header comment on why this is tracked separately from model.ts's shared state.counts.grow. */
   divided: number;
+  /** Count of real cross-feed energy transfers specifically -- see
+   * cross-feeding.ts's own header comment for why this is tracked
+   * separately from model.ts's shared state.counts.transfer (the same
+   * reason starved/divided are tracked separately from fragment/grow:
+   * the shared counter also includes model.ts's own, unrelated,
+   * bonded-pair transfer rule). */
+  crossFed: number;
 };
 
 /** Same small xorshift32 family model.ts's own (private, unexported)
@@ -231,7 +238,7 @@ function forEachAreaCell(radius: number, fn: (q: number, r: number) => void): vo
 }
 
 export function createChemicalField(seed: number): ChemicalField {
-  const field: ChemicalField = { seed: seed >>> 0, rng: (seed >>> 0) || 1, tick: 0, cells: new Map(), totalAbsorbed: new Array(NUM_SPECIES).fill(0), totalRegenerated: new Array(NUM_SPECIES).fill(0), starved: 0, divided: 0 };
+  const field: ChemicalField = { seed: seed >>> 0, rng: (seed >>> 0) || 1, tick: 0, cells: new Map(), totalAbsorbed: new Array(NUM_SPECIES).fill(0), totalRegenerated: new Array(NUM_SPECIES).fill(0), starved: 0, divided: 0, crossFed: 0 };
   forEachAreaCell(AREA_RADIUS_FIELD, (q, r) => {
     // Two-decimal real-valued concentrations, not model.ts's own
     // integer-costed convention -- see header comment: diffusion

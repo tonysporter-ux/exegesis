@@ -2,13 +2,17 @@
  * Chemical Field Lab -- a standalone view wiring model.ts's own,
  * already-tested circle mechanics (bonding, growth, fragmentation,
  * movement, all via its real `step()`) together with
- * chemical-field.ts's construction-gated background medium. Each
- * frame: step(state) [existing circle rules], then
- * stepChemicalField(field) [diffusion], then regenerateField(field)
- * [ambient inflow], then exploitField(state, field) [construction-gated
- * uptake]. Neither module was changed to build this -- see
- * chemical-field.ts's own header comment for what is and isn't modeled
- * here.
+ * chemical-field.ts's construction-gated background medium, and (as of
+ * the chamber/metabolism roadmap's final wiring step) cross-feeding.ts's
+ * neighbor-to-neighbor energy exchange. Each frame: step(state)
+ * [existing circle rules], then stepChemicalField(field) [diffusion],
+ * then regenerateField(field) [ambient inflow], then
+ * exploitField(state, field) [construction-gated uptake], then
+ * crossFeedAdjacentCircles(state, field) [shape-matched neighbor
+ * exchange -- see cross-feeding.ts's own header comment for the real
+ * trigger condition and why]. Neither model.ts nor chemical-field.ts
+ * was changed to build this -- see each module's own header comment
+ * for what is and isn't modeled here.
  */
 import {
   create, step, mutate, edgeList, diagnostics, bondsOf, hasEdge, type Circle, type State,
@@ -17,6 +21,7 @@ import {
   NUM_SPECIES, SPECIES, RECEPTOR_PAIRS, UPTAKE_RATE, UPKEEP_RATE, DIVISION_THRESHOLD, INITIAL_CONCENTRATION_MAX,
   createChemicalField, stepChemicalField, regenerateField, exploitField, applyUpkeep, attemptDivision, totalField, type ChemicalField,
 } from "./chemical-field";
+import { crossFeedAdjacentCircles, CROSS_FEED_AMOUNT } from "./cross-feeding";
 
 const app = document.querySelector<HTMLDivElement>("#app");
 if (!app) throw new Error("Missing app");
@@ -27,7 +32,7 @@ const SPECIES_LEGEND = SPECIES.map((name, k) => `<span style="color:${SPECIES_CO
 app.innerHTML = `<main>
   <header>
     <h1>EXEGESIS | Chemical Field Lab</h1>
-    <p>Circles from Geometric Circle Chemistry, plus a real diffusing background of ${NUM_SPECIES} chemical channels (${SPECIES_LEGEND}). A circle can only draw energy from a species if its own chord graph currently has that species' specific receptor chord grown -- which species it can exploit depends entirely on its own construction, not on anything automatic. Existing is not free: every circle pays a flat metabolic upkeep every tick regardless of what it does, so a circle that never grows (and keeps) a receptor, or that drifts somewhere already drawn down, runs a deficit and eventually starves -- the same real consequence as a structural collapse (every chord shed, every bond released, reset to blank). A circle that instead keeps a sustained real surplus buds off a new circle onto an adjacent empty cell, splitting its energy and reserve in half -- the reward side of the same pressure. See the labs' own README/ARCHITECTURE notes: species names and the receptor mapping are deliberately arbitrary labels, not a model of real chemistry.</p>
+    <p>Circles from Geometric Circle Chemistry, plus a real diffusing background of ${NUM_SPECIES} chemical channels (${SPECIES_LEGEND}). A circle can only draw energy from a species if its own chord graph currently has that species' specific receptor chord grown -- which species it can exploit depends entirely on its own construction, not on anything automatic. Existing is not free: every circle pays a flat metabolic upkeep every tick regardless of what it does, so a circle that never grows (and keeps) a receptor, or that drifts somewhere already drawn down, runs a deficit and eventually starves -- the same real consequence as a structural collapse (every chord shed, every bond released, reset to blank). A circle that instead keeps a sustained real surplus buds off a new circle onto an adjacent empty cell, splitting its energy and reserve in half -- the reward side of the same pressure. Two neighboring circles can also cross-feed a small amount of energy directly between them, but only when each one's own strongest chord opening -- reacted through chemically, per its own site and how many chords converge there -- comes out a shape the other's opening can actually admit; basic emergent metabolism from shape-matching geometry, not an automatic transfer. See the labs' own README/ARCHITECTURE notes: species names and the receptor mapping are deliberately arbitrary labels, not a model of real chemistry.</p>
   </header>
   <div class="layout">
     <section class="view">
@@ -246,6 +251,9 @@ function draw(): void {
     ["Division threshold (energy, natural limit's reward)", String(DIVISION_THRESHOLD)],
     ["Division events, model-shared grow counter", String(state.counts.grow)],
     ["...of which were divisions specifically", String(field.divided)],
+    ["Cross-feed amount per successful direction per tick", String(CROSS_FEED_AMOUNT)],
+    ["Transfer events, model-shared transfer counter", String(state.counts.transfer)],
+    ["...of which were cross-feeds specifically", String(field.crossFed)],
   ];
   stats.replaceChildren(
     ...rows.flatMap(([k, v]) => {
@@ -265,6 +273,7 @@ function advance(): void {
     exploitField(state, field);
     applyUpkeep(state, field); // natural limit, cost side: existing is not free -- see chemical-field.ts's own header comment
     attemptDivision(state, field); // natural limit, reward side: sustained surplus buds off a new circle
+    crossFeedAdjacentCircles(state, field); // chamber/metabolism roadmap's final step: shape-matched neighbor-to-neighbor energy exchange -- see cross-feeding.ts's own header comment
     errorEl.textContent = "";
   } catch (e) {
     running = false;
