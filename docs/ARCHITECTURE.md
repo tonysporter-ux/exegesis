@@ -6628,3 +6628,53 @@ loop -- not wired into the live simulation yet, deliberately: the next
 real question (stage 3, chambers from chord-crossing geometry) needs
 this piece to exist and be trustworthy first, same incremental
 discipline as every other stage so far.
+
+## Chamber/metabolism roadmap, stage 3: chambers from chord-crossing geometry
+
+Added `src/geometric/chambers.ts` (`chamberCount(graph)`), counting how
+many interior regions a chord graph divides the disk into -- per the
+user's own description, "if the cell has one line bisecting it then it
+is split into two chambers." Unlike stage 2's opening-kind mapping,
+this is not an invented convention -- it's real planar geometry,
+exactly correct for any input, not a judgment call.
+
+The naive formula (`1 + chords + crossing pairs`) silently assumes no
+three chords ever meet at exactly the same interior point. Checked
+computationally before trusting that assumption, rather than after:
+it's false for this circle's own geometry. chemical-field.ts's
+RECEPTOR_PAIRS are explicitly diametric chords, and for these 12
+evenly-spaced sites, all 6 possible diameters are concurrent at the
+exact dead center simultaneously (one point where 15 = C(6,2) pairwise
+crossings coincide) -- and scanning every triple of non-adjacent
+diagonals found 108 FURTHER "accidental" concurrences scattered
+elsewhere (points where 3 or 4 chords meet, not just 2), a real,
+under-known property of regular even-sided polygons' diagonals. Since
+the circles this roadmap cares about most are exactly the ones holding
+multiple receptor chords -- i.e. multiple diameters -- this isn't an
+edge case to shrug off, it's the central case: a naive count would
+overcount regions at precisely the configurations the whole roadmap
+exists to make more common.
+
+Fixed by building the actual planar graph (12 fixed boundary sites
+plus one vertex per distinct interior crossing point, with numerically
+coincident crossings clustered into a single shared vertex rather than
+counted separately) and reading off the region count via Euler's
+formula. Clustering epsilon (1e-6) was chosen by checking, not
+assuming: real crossings among this site set's diagonals cluster into
+clean, exactly-integer-sized groups (15, 6, 6, ...) matching C(k,2) for
+whole numbers of concurrent chords, never an ambiguous in-between
+distance -- no genuine near-miss cases found to confuse the clustering.
+
+Every hardcoded expected value in chambers.test.ts (0 chords -> 1; one
+chord -> 2; two non-crossing -> 3; two ordinary crossing -> 4; the
+three-diameter case -> 6, not 7; a genuinely non-concurrent triple,
+found by explicit search rather than assumed -> 7; a 4-way accidental
+concurrency not involving any diameter -> 8, not 11; all 6 diameters
+at once -> 12) was cross-checked against an independent Python
+re-implementation of the same approach before being trusted, so a
+TS-specific translation bug wouldn't share an error with the arithmetic
+used to derive the expected number.
+
+Does not touch model.ts, chemical-field.ts, or openings.ts, and is not
+wired into the Chemical Field Lab's tick loop yet. Stage 4 (particles
+with shape-classes) is next.
