@@ -6246,3 +6246,56 @@ changed. A genuine wire-up would need a deliberate, larger change to
 population density or lattice crowding first (not attempted here, and
 not requested) -- or acceptance that these stay separate experiments
 until a real need to combine them appears.
+
+## Chemical Field Lab: lattice size doesn't unlock deeper lineages either (investigation, no code change)
+
+Following the `INITIAL_CONCENTRATION_MAX` finding (scarcity was real,
+fixing it jumped max generation depth from 2 to 3-4 and divisions
+from ~31 to ~324-412 before plateauing against the lattice's own
+fixed size), tested the other half of that plateau directly: does a
+bigger lattice (`AREA_RADIUS` in model.ts, mirrored as
+`AREA_RADIUS_FIELD` in chemical-field.ts) unlock deeper lineages,
+now that chemical scarcity is no longer the bottleneck?
+
+Tested against the real `create`/`step`/`inArea` from model.ts (not a
+scratch duplicate) by temporarily widening `AREA_RADIUS` in-place,
+running the real logic, then reverting via `git checkout` before the
+next value -- never committed. `INITIAL_CONCENTRATION_MAX` held fixed
+at 30 (the confirmed-good value). 4 seeds x 100,000 ticks per value
+(reduced sample, matching the equal-footing comparison used for the
+concentration scan, chosen for reliability against this environment's
+repeated mid-run restarts):
+
+```
+AREA_RADIUS=6:  max generation depth = 4, total divisions = 324
+AREA_RADIUS=9:  max generation depth = 3, total divisions = 609
+AREA_RADIUS=12: max generation depth = 3, total divisions = 930
+```
+
+Total divisions scale up cleanly with lattice area (more room, more
+parallel lineages existing at once) -- but max generation depth does
+not climb with it; if anything it's flat-to-lower, well within the
+noise of a 4-seed sample for a rare event. Combined with the earlier
+`UPTAKE_RATE` scan (2 through 5, depth flat at 2) and the
+`INITIAL_CONCENTRATION_MAX` scan (10 through 200, depth peaking at
+3-4 and not climbing further), three independent levers have now
+been tried -- uptake speed, total chemical supply, and physical room
+to divide into -- and none of them push generation depth past roughly
+3-4. All three increase how MANY lineages can exist in parallel; none
+increase how DEEP any single lineage can go.
+
+**Conclusion:** depth is not resource- or space-constrained. It looks
+structurally capped by the per-lineage mechanics themselves: a child
+inherits exactly half its parent's energy at division and starts with
+an empty chord graph, so every generation has to independently climb
+from roughly half of 12 back up to 12 again, at the same fixed
+per-tick uptake rate, regardless of how much total chemical or room
+exists elsewhere in the world. More parallel space just means more
+lineages get to attempt that same fixed climb, not that any one
+climb gets easier. Reaching deeper generations on purpose would mean
+changing that per-lineage math itself (a different inheritance split,
+or a different division threshold now that the bootstrap and
+reserve-guarantee fixes are in place -- both of which could behave
+differently from when `DIVISION_THRESHOLD=4` was tried and reverted
+as a false positive, since that was tested before several of these
+fixes existed) -- not anything tried in this entry. No code changed.
