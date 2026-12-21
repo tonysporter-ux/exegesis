@@ -6424,3 +6424,32 @@ fix yet. The lattice-size plateau from two entries back (divisions
 capping at a fixed-area board regardless of chemical abundance) still
 applies on top of this change and hasn't been revisited together with
 it.
+
+## Chemical Field Lab: chord inheritance, scanned at scale -- depth is a distribution, not a guarantee
+
+The previous entry's depth-8 result came from an 8-seed sample and
+was flagged as "not a proven new ceiling." Scanned properly at the
+same scale used for the original multi-generational verification: 20
+seeds x 150,000 ticks, real committed code, parentage traced by the
+established before/after-energy-diffing technique.
+
+```
+Per-seed max generation: 5,5,4,3,4,8,5,4,4,6,4,5,4,5,4,6,5,5,4,4
+Total divisions: 1028 across 20 seeds (mean ~51/seed)
+```
+
+Max observed depth across the full sample is still 8 (seed 6 only) --
+it wasn't a fluke of the smaller sample, it reappears. But it's the
+outlier, not the typical outcome: the distribution clusters at 4-6,
+median 4-5. Before chord inheritance, the strict maximum across every
+seed and every one of the four previously-scanned levers never
+exceeded 4. Now 4 is roughly the floor of the typical range, not the
+ceiling -- a real, repeatable improvement, not a guarantee that any
+given run reaches depth 8. Some lineages still die out around
+generation 4-6; which ones go deeper looks like it depends on
+specifics of a run (which cells stay well-stocked, which direction a
+lineage happens to spread) rather than anything systematically
+different about seed 6 in particular.
+
+No code changed in this entry -- confirms the shipped fix at proper
+scale rather than introducing anything new.
