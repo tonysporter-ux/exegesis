@@ -85,7 +85,7 @@
  * split, not a reimplementation of anything in model.ts.
  */
 
-import { GROW_COST, SITES, cellKey, edgeCount, emptyGraph, hasEdge, inArea, MAX_INTEGRITY, type Circle, type State } from "./model";
+import { GROW_COST, SITES, cellKey, edgeCount, emptyGraph, hasEdge, inArea, MAX_INTEGRITY, setEdge, type Circle, type Graph, type State } from "./model";
 
 export const NUM_SPECIES = 3;
 /** Arbitrary flavor labels for the three channels -- see header comment. */
@@ -124,7 +124,25 @@ export const DIFFUSION_RATE = 0.15; // fraction of the gradient between two neig
 // an 8-seed x 150,000-tick sample) -- the margin a held receptor nets
 // per tick needed to grow again, not just enough for one generation.
 export const UPTAKE_RATE = 2;
-export const INITIAL_CONCENTRATION_MAX = 10; // upper bound (exclusive) of each cell's real initial seeded concentration per species
+// Upper bound (exclusive) of each cell's real initial seeded
+// concentration per species. Originally 10. Chasing why max observed
+// generation depth capped at 2 regardless of UPTAKE_RATE (scanned 2
+// through 5, all capped at depth 2 -- see docs/ARCHITECTURE.md) led to
+// measuring the field directly: at 10, it is a one-time, non-renewing
+// deposit that is down to 4.8% of its starting total by tick 15,000 and
+// essentially zero by tick 90,000 of a 150,000-tick run. Every division
+// this lab has ever produced happened in that brief early window --
+// raising UPTAKE_RATE only shortened the window (same fixed pie,
+// consumed faster), which is why it stopped moving generation depth.
+// Scanning this constant instead (10, 30, 60, 100, 200, equal-sample
+// comparison) found total divisions climbing with it, generation depth
+// jumping from 2 to 3-4 at 30 and then plateauing (a second, separate
+// ceiling: the fixed-size lattice itself runs out of empty cells).
+// Raised to 30 -- the clear win before that plateau, confirmed against
+// AREA_RADIUS and DIVISION_THRESHOLD scans that the depth-3-4 ceiling
+// past this point was a different bottleneck (see CHORD INHERITANCE
+// below), not something a further rise here would fix on its own.
+export const INITIAL_CONCENTRATION_MAX = 30;
 
 export type ChemicalField = {
   readonly seed: number;
@@ -364,12 +382,37 @@ export const DIVISION_THRESHOLD = 12;
  * tick. Energy and reserve are each split exactly in half between
  * parent and child -- nothing created or destroyed, so model.ts's own
  * energy()/material() ledgers stay closed through a division exactly
- * as they do through upkeep and starvation -- and the child starts
- * with an empty chord graph at full integrity, inheriting a stake but
- * no structure, same as a freshly `create()`-d circle except costed
- * from its parent instead of free. A circle with no empty neighboring
- * cell this tick keeps its surplus and can try again next tick;
- * division is never forced onto an occupied cell.
+ * as they do through upkeep and starvation. A circle with no empty
+ * neighboring cell this tick keeps its surplus and can try again next
+ * tick; division is never forced onto an occupied cell.
+ *
+ * CHORD INHERITANCE: the child used to start with a completely empty
+ * chord graph, inheriting a stake but no structure -- same as a
+ * freshly `create()`-d circle except costed from its parent instead of
+ * free. Four independent levers (UPTAKE_RATE, INITIAL_CONCENTRATION_MAX,
+ * AREA_RADIUS, DIVISION_THRESHOLD -- see docs/ARCHITECTURE.md) were each
+ * scanned across a wide range chasing deeper multi-generational lineages;
+ * all four changed total division count substantially but none pushed
+ * max observed generation depth past 4. The common thread: every child,
+ * at every generation, restarted from the same empty graph regardless of
+ * how generously the rest of the economy was tuned -- the ceiling was
+ * this rule, not any constant. Fixed by having the child inherit one
+ * chord from its parent's graph instead: a receptor-pair chord if the
+ * parent holds one (the most useful thing to inherit, letting the child
+ * feed immediately rather than wait on a lucky `grow` roll), otherwise
+ * any chord it holds, otherwise none if the parent has none. The parent
+ * gives the chord up (`setEdge(..., false)` on the parent, `true` on the
+ * child) rather than the child getting a free copy, so model.ts's own
+ * material() ledger (reserve + edgeCount, see model.ts's `grow`/`prune`)
+ * stays exactly closed through this too -- the chord moves, it is never
+ * duplicated or fabricated. Verified by scanning with/without this change
+ * at the already-settled INITIAL_CONCENTRATION_MAX=30: without it, max
+ * depth 4 (324 divisions); with it, max depth 8 (424 divisions) across an
+ * 8-seed x 100,000-tick sample -- and confirmed this only matters once
+ * there is enough chemical to make use of an inherited chord: at the
+ * original INITIAL_CONCENTRATION_MAX=10, chord inheritance alone still
+ * capped at depth 2, same as always. The two fixes are complementary,
+ * not redundant.
  *
  * MINIMUM VIABLE RESERVE: found by actually checking whether division's
  * own children ever go on to divide themselves (see docs/ARCHITECTURE.md).
@@ -392,6 +435,17 @@ export const DIVISION_THRESHOLD = 12;
  * is where this lab tracks the cause separately from model.ts's own
  * real chord-growth events, which also increment state.counts.grow.
  */
+/** Picks one chord to hand down from a parent's graph: a receptor-pair
+ * chord if it holds one (checked in RECEPTOR_PAIRS order, so a parent
+ * with more than one is arbitrary-but-deterministic about which), else
+ * any chord it holds, else null if it holds none. See CHORD INHERITANCE
+ * above. */
+function pickHeritableChord(graph: Graph): readonly [number, number] | null {
+  for (const pair of RECEPTOR_PAIRS) if (hasEdge(graph, pair[0], pair[1])) return pair;
+  for (let a = 0; a < SITES; a++) for (let b = a + 1; b < SITES; b++) if (hasEdge(graph, a, b)) return [a, b];
+  return null;
+}
+
 export function attemptDivision(state: State, field: ChemicalField): void {
   const occupied = new Set(state.circles.map((c) => cellKey(c.q, c.r)));
   for (const circle of [...state.circles]) {
@@ -410,7 +464,13 @@ export function attemptDivision(state: State, field: ChemicalField): void {
     if (reserveShare === 0 && circle.reserve >= 1) reserveShare = 1; // guarantee a real chance to grow, paid by the parent -- see comment above
     circle.energy -= energyShare;
     circle.reserve -= reserveShare;
-    const child: Circle = { id: state.nextId++, q, r, rot: 0, graph: emptyGraph(), energy: energyShare, integrity: MAX_INTEGRITY, reserve: reserveShare };
+    const childGraph = emptyGraph();
+    const heritableChord = pickHeritableChord(circle.graph);
+    if (heritableChord) {
+      setEdge(circle.graph, heritableChord[0], heritableChord[1], false); // parent gives it up -- the chord moves, material() stays closed
+      setEdge(childGraph, heritableChord[0], heritableChord[1], true);
+    }
+    const child: Circle = { id: state.nextId++, q, r, rot: 0, graph: childGraph, energy: energyShare, integrity: MAX_INTEGRITY, reserve: reserveShare };
     state.circles.push(child);
     occupied.add(cellKey(q, r));
     field.divided++;

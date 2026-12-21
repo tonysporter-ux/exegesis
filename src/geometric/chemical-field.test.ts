@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AREA_RADIUS, cellKey, create, diagnostics, edgeCount, energy, material, mutate, setEdge, emptyGraph, MAX_INTEGRITY, GROW_COST } from "./model";
+import { AREA_RADIUS, cellKey, create, diagnostics, edgeCount, energy, hasEdge, material, mutate, setEdge, emptyGraph, MAX_INTEGRITY, GROW_COST } from "./model";
 import {
   AREA_RADIUS_FIELD, DIFFUSION_RATE, INITIAL_CONCENTRATION_MAX, NUM_SPECIES, RECEPTOR_PAIRS, UPKEEP_RATE, UPTAKE_RATE, DIVISION_THRESHOLD,
   applyUpkeep, attemptDivision, createChemicalField, exploitField, stepChemicalField, totalField,
@@ -285,6 +285,7 @@ describe("natural limits: division (the reward side)", () => {
     const c = state.circles[0]!;
     c.energy = 20;
     c.reserve = 7;
+    c.graph = emptyGraph(); // isolate the energy/reserve split from chord inheritance, covered separately below
     const energyBefore = c.energy, reserveBefore = c.reserve, countBefore = state.circles.length;
 
     attemptDivision(state, field);
@@ -294,10 +295,67 @@ describe("natural limits: division (the reward side)", () => {
     expect(c.energy + child.energy).toBeCloseTo(energyBefore, 6);
     expect(c.reserve + child.reserve).toBe(reserveBefore);
     expect(child.energy).toBeCloseTo(energyBefore / 2, 6);
-    expect(edgeCount(child.graph)).toBe(0);
+    expect(edgeCount(child.graph)).toBe(0); // parent had no chord to hand down
     expect(child.integrity).toBe(MAX_INTEGRITY);
     expect(field.divided).toBe(1);
     expect(state.counts.grow).toBeGreaterThan(0);
+  });
+
+  it("CHORD INHERITANCE: a parent holding a receptor chord hands it to the child, losing it itself -- the chord moves, it is not copied", () => {
+    const state = create(12, "scatter");
+    const field = createChemicalField(12);
+    const c = state.circles[0]!;
+    c.energy = 20;
+    c.reserve = 7;
+    c.graph = emptyGraph();
+    const [a, b] = RECEPTOR_PAIRS[1]!; // nitrogen's receptor chord
+    setEdge(c.graph, a, b, true);
+    expect(edgeCount(c.graph)).toBe(1);
+
+    attemptDivision(state, field);
+
+    const child = state.circles[state.circles.length - 1]!;
+    expect(hasEdge(child.graph, a, b)).toBe(true);
+    expect(edgeCount(child.graph)).toBe(1);
+    expect(edgeCount(c.graph)).toBe(0); // parent gave it up, did not keep a copy
+  });
+
+  it("CHORD INHERITANCE: a parent holding only a non-receptor chord hands that one down instead of none", () => {
+    const state = create(13, "scatter");
+    const field = createChemicalField(13);
+    const c = state.circles[0]!;
+    c.energy = 20;
+    c.reserve = 7;
+    c.graph = emptyGraph();
+    setEdge(c.graph, 1, 2, true); // adjacent sites, not one of the three receptor pairs
+    expect(RECEPTOR_PAIRS.some(([x, y]) => (x === 1 && y === 2) || (x === 2 && y === 1))).toBe(false);
+
+    attemptDivision(state, field);
+
+    const child = state.circles[state.circles.length - 1]!;
+    expect(hasEdge(child.graph, 1, 2)).toBe(true);
+    expect(edgeCount(child.graph)).toBe(1);
+    expect(edgeCount(c.graph)).toBe(0);
+  });
+
+  it("CHORD INHERITANCE: keeps model.ts's own material() ledger exactly closed even when a chord is handed down", () => {
+    const state = create(14, "scatter");
+    const field = createChemicalField(14);
+    state.rate = 0;
+    const c = state.circles[0]!;
+    c.energy = 30;
+    c.reserve = 9;
+    c.graph = emptyGraph();
+    const [a, b] = RECEPTOR_PAIRS[0]!;
+    setEdge(c.graph, a, b, true);
+    state.initialEnergy = energy(state);
+    state.initialMaterial = material(state);
+
+    attemptDivision(state, field);
+
+    const d = diagnostics(state);
+    expect(d.energyError).toBeCloseTo(0, 6);
+    expect(d.materialError).toBeCloseTo(0, 6);
   });
 
   it("guarantees the child at least 1 reserve when the parent has any to give, rather than rounding it away to 0 -- found by checking whether children ever divide again (docs/ARCHITECTURE.md): a reserve-0 child can never grow any chord, by model.ts's own grow rule", () => {

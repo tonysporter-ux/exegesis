@@ -6356,3 +6356,71 @@ less punishing split, a graph the child doesn't have to regrow from
 scratch, or similar) -- a change to the mechanic itself, not a
 constant, and a bigger decision than anything tuned in this chase so
 far. Not attempted here. No code changed.
+
+## Chemical Field Lab: chord inheritance -- the real fix for generation depth, verified
+
+Shipped the fix the previous four entries converged on: the ceiling
+wasn't any constant (`UPTAKE_RATE`, `INITIAL_CONCENTRATION_MAX`,
+`AREA_RADIUS`, `DIVISION_THRESHOLD` had all been scanned across wide
+ranges with no effect on max depth), it was the division rule itself
+-- every child restarted from a completely empty chord graph,
+regardless of what its parent had built.
+
+**The change:** `attemptDivision` now has the child inherit one chord
+from its parent instead of starting empty -- a receptor-pair chord if
+the parent holds one (the most useful thing to inherit, letting the
+child feed immediately instead of waiting on a lucky `grow` roll),
+otherwise any chord it holds, otherwise none if the parent has none.
+The parent gives the chord up (`setEdge(parent, ..., false)` paired
+with `setEdge(child, ..., true)`) rather than the child getting a free
+copy, so the chord moves rather than being duplicated -- model.ts's
+own `material()` ledger (reserve + edgeCount) stays exactly closed
+through this, the same discipline as every other change in this lab.
+
+Also raised `INITIAL_CONCENTRATION_MAX` from 10 to 30, the clear win
+identified in the scan two entries back, before the lattice-size
+plateau set in.
+
+**Verified the two are complementary, not redundant, before shipping
+either alone:** at the original `INITIAL_CONCENTRATION_MAX=10`, chord
+inheritance by itself still capped at depth 2 -- there isn't enough
+chemical for an inherited chord to matter if the field runs dry in the
+first few thousand ticks regardless. At `INITIAL_CONCENTRATION_MAX=30`
+without chord inheritance, depth capped at 4 (324 divisions). With
+both together: depth 8 (424 divisions), an 8-seed x 100,000-tick
+sample.
+
+**Verified against the real committed code after shipping, not just the
+scratch duplicate used to find it** (real `create`/`step`/
+`exploitField`/`applyUpkeep`/`attemptDivision`, parentage traced by the
+established before/after-energy-diffing technique): 424 total
+divisions across 8 seeds -- exactly matching the scratch prediction --
+with max generation depth reaching 8 (seed 6), final populations
+growing from the starting 24 to 69-87 per seed (up from ~30 at the
+original parameters). Individual seeds: depths of 3, 4, 4, 4, 5, 5, 5,
+and 8.
+
+Added three new tests to `chemical-field.test.ts` (25 -> 28): a parent
+holding a receptor chord hands it to the child and loses it itself; a
+parent holding only a non-receptor chord hands that one down instead;
+and model.ts's own `energy()`/`material()` ledgers stay exactly closed
+through a division where a chord is handed down. The existing
+"buds off a child" test was adjusted to explicitly start the parent
+from an empty graph, isolating what it was actually testing (the
+energy/reserve split) from the new chord-inheritance behavior, which
+now has its own dedicated coverage.
+
+Full project suite: **518/518 passing across 37 files** (up from
+515 -- the 3 new tests, zero regressions). `npx tsc --noEmit` and
+`npx vite build` both clean (a pre-existing, unrelated `tsc` failure
+in `compartment-lab.ts` -- from the separately-merged Compartment
+Permeability Lab, PRs #18/#19 -- predates this change and isn't gated
+by CI, which runs `npm test` and `npm run build`, not `tsc` directly).
+
+**Still outstanding:** depth 8 is what this specific scan happened to
+find, not a proven new ceiling -- a dedicated depth-scan the way the
+four earlier levers were each scanned hasn't been run against this
+fix yet. The lattice-size plateau from two entries back (divisions
+capping at a fixed-area board regardless of chemical abundance) still
+applies on top of this change and hasn't been revisited together with
+it.
