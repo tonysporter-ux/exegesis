@@ -6715,3 +6715,47 @@ chemical-field.ts, openings.ts, or chambers.ts, and is not wired into
 the live lab. Stage 5 (reactive chord surfaces + in-chamber
 transformation + cross-feeding uptake) is next -- the last stage of
 this roadmap.
+
+## Chamber/metabolism roadmap, stage 5 (final): reactive chord surfaces, transformation, cross-feeding
+
+Added `src/geometric/metabolism.ts`, completing the roadmap. Ties
+stages 2-4 (openings, chambers, particle shape-classes) into the
+mechanism the whole roadmap was aimed at: `reactAtOpening(particle,
+opening)` transforms a particle crossing a given opening, and
+`attemptCrossFeed(particle, via, into)` tests whether the transformed
+result can then enter a DIFFERENT circle's openings -- basic emergent
+metabolism from shape-matching geometry, per the user's original
+description.
+
+The transform (the one new invented rule) reads both halves off data
+an opening already carries, rather than a new per-chord id invented
+from nothing: species index advances by `(site + degree) mod
+NUM_SPECIES`, and shape-class becomes the opening's own kind. Using
+both site and degree (not just kind) means two openings of the same
+kind at different sites react differently -- "distinct reactive
+properties" per opening, not one of only three possible transforms.
+Shape takeover (the particle becomes whatever shape it just reacted
+with) is what lets `reactThroughPath` compose a sequence of crossings
+cleanly: each step reads only from the opening it's at, no hidden
+carried state beyond the particle itself.
+
+Scoped the same as every other stage: pure functions, tested against
+hand-built openings AND a real model.ts chord graph (`enterableOpenings`
+against chords (0,6)/(0,3)/(1,4): one wide, four narrow openings,
+checked that a narrow particle enters all five, a wide particle only
+the one wide opening, a complex particle none). 12 new tests, 557/557
+overall, `tsc`/build clean.
+
+This finishes the GEOMETRIC half of the roadmap -- what a particle
+becomes crossing a given chord surface, and whether the result fits
+another circle. It does NOT replace chemical-field.ts's scalar
+per-cell concentrations with real discrete particles flowing through
+the live tick loop, and does not route a particle through a specific
+circle's actual chambers (chambers.ts counts regions, it does not yet
+expose which openings border which chamber) -- both explicitly
+flagged as separate future work in stages 4 and 5's own header
+comments, not silently assumed done. The five-stage roadmap itself
+(multi-chord viability -> openings -> chambers -> particle shapes ->
+reactive transformation/cross-feeding) is complete as geometry;
+wiring it into the running Chemical Field Lab as the field's actual
+particle economy is a distinct next decision.
