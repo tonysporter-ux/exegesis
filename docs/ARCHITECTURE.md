@@ -6595,3 +6595,36 @@ field.totalAbsorbed - field.totalRegenerated` per species) is now
 tracked and tested in place of the old two-term version, since the
 field is no longer a closed system on its own -- `totalRegenerated` is
 the new, explicit accounting for the deliberate external inflow.
+
+## Chamber/metabolism roadmap, stage 2: openings from site degree
+
+Stage 1 (ambient regeneration, previous entry) made multi-chord bodies
+possible, not routine. Stage 2 doesn't depend on that getting better:
+it's the opposite kind of work -- pure geometry over a chord graph,
+provable against hand-constructed graphs, with no dependency on how
+often the live population actually holds multiple chords at once.
+That empirical question stays open; this doesn't need it answered to
+proceed.
+
+Added `src/geometric/openings.ts`, reusing model.ts's own existing
+`degree(graph, site)` (already used internally by the `rotate` rule,
+already has incidental test coverage) rather than reimplementing
+anything. New, not reused: the mapping from a site's degree to an
+opening classification -- the user's own description was "different
+number of lines meeting at that point might change the size or shape
+of the opening." Stated plainly as an invented convention (nothing in
+model.ts or chemical-field.ts implies it): degree 0 is not an opening
+at all (solid perimeter, omitted from the output rather than returned
+as a zero-size entry); degree 1 is "narrow"; degree 2 is "wide"; 3 or
+more is "complex". Three tiers rather than one per possible degree
+value (degree can run up to SITES-1=11) because nothing downstream
+yet (no particle shapes, no reactive surfaces -- stages 4-5) gives a
+reason to distinguish degree 3 from degree 7 more finely than
+"complex" -- revisit once those stages exist and actually need it,
+rather than inventing granularity nothing yet consumes.
+
+Does not touch model.ts, chemical-field.ts, or the lab's own tick
+loop -- not wired into the live simulation yet, deliberately: the next
+real question (stage 3, chambers from chord-crossing geometry) needs
+this piece to exist and be trustworthy first, same incremental
+discipline as every other stage so far.
