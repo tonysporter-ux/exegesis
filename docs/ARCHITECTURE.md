@@ -6299,3 +6299,60 @@ reserve-guarantee fixes are in place -- both of which could behave
 differently from when `DIVISION_THRESHOLD=4` was tried and reverted
 as a false positive, since that was tested before several of these
 fixes existed) -- not anything tried in this entry. No code changed.
+
+## Chemical Field Lab: DIVISION_THRESHOLD scan -- a fourth lever, same ceiling (investigation, no code change)
+
+Chased the remaining per-lineage-math candidate from the previous
+entry: lower `DIVISION_THRESHOLD` now that the bootstrap and
+reserve-guarantee fixes exist (it was only tried and reverted at 4
+before those fixes, and before `INITIAL_CONCENTRATION_MAX` was raised
+to 30). Scanned 7 through 12 against the real `exploitField`/
+`applyUpkeep`/division logic, `INITIAL_CONCENTRATION_MAX` held at 30,
+4 seeds x 100,000 ticks:
+
+```
+THRESHOLD=7:  depth=3, divisions=411, earliest division at tick 1
+THRESHOLD=8:  depth=3, divisions=411, earliest division at tick 2
+THRESHOLD=9:  depth=4, divisions=389, earliest division at tick 3
+THRESHOLD=10: depth=4, divisions=383, earliest division at tick 3
+THRESHOLD=11: depth=3, divisions=292, earliest division at tick 6
+THRESHOLD=12: depth=4, divisions=324, earliest division at tick 6 (shipped value)
+```
+
+Checked the suspiciously early "earliest division" ticks against the
+earlier `DIVISION_THRESHOLD=4` false-positive precedent before trusting
+these numbers: that false positive was specifically about a circle
+dividing with **zero** real field exploitation, purely off its
+draining `INITIAL_ENERGY` deposit. That isn't what's happening here --
+`state.rate` is 0 (the field is the only energy source in this lab, as
+always), so any energy gain *must* come through `exploitField`. The
+fast early divisions instead trace to `motif()` in model.ts: a
+newly-created circle's starting chord graph isn't empty, it's one of
+five pre-built motifs (3-6 edges, randomly rotated) -- so some of the
+24 initial scattered circles start already holding one of the three
+receptor pairs by chance, and can exploit the field from tick 1. That's
+real field consumption, just unusually fast for a few lucky starting
+circles; it is categorically different from the old deposit-draining
+false positive and doesn't invalidate these numbers. (Only the initial
+population gets a motif graph -- every child from `attemptDivision`
+still starts from `emptyGraph()`, so this head start can only ever
+affect a first-generation division, never a deeper one.)
+
+With that cleared up, the real reading of the scan: no threshold from
+7 to 12 pushes max generation depth above 4, and several (7, 8, 11)
+land at 3. This is a fourth independent lever -- after `UPTAKE_RATE`,
+`INITIAL_CONCENTRATION_MAX`, and `AREA_RADIUS` -- that changes total
+division count substantially without changing the depth ceiling.
+
+**Updated conclusion:** every tunable constant in this system has now
+been scanned across a wide range, and all four point the same way.
+The ceiling isn't a constant waiting to be found -- it's the
+inheritance rule itself: a child always gets exactly half its
+parent's energy and an empty chord graph (`energyShare =
+circle.energy / 2`, in `attemptDivision`), so every generation
+restarts the same climb regardless of how the surrounding economy is
+tuned. Moving the ceiling further would mean changing that rule (a
+less punishing split, a graph the child doesn't have to regrow from
+scratch, or similar) -- a change to the mechanic itself, not a
+constant, and a bigger decision than anything tuned in this chase so
+far. Not attempted here. No code changed.
