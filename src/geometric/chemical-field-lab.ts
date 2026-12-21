@@ -4,17 +4,18 @@
  * movement, all via its real `step()`) together with
  * chemical-field.ts's construction-gated background medium. Each
  * frame: step(state) [existing circle rules], then
- * stepChemicalField(field) [diffusion], then exploitField(state,
- * field) [construction-gated uptake]. Neither module was changed to
- * build this -- see chemical-field.ts's own header comment for what
- * is and isn't modeled here.
+ * stepChemicalField(field) [diffusion], then regenerateField(field)
+ * [ambient inflow], then exploitField(state, field) [construction-gated
+ * uptake]. Neither module was changed to build this -- see
+ * chemical-field.ts's own header comment for what is and isn't modeled
+ * here.
  */
 import {
   create, step, mutate, edgeList, diagnostics, bondsOf, hasEdge, type Circle, type State,
 } from "./model";
 import {
   NUM_SPECIES, SPECIES, RECEPTOR_PAIRS, UPTAKE_RATE, UPKEEP_RATE, DIVISION_THRESHOLD, INITIAL_CONCENTRATION_MAX,
-  createChemicalField, stepChemicalField, exploitField, applyUpkeep, attemptDivision, totalField, type ChemicalField,
+  createChemicalField, stepChemicalField, regenerateField, exploitField, applyUpkeep, attemptDivision, totalField, type ChemicalField,
 } from "./chemical-field";
 
 const app = document.querySelector<HTMLDivElement>("#app");
@@ -260,6 +261,7 @@ function advance(): void {
   try {
     step(state);
     stepChemicalField(field);
+    regenerateField(field); // ambient inflow, not a one-time deposit -- see chemical-field.ts's own REGEN_RATE comment
     exploitField(state, field);
     applyUpkeep(state, field); // natural limit, cost side: existing is not free -- see chemical-field.ts's own header comment
     attemptDivision(state, field); // natural limit, reward side: sustained surplus buds off a new circle

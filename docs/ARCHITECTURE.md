@@ -6453,3 +6453,145 @@ different about seed 6 in particular.
 
 No code changed in this entry -- confirms the shipped fix at proper
 scale rather than introducing anything new.
+
+## Chemical Field Lab: ambient regeneration -- making multi-chord bodies economically viable
+
+The user's longer-term goal is real metabolic chambers: free-floating
+shaped particles, chord-graph lines marking openings between them,
+reactive chord surfaces transforming particles on contact, cross-
+feeding between circles. Investigated this session and found blocked
+on a clean, measurable prerequisite -- circles essentially never
+sustain 2+ simultaneous chords (99.92% of sampled circles hold zero
+chords at any moment; 2+ held in only 8 of 76,093 samples across a
+5-seed x 100,000-tick scan). Chambers need multiple crossing chords to
+exist at all, so this had to be fixed first.
+
+**Diagnosis, in order of what was ruled out:**
+
+1. Measured WHERE chords are lost (before/after `edgeCount` diffing
+   around each phase, 5 seeds x 100,000 ticks, real code): 861,401
+   grown via model.ts's own `grow` rule; only 2,414 lost to model.ts's
+   own `prune` rule; 859,460 lost to `starve()` wiping the whole
+   graph; 273 given away to children at division. starve() dominates,
+   prune is nearly negligible in aggregate.
+
+2. Prototyped graduated starvation (lose one chord, not the whole
+   graph, on a negative-energy tick): 2+-chord samples rose from 8-in-
+   76,093 to 33-in-109,762 (roughly 4x) but stayed under 0.1% of the
+   population. A real improvement, nowhere near sufficient alone.
+
+3. Checked reserve scarcity as a possible separate blocker: not it.
+   86.7% of sampled circles hold reserve>=1, and even restricted to
+   circles already holding a chord, only 34.7% were reserve-starved.
+
+4. Directly measured the race a 1-chord circle faces (does it grow a
+   second chord before losing the one it has, before/after `edgeCount`
+   diffing per circle per tick, 5 seeds x 100,000 ticks): only a
+   12.9-14% win rate (904 wins vs 6,105 losses in the first measurement).
+   Grow-wins and strip-losses resolve at nearly identical speed (median
+   3 ticks either way) -- this is not a latency problem, it is a
+   frequency problem: losses vastly outnumber wins regardless of how
+   fast either resolves.
+
+5. Split that race by whether the held chord was a receptor pair:
+   13.81% win rate for receptor-holders vs 8.44% for non-receptor --
+   real but small, ruling out "which specific chord" as the dominant
+   factor (if income from the field were the deciding factor, the gap
+   should have been far larger).
+
+6. Split the same race by tick (first 20,000 vs the remaining 80,000
+   of a 100,000-tick run): 904-of-904 wins and 6,075-of-6,105 losses
+   happened in the first 20,000 ticks; the remaining 80,000 ticks
+   produced almost no activity (30 losses, 0 wins) -- directly
+   confirming the field-depletion finding from earlier in this
+   project (one-time deposit, down to ~0% by tick 90,000) as the
+   deciding constraint: the system has a brief productive window, then
+   goes dormant.
+
+7. Scanned UPKEEP_RATE down by 6x (0.3 -> 0.05): win rate barely moved
+   (13.97% -> 16.80%), 2+-chord share stayed flat at 0.03-0.06%. Ruled
+   out the upkeep tax's magnitude, within any realistic range, as the
+   lever.
+
+8. One more check at the extreme: UPKEEP_RATE scanned all the way to
+   exactly 0 (0.3, 0.01, 0.001, 0). The result was not a continuation
+   of the gradual trend -- 0.01 and 0.001 only inched up (27%, 29%
+   win rate; 0.14%, 0.86% 2+-chord share), but exactly 0 jumped to a
+   78.4% 2+-chord share. A sharp threshold, not a smooth curve: against
+   a one-time depleting pool, ANY nonzero constant tax guarantees
+   eventual starvation once local supply runs dry -- a matter of when,
+   not if. Zero upkeep "fixes" it only by removing the survival
+   pressure entirely, defeating the point of the metabolic-upkeep
+   feature (a circle, once established, would never need income
+   again).
+
+9. Tested combining graduated starvation with protecting a circle's
+   last chord from `prune` (letting prune only fire when chords.length
+   >= 2): no improvement over graduated starvation alone (0.020% vs
+   0.030%) once correctly implemented. (A first attempt at this
+   measured 0.013% -- WORSE than graduated-starve alone -- because the
+   scratch "undo" only reversed the chord removal and reserve credit,
+   not the STEP_COST energy `prune` had already spent inside the real
+   `step()`, making it strictly worse than either real outcome. Fixed
+   by also refunding the spent energy/heat before concluding anything.)
+
+10. Tested biasing `grow`'s target toward filling a missing receptor
+    pair instead of model.ts's own uniform-random choice among all 66
+    possible edges (only 3 of which are receptor pairs): no improvement
+    (10-in-187,838 vs the unmodified baseline's 8-in-76,093, within
+    noise either way). This targets the wrong layer -- it only matters
+    once a circle already has 2+ chords, which is the rare event being
+    chased in the first place.
+
+**The fix:** make the field a renewable resource instead of a one-time
+deposit -- a slow, constant, unlimited inflow, not a bigger pile.
+Added `regenerateField` (new function, separate from
+`stepChemicalField` so diffusion's own "exactly conserves total
+quantity" test stays testing only diffusion): every cell below
+`REGEN_CAP` for a species moves up toward it by `REGEN_RATE` each
+tick. Deliberately only ever raises a concentration, never lowers one
+already above the cap (an earlier version used a plain `Math.min(cap,
+c + rate)`, which looks equivalent but silently clamps DOWN any cell
+that started above the cap -- freshly seeded cells legitimately can,
+since `INITIAL_CONCENTRATION_MAX=30 > REGEN_CAP=20` -- destroying real
+concentration rather than just capping future growth; caught by a
+dedicated test before this shipped).
+
+Scanned RATE (0.05, 0.1, 0.2) and CAP (10, 20) in scratch against the
+real `step()`/chord-inheritance/division code (8 seeds x 100,000
+ticks except where noted): RATE=0.05/CAP=10 lifted the 2+-chord share
+from the one-time-pool baseline's 0.01% to 0.37% overall, and
+critically the LATE-window share (last third of a 150,000-tick run)
+came out higher than the overall average (0.48% vs 0.37%) -- unlike
+every one-time-pool variant tried, which always decays toward zero in
+the run's back half, this trends toward a sustained state instead.
+RATE=0.1 was nearly identical to 0.05 at the same cap (already
+saturating against the ambient ceiling); CAP=20 vs 10 at RATE=0.1
+added a further, smaller improvement (0.43%/0.65%). Diminishing
+returns in both directions, no further hidden threshold found.
+
+Shipped `REGEN_RATE=0.1`, `REGEN_CAP=20` -- deliberately modest (well
+below `INITIAL_CONCENTRATION_MAX=30`) to keep real scarcity rather
+than trivialize the economy toward the degenerate zero-upkeep case.
+Verified against the real shipped code (not a scratch duplicate, same
+parentage-tracing technique used throughout this project, 5 seeds x
+150,000 ticks): 0.33% overall / 0.34% late-window 2+-chord share, max
+chord count observed 10, max generation depth 6, 515 total divisions
+-- consistent with the scratch prediction, no longer decaying to zero
+over a run's back half.
+
+This is a genuine, if modest, fix to the right mechanism (confirmed
+root cause: income can never outlast a one-time pool against ANY
+nonzero ongoing cost), not a guarantee that multi-chord bodies are now
+routine -- 0.33% is a large improvement over 0.01% but still a small
+minority of the population at any sampled moment. Whether this is
+enough headroom to build openings/chambers/particle chemistry on top
+of, or whether REGEN_RATE/REGEN_CAP need further tuning once that work
+is underway, is an open question for the next stage, not something
+this entry claims to have settled.
+
+The extended conservation invariant (`totalField(field) +
+field.totalAbsorbed - field.totalRegenerated` per species) is now
+tracked and tested in place of the old two-term version, since the
+field is no longer a closed system on its own -- `totalRegenerated` is
+the new, explicit accounting for the deliberate external inflow.

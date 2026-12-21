@@ -39,12 +39,19 @@
  *   run one, both, or neither.
  *
  * CONSERVATION, stated plainly: diffusion moves quantity between
- * adjacent cells only (never created or destroyed); the one and only
- * sink is `exploitField`, which debits a cell by exactly the amount it
- * credits to a circle's energy and to `field.totalAbsorbed`. So
- * `totalField(field) + field.totalAbsorbed` (summed per species) is
- * exactly conserved from the field's initial seeding onward, up to
- * floating-point rounding -- tested directly in chemical-field.test.ts.
+ * adjacent cells only (never created or destroyed); the one sink is
+ * `exploitField`, which debits a cell by exactly the amount it credits
+ * to a circle's energy and to `field.totalAbsorbed`; the one source is
+ * `regenerateField` (below), which credits a cell and `field.totalRegenerated`
+ * by the identical amount. So `totalField(field) + field.totalAbsorbed
+ * - field.totalRegenerated` (summed per species) is exactly conserved
+ * from the field's initial seeding onward, up to floating-point
+ * rounding -- tested directly in chemical-field.test.ts. Equivalently:
+ * the field is no longer a closed system on its own (regeneration is a
+ * deliberate, explicit external inflow -- see regenerateField's own
+ * comment for why), but the EXTENDED ledger above still closes exactly;
+ * nothing is silently created or destroyed, it is just now accounted
+ * for by a third term instead of two.
  *
  * NATURAL LIMITS (applyUpkeep/starve, below): existing is not free.
  * Every circle pays a flat UPKEEP_RATE out of its own energy every
@@ -144,14 +151,63 @@ export const UPTAKE_RATE = 2;
 // below), not something a further rise here would fix on its own.
 export const INITIAL_CONCENTRATION_MAX = 30;
 
+// AMBIENT REGENERATION, added after INITIAL_CONCENTRATION_MAX was raised
+// to 30 still left the field a one-time, non-renewing deposit (see that
+// constant's own comment): directly measured, it falls to 4.8% of its
+// starting total by tick 15,000 and essentially zero by tick 90,000 of
+// a 150,000-tick run, and EVERY division this lab has ever produced
+// happened in that brief early window -- confirmed again this pass via
+// a direct grow-vs-starve race measurement on circles holding exactly
+// one chord: even in the field's richest early moments, a circle lost
+// its one chord (to starvation or model.ts's own prune rule) roughly 7
+// times for every 1 time it survived long enough to grow a second one
+// (12.95% win rate, 8-seed x 100,000-tick sample), and growing is a
+// flat 14.6%-per-tick dice roll with no bearing on whether a circle
+// has anything to live on. Lowering UPKEEP_RATE by 6x (0.3 -> 0.05)
+// barely moved this (13.97% -> 16.80% win rate; 2+-chord population
+// share stayed flat at 0.03-0.06%) -- ruling out the upkeep tax's
+// magnitude as the real lever. Softening starvation (lose one chord
+// instead of the whole graph) and protecting a circle's last chord
+// from prune, alone and combined, also left the 2+-chord share pinned
+// in the same 0.01-0.06% noise band. Only setting UPKEEP_RATE to
+// EXACTLY zero broke the pattern (2+-chord share jumped to 78%) --
+// not a continuation of the gradual trend from the rate scan, a sharp
+// threshold: against a one-time depleting pool, ANY nonzero constant
+// tax guarantees eventual starvation once the local supply runs out,
+// no matter how small: a matter of when, not if. Zero upkeep "fixes"
+// it by removing the survival pressure entirely, defeating the point
+// of the metabolic-upkeep feature. The real fix is making the field
+// itself renewable -- a slow, constant, unlimited inflow (new
+// chemical always arriving for circles to find), not a bigger
+// one-time pile -- so a circle holding a working receptor chord has a
+// sustainable long-term income, not a windfall it is guaranteed to
+// outlive. Verified in scratch (not yet this module) at RATE 0.05,
+// 0.1, 0.2 and CAP 10, 20: even a bare trickle (0.05/tick, well below
+// UPTAKE_RATE=2) lifted the 2+-chord population share from the 0.01%
+// one-time-pool baseline to 0.37%, and -- unlike every one-time-pool
+// variant tried, which always decays toward zero in the run's back
+// half -- the LATE-window share (last third of a 150,000-tick run)
+// came out higher than the overall average (0.48% vs 0.37%), meaning
+// the system trends toward a sustained state instead of decaying into
+// dormancy. RATE 0.1 and CAP 20 were the clear, if modest, further
+// win before diminishing returns set in (RATE 0.1 vs 0.05 at the same
+// cap was nearly identical; CAP 20 vs 10 at the same rate added only a
+// little) -- chosen deliberately modest (CAP well below
+// INITIAL_CONCENTRATION_MAX=30) to keep real scarcity rather than
+// trivialize the economy into the degenerate zero-upkeep case.
+export const REGEN_RATE = 0.1;
+export const REGEN_CAP = 20;
+
 export type ChemicalField = {
   readonly seed: number;
   rng: number;
   tick: number;
   /** cellKey(q, r) -> concentration per species, length NUM_SPECIES. Only cells within inArea exist as keys. */
   readonly cells: Map<number, number[]>;
-  /** Running per-species total ever absorbed by any circle -- the other half of this module's conservation invariant. */
+  /** Running per-species total ever absorbed by any circle -- one of the three terms in this module's conservation invariant. */
   readonly totalAbsorbed: number[];
+  /** Running per-species total ever added by regenerateField -- the other new term in this module's conservation invariant; see REGEN_RATE's own comment. */
+  readonly totalRegenerated: number[];
   /** Count of starvation events specifically -- see header comment on why this is tracked separately from model.ts's shared state.counts.fragment. */
   starved: number;
   /** Count of division events specifically -- see header comment on why this is tracked separately from model.ts's shared state.counts.grow. */
@@ -175,7 +231,7 @@ function forEachAreaCell(radius: number, fn: (q: number, r: number) => void): vo
 }
 
 export function createChemicalField(seed: number): ChemicalField {
-  const field: ChemicalField = { seed: seed >>> 0, rng: (seed >>> 0) || 1, tick: 0, cells: new Map(), totalAbsorbed: new Array(NUM_SPECIES).fill(0), starved: 0, divided: 0 };
+  const field: ChemicalField = { seed: seed >>> 0, rng: (seed >>> 0) || 1, tick: 0, cells: new Map(), totalAbsorbed: new Array(NUM_SPECIES).fill(0), totalRegenerated: new Array(NUM_SPECIES).fill(0), starved: 0, divided: 0 };
   forEachAreaCell(AREA_RADIUS_FIELD, (q, r) => {
     // Two-decimal real-valued concentrations, not model.ts's own
     // integer-costed convention -- see header comment: diffusion
@@ -236,6 +292,36 @@ export function stepChemicalField(field: ChemicalField): void {
         cell[k] = cell[k]! - flux;
         neighbor[k] = neighbor[k]! + flux;
       }
+    }
+  }
+}
+
+/**
+ * Ambient regeneration: every cell below REGEN_CAP for a given species
+ * moves up toward it by REGEN_RATE, modeling a slow, constant, external
+ * inflow (new chemical always arriving) rather than the field's initial
+ * seeding being its only supply -- see REGEN_RATE's own comment for the
+ * investigation this replaces a one-time deposit with. Deliberately
+ * only ever raises a concentration toward the cap, never lowers one
+ * already above it (an earlier version used a plain
+ * `Math.min(REGEN_CAP, c + REGEN_RATE)`, which looks equivalent but
+ * silently clamps DOWN any cell already above REGEN_CAP -- freshly
+ * seeded cells can start as high as INITIAL_CONCENTRATION_MAX=30,
+ * above REGEN_CAP=20 -- destroying real concentration instead of just
+ * capping future growth; fixed here by only touching cells currently
+ * below the cap). A separate step from stepChemicalField (not folded
+ * into diffusion) so diffusion's own "exactly conserves total
+ * quantity" test keeps testing only diffusion; every unit regenerated
+ * is credited to `field.totalRegenerated` so the module's extended
+ * conservation invariant (see header comment) still closes exactly.
+ */
+export function regenerateField(field: ChemicalField): void {
+  for (const concentrations of field.cells.values()) {
+    for (let k = 0; k < NUM_SPECIES; k++) {
+      if (concentrations[k]! >= REGEN_CAP) continue;
+      const next = Math.min(REGEN_CAP, concentrations[k]! + REGEN_RATE);
+      field.totalRegenerated[k] = field.totalRegenerated[k]! + (next - concentrations[k]!);
+      concentrations[k] = next;
     }
   }
 }
