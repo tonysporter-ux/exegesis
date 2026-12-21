@@ -6678,3 +6678,40 @@ used to derive the expected number.
 Does not touch model.ts, chemical-field.ts, or openings.ts, and is not
 wired into the Chemical Field Lab's tick loop yet. Stage 4 (particles
 with shape-classes) is next.
+
+## Chamber/metabolism roadmap, stage 4: particles with shape-classes
+
+Added `src/geometric/particles.ts`: a `Particle` is a `{ species,
+shape }` pair, where `shape` is a `ShapeClass`, and `fitsOpening(particle,
+opening)` is the one rule this stage needed -- can a particle of this
+shape-class physically pass a given opening at all.
+
+The one real design decision: shape-class reuses stage 2's own
+`OpeningKind` (narrow/wide/complex) directly, rather than inventing a
+second taxonomy for particles. The whole reason a particle needs a
+shape-class is so a future reactive surface can ask whether it fits a
+given opening; two separately-maintained scales would need an ad hoc
+cross-reference table between them for no reason, invented out of
+nothing. Sharing one ordered scale turns fit into a plain size
+comparison against that one order (narrow < wide < complex, read off
+`OPENING_KINDS` itself, not re-hardcoded) -- a narrow particle passes
+any opening, a complex particle only a complex one, matching the
+user's own image of a single bisecting line making a plain opening
+versus several lines converging making a more permissive one.
+
+Scoped deliberately narrow, same discipline as stages 2 and 3: this is
+pure classification and a fit predicate, not a conversion of
+chemical-field.ts's scalar per-cell concentrations into discrete
+floating particle objects (the user's full vision), and not reactive
+chord surfaces, in-chamber transformation, or cross-feeding uptake --
+all explicitly stage 5. Converting the field's data representation is
+real, separate work with its own tested invariants to re-derive, not
+something to fold into "add a type and a comparison."
+
+8 new tests (shape-fit in each direction, order-independence from
+species, filtering a mixed opening list, empty-result and
+order-preservation edge cases). Does not touch model.ts,
+chemical-field.ts, openings.ts, or chambers.ts, and is not wired into
+the live lab. Stage 5 (reactive chord surfaces + in-chamber
+transformation + cross-feeding uptake) is next -- the last stage of
+this roadmap.
