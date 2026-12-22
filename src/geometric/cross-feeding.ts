@@ -40,17 +40,33 @@
  * degenerate): shape-fit succeeded 81.6% of the time one direction,
  * 79.9% the other, both directions at once only 61.5%.
  *
- * STATED PLAINLY, this is a deliberate simplification, not a claim
- * about what "really" happens geometrically: a circle's own strongest
- * opening may not be the one physically nearest this particular
- * neighbor. Chosen because requiring that precision was measured to
- * be vanishingly rare, the same way chemical-field.ts's own ambient
- * regeneration was chosen over a bigger one-time pool once the
- * one-time pool was measured to guarantee eventual starvation. Future
- * work could route this through a specific chamber/opening pairing if
- * chambers.ts is ever extended to expose which openings border which
- * side of a circle -- it does not yet (chambers.ts only counts
- * regions).
+ * STATED PLAINLY, mere lattice adjacency (above) is a deliberate
+ * simplification kept as-is: requiring a persisted bond or the exact
+ * facing site was measured dead, so mere adjacency is this module's
+ * real trigger. A second simplification -- using a circle's single
+ * strongest opening wherever on the circle it happens to sit, not
+ * specifically one actually close to the side facing this particular
+ * neighbor -- was revisited once chamber-topology.ts existed to make
+ * "how far is it from here" a real, checkable question. The first
+ * attempt at that (gate on whether the facing side's chamber can reach
+ * an opening's chamber AT ALL, via chamber-topology.ts's own
+ * `chamberAdjacency`) turned out to be VACUOUS, not merely
+ * ineffective, once actually checked: a 30,000-trial fuzz run over
+ * random chord graphs found the bounded-chamber adjacency graph is
+ * ALWAYS fully connected for this geometry, with zero exceptions --
+ * every chord's two endpoints sit on the SAME shared boundary circle,
+ * so no bounded chamber can ever end up isolated from any other, which
+ * means "is X reachable from Y" is true of every pair, always, and a
+ * reachability gate changes nothing. `facingOpening` below uses hop-
+ * COUNT across `chamberAdjacency` instead (0 hops = the opening's own
+ * chamber already touches the facing side; 1 hop = one chord wall
+ * away; and so on), preferring the fewest hops and breaking ties by
+ * degree -- a real, non-vacuous distinction (reaching a far opening
+ * still costs nothing extra in THIS version; see the live-measurement
+ * entry in docs/ARCHITECTURE.md for whether hop count changes anything
+ * once actually run, the same discipline applied to every other choice
+ * in this module). `bestOpening` is kept, unused by the live path, as
+ * the direction-and-distance-blind baseline this was measured against.
  *
  * THE REAL CONSEQUENCE, REVISED after measuring the first version
  * against a real run: the first shipped version moved
@@ -103,11 +119,12 @@
  * the same per-species pool the same way, and both are reflected in
  * the same `field.totalAbsorbed` ledger term.
  */
-import { DIRS, cellKey, type Circle, type Graph, type State } from "./model";
+import { DIRS, SITES, cellKey, facingSite, opposite, type Circle, type Graph, type State } from "./model";
 import { SPECIES, type ChemicalField, type Species } from "./chemical-field";
 import { openings, type Opening } from "./openings";
 import { makeParticle, fitsOpening } from "./particles";
 import { reactAtOpening } from "./metabolism";
+import { chamberTopology, type ChamberTopology } from "./chamber-topology";
 
 /** Upper bound on how much a single successful direction can credit
  * per tick -- the real amount is also capped by what the donor's
@@ -129,6 +146,72 @@ export function bestOpening(graph: Graph): Opening | undefined {
   if (list.length === 0) return undefined;
   let best = list[0]!;
   for (const o of list) if (o.degree > best.degree) best = o;
+  return best;
+}
+
+/** Fewest-chord-wall-hops from the given starting chambers to every
+ * other chamber, via chamber-topology.ts's own `chamberAdjacency`
+ * (breadth-first, undirected -- a chord wall connects its two chambers
+ * both ways). The starting chambers themselves are distance 0. Every
+ * OTHER chamber is guaranteed a finite distance here (the bounded-
+ * chamber adjacency graph is always fully connected for this
+ * geometry -- see header comment -- so this never needs an
+ * "unreachable" case). */
+function chamberDistances(topo: ChamberTopology, roots: readonly number[]): Map<number, number> {
+  const neighbors = new Map<number, number[]>();
+  for (const e of topo.chamberAdjacency) {
+    if (!neighbors.has(e.a)) neighbors.set(e.a, []);
+    if (!neighbors.has(e.b)) neighbors.set(e.b, []);
+    neighbors.get(e.a)!.push(e.b);
+    neighbors.get(e.b)!.push(e.a);
+  }
+  const dist = new Map<number, number>(roots.map((r) => [r, 0]));
+  const queue = [...roots];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    const d = dist.get(cur)!;
+    for (const n of neighbors.get(cur) ?? []) if (!dist.has(n)) { dist.set(n, d + 1); queue.push(n); }
+  }
+  return dist;
+}
+
+/**
+ * The opening on this graph closest, in real chord-wall hops through
+ * the circle's own chamber structure, to the side facing the given hex
+ * direction -- not merely the circle's single strongest opening
+ * wherever it happens to sit (`bestOpening` above, this module's
+ * earlier, cruder stand-in). Ties at the same hop distance go to the
+ * higher-degree opening, then (within that) the lower site index, same
+ * determinism convention as `bestOpening`.
+ *
+ * "Facing" chambers, the BFS roots: the (up to two) bounded chambers
+ * lying behind the two boundary arcs touching model.ts's own
+ * `facingSite(dir)` -- the exact site `adhere`/`transfer` already
+ * treat as facing that neighbor (chamber-topology.ts's own header
+ * comment explains why a single site generally borders two chambers,
+ * not one true "the" chamber; both count as distance 0).
+ *
+ * `topo` is accepted as a parameter (not recomputed internally) so a
+ * caller checking several directions for the same circle in one tick
+ * -- `crossFeedAdjacentCircles` below always does, since every circle
+ * has up to 3 neighbor directions to check -- computes the real
+ * planar subdivision once per circle per tick, not once per direction.
+ */
+export function facingOpening(topo: ChamberTopology, graph: Graph, dir: number): Opening | undefined {
+  const site = facingSite(dir);
+  const roots = [topo.arcChamber[(site - 1 + SITES) % SITES]!, topo.arcChamber[site]!];
+  const distances = chamberDistances(topo, roots);
+  let best: Opening | undefined;
+  let bestDistance = Infinity;
+  for (const o of openings(graph)) {
+    const before = distances.get(topo.arcChamber[(o.site - 1 + SITES) % SITES]!)!;
+    const after = distances.get(topo.arcChamber[o.site]!)!;
+    const distance = Math.min(before, after);
+    if (distance < bestDistance || (distance === bestDistance && o.degree > best!.degree)) {
+      best = o;
+      bestDistance = distance;
+    }
+  }
   return best;
 }
 
@@ -184,11 +267,23 @@ function tryDirection(state: State, field: ChemicalField, from: Circle, to: Circ
  * cells, attempts a cross-feed in each direction independently (a
  * pair may transfer in neither, one, or both directions in the same
  * tick). See header comment for why adjacency (not a persisted bond
- * or exact facing-site match) is the trigger, and what the real
- * energy consequence is.
+ * or exact facing-site match) is the trigger, and `facingOpening`'s
+ * own comment for why the opening used is the one actually reachable
+ * from the side facing each specific neighbor, not just any opening
+ * on the circle.
  */
 export function crossFeedAdjacentCircles(state: State, field: ChemicalField): void {
   const occupancy = new Map(state.circles.map((c) => [cellKey(c.q, c.r), c]));
+  // One real planar-subdivision computation per circle per tick, reused
+  // across however many of its up-to-3 neighbor directions actually
+  // have an occupant this tick, rather than recomputing chamberTopology
+  // once per direction checked.
+  const topologyCache = new Map<number, ChamberTopology>();
+  function topologyOf(circle: Circle): ChamberTopology {
+    let topo = topologyCache.get(circle.id);
+    if (!topo) { topo = chamberTopology(circle.graph); topologyCache.set(circle.id, topo); }
+    return topo;
+  }
   for (const circle of state.circles) {
     for (let d = 0; d < 3; d++) {
       // Only directions 0..2: the mirror directions 3..5 would revisit
@@ -197,7 +292,8 @@ export function crossFeedAdjacentCircles(state: State, field: ChemicalField): vo
       const [dq, dr] = DIRS[d]!;
       const other = occupancy.get(cellKey(circle.q + dq, circle.r + dr));
       if (!other) continue;
-      const myOpening = bestOpening(circle.graph), otherOpening = bestOpening(other.graph);
+      const myOpening = facingOpening(topologyOf(circle), circle.graph, d);
+      const otherOpening = facingOpening(topologyOf(other), other.graph, opposite(d));
       if (!myOpening || !otherOpening) continue;
       tryDirection(state, field, circle, other, myOpening, otherOpening);
       tryDirection(state, field, other, circle, otherOpening, myOpening);

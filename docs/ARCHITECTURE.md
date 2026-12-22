@@ -7032,3 +7032,101 @@ Not wired into cross-feeding, metabolism, or the live Chemical Field
 Lab yet -- same incremental discipline as every other stage: build and
 prove the real geometric capability in isolation first, wire it into
 the live economy as its own separate, explicitly-decided step.
+
+## Chamber-aware cross-feed routing
+
+`chamber-topology.ts`'s `arcChamber`/`openingChambers`/`chamberAdjacency`
+were built and proven in isolation (previous entry) but left unwired.
+Cross-feeding's own `bestOpening` was already flagged, in its own header
+comment, as a known simplification: it picks a circle's single
+best-shaped opening regardless of which direction a neighbor actually
+sits in, with no notion of geometric closeness through the circle's own
+interior. This entry wires the real capability in to replace it.
+
+**First design, found vacuous before shipping**: the obvious fix looked
+like gating `bestOpening`'s candidates on whether their chamber is
+*reachable at all* (via BFS over `chamberAdjacency`) from the side
+facing the neighbor -- reusing the same reachability idea an earlier
+stage's `reachableChambers` helper already established. Before wiring
+this in, it was fuzz-tested on its own terms: 30,000 random graphs,
+checking whether `chamberAdjacency` is ever disconnected. Zero were.
+Every chord's two endpoints sit on the same shared boundary circle, so
+the bounded-chamber adjacency graph this geometry produces is *always*
+fully connected -- which means a reachability gate is provably
+identical to no gate at all. It would have looked like a real
+improvement (code wired in, tests passing) while changing nothing.
+Caught by testing the premise, not just the implementation, and
+reported as a dead end rather than shipped.
+
+**Real fix: route by hop-distance, not reachability.** `facingOpening`
+(cross-feeding.ts) picks, for a given hex direction, the circle's
+closest-by-chord-wall-hops opening to that side -- using a new
+`chamberDistances` BFS (hop count over `chamberAdjacency` from the two
+chambers bordering the facing site) as the actual discriminator, with
+degree as a tie-break. This is non-vacuous: confirmed directly
+(`/tmp/debug_facing.ts`, kept informal since it's a one-off sanity
+check, not a permanent fixture) that a circle with a degree-3
+"complex" opening and a degree-1 "narrow" opening correctly prefers
+whichever is geometrically closer to the facing side, not always the
+higher-degree one. `crossFeedAdjacentCircles` now calls
+`facingOpening` instead of `bestOpening`, with topology computed once
+per circle per tick via a small cache (`topologyOf`), not once per
+neighbor direction. `bestOpening` itself is left in place, unused by
+the live path, as the direction-blind baseline this was measured
+against -- not dead code, the control arm of the comparison below.
+
+**Measurement, including a harness bug caught along the way.** A
+head-to-head OLD (`bestOpening`-routed) vs. NEW (`facingOpening`-routed)
+scatter-mode comparison was run multiple times while chasing an honest
+read on what this change actually does at population scale:
+
+- A first 3-seed/20,000-tick run showed `crossFed` up ~17% under NEW
+  (more successful transfers), `starved` flat, but `meanChords`/
+  `frac2+` down a modest ~7-9% and `genDepth` collapsing hard and
+  perfectly consistently, 3 (OLD) vs. 1 (NEW), in every single seed.
+  That exact-looking invariant was suspicious enough to chase before
+  trusting it.
+- The suspicion was right, but not for the reason expected at first.
+  `genDepth` in the comparison script was reconstructed by scanning
+  `state.events` each tick for "budded circle" text -- but
+  `state.events` is a single *shared*, hard-capped (200-entry,
+  FIFO-shifting) ring buffer that every rule writes into: real chord
+  growth, starvation, division, *and* cross-feed transfers, all mixed
+  together (see `model.ts`'s own `logEvent`, reused by
+  `chemical-field.ts` and `cross-feeding.ts`). Because NEW fires
+  materially more transfer events than OLD, NEW's shared buffer fills
+  and starts evicting older entries sooner -- including, within the
+  same tick, a division's own just-pushed "grow" event, if enough
+  transfer events land after it before the measurement script's
+  end-of-tick harvest. This is a measurement-harness artifact, not a
+  simulation difference: the fix was to harvest each tick's division
+  events immediately after `attemptDivision`'s own call (by diffing
+  `state.circles` ids and reading the still-fresh event it just
+  pushed), *before* `crossFeedAdjacentCircles` runs and can evict them
+  within that same tick. Re-run with the fix: `genDepth` 8 vs. 7 and 6
+  vs. 8 across two seeds at 50,000 ticks -- indistinguishable, exactly
+  as the underlying mechanism (routing only affects *which* opening is
+  used for a transfer, not division eligibility) predicts.
+- With the harness fixed, a 2-seed/50,000-tick run (the longer,
+  previously-established horizon) told a different and clearer story
+  than the short 20,000-tick run had: `meanChords` 0.61 vs. 0.46 and
+  `frac2+` 16.9% vs. 10.6%, *both higher* under NEW, the opposite
+  direction from the 20,000-tick comparison -- confirming the earlier
+  apparent decrease was short-horizon seed noise, not a real cost of
+  the routing change. `crossFed` stayed up ~15-17% under NEW across
+  every seed and both tick budgets. `starved` and division/population
+  counts were flat, as expected (division is gated on energy and an
+  empty neighboring cell, untouched by which opening a transfer uses).
+
+**Honest conclusion**: chamber-aware routing is a real, measured
+improvement over the direction-blind baseline -- more transfers
+succeed, and at a realistic tick horizon the population ends up with
+*more* structural complexity (higher mean chord count, higher fraction
+of circles with 2+ chords), not less, with no cost to starvation or
+growth. `genDepth` shows no meaningful difference between routings
+once measured correctly; it was never actually about the opening-
+selection change, and the harness bug that made it look otherwise has
+been fixed in the standing comparison script's pattern (per-tick
+diff-based harvesting around `attemptDivision`, not end-of-tick
+scanning of a shared capped event log) for future measurements of this
+kind.

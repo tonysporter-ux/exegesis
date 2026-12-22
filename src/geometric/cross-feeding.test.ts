@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { create, DIRS, cellKey, emptyGraph, setEdge, type Circle } from "./model";
+import { create, DIRS, cellKey, emptyGraph, facingSite, setEdge, type Circle } from "./model";
 import { createChemicalField, type ChemicalField } from "./chemical-field";
-import { bestOpening, crossFeedAdjacentCircles, dominantSpecies, CROSS_FEED_AMOUNT } from "./cross-feeding";
+import { chamberTopology } from "./chamber-topology";
+import { bestOpening, crossFeedAdjacentCircles, dominantSpecies, facingOpening, CROSS_FEED_AMOUNT } from "./cross-feeding";
 
 describe("bestOpening", () => {
   it("returns undefined for an empty graph", () => {
@@ -31,6 +32,51 @@ describe("bestOpening", () => {
   });
 });
 
+describe("facingOpening", () => {
+  it("returns the circle's only opening when it is also the one closest to the facing side", () => {
+    const g = emptyGraph();
+    setEdge(g, 0, 6, true);
+    const topo = chamberTopology(g);
+    expect(facingOpening(topo, g, 0)).toEqual({ site: 0, degree: 1, kind: "narrow" });
+  });
+
+  it("prefers a CLOSER lower-degree opening over the circle's single highest-degree one, when the high-degree one is several chord walls away", () => {
+    // Three chords all touching site 0 make it the highest-degree
+    // opening (degree 3, complex) -- but also split the disk into 4
+    // chambers in a chain (chamberAdjacency: 0-1-2-3, see
+    // chamber-topology.test.ts), with site 0 sitting between the two
+    // END chambers (0 and 3) and sites 2/4/8 each bordering one of the
+    // chambers in between. Facing direction 3 (site 7) sits deep in
+    // chamber 2 -- two chord walls from site 0's own chambers, but
+    // directly bordering site 4's chamber -- so the real closest
+    // opening is site 4 (degree 1, narrow), not site 0.
+    const g = emptyGraph();
+    setEdge(g, 0, 2, true);
+    setEdge(g, 0, 4, true);
+    setEdge(g, 0, 8, true);
+    const topo = chamberTopology(g);
+    expect(facingSite(3)).toBe(7);
+    expect(facingOpening(topo, g, 3)).toEqual({ site: 4, degree: 1, kind: "narrow" });
+    // But facing the OTHER way (direction 0, site 1), site 0's own
+    // opening directly borders that side (tied at distance 0 with
+    // site 2's), and the degree tie-break correctly picks it.
+    expect(facingSite(0)).toBe(1);
+    expect(facingOpening(topo, g, 0)).toEqual({ site: 0, degree: 3, kind: "complex" });
+  });
+
+  it("returns undefined for a graph with no chords at all, regardless of direction", () => {
+    const topo = chamberTopology(emptyGraph());
+    for (let dir = 0; dir < 6; dir++) expect(facingOpening(topo, emptyGraph(), dir)).toBeUndefined();
+  });
+
+  it("agrees with bestOpening whenever a circle has only one opening total (nothing to discriminate between)", () => {
+    const g = emptyGraph();
+    setEdge(g, 3, 9, true);
+    const topo = chamberTopology(g);
+    for (let dir = 0; dir < 6; dir++) expect(facingOpening(topo, g, dir)).toEqual(bestOpening(g));
+  });
+});
+
 describe("dominantSpecies", () => {
   it("returns the species with the highest concentration at a real cell", () => {
     const field = createChemicalField(1);
@@ -47,23 +93,33 @@ describe("dominantSpecies", () => {
 });
 
 describe("crossFeedAdjacentCircles", () => {
-  // Hand-verified scenario: circle A has one chord (0,6) -> its best
-  // opening is site 0, degree 1, "narrow". Circle B has three chords
-  // all touching site 0 -> its best opening is site 0, degree 3,
-  // "complex".
+  // Hand-verified scenario, using facingOpening's own real
+  // direction-aware pick for each side (see the "facingOpening" suite
+  // above for why each side picks the opening it does -- this is NOT
+  // simply each circle's single bestOpening): circle A has one chord
+  // (0,6) -> facing B (direction 0), its only opening is site 0,
+  // degree 1, "narrow". Circle B has three chords all touching site 0
+  // (0,2),(0,4),(0,8) -> facing A (direction 3, the opposite), the
+  // REAL closest opening is site 4, degree 1, "narrow" -- NOT site 0's
+  // higher-degree "complex" opening, which sits 2 chord walls away
+  // from the side actually facing A.
   //
   // A's field cell is [5, 3, 1]: carbon (index 0) is dominant.
-  // reactiveShift(openingA) = (0+1)%3 = 1, so particleA's species
-  // index advances from 0 to 1 -> nitrogen, shape "narrow".
-  // fitsOpening(narrow, complex) = true (rank 0 <= rank 2) -> A->B
+  // reactiveShift(site 0, degree 1) = (0+1)%3 = 1, so particleA's
+  // species index advances from 0 to 1 -> nitrogen, shape "narrow"
+  // (A's own opening kind). fitsOpening(narrow, narrow) = true -> A->B
   // succeeds, drawing from A's OWN cell at index 1 (nitrogen, value 3,
   // enough for an uncapped CROSS_FEED_AMOUNT=2 draw) and crediting B.
   //
   // B's field cell is [1, 1, 5]: sulfur (index 2) is dominant.
-  // reactiveShift(openingB) = (0+3)%3 = 0, so particleB's species
-  // stays sulfur, shape "complex". fitsOpening(complex, narrow) =
-  // false (rank 2 <= rank 0 is false) -> B->A never fires, so B's own
-  // cell and A's energy are untouched by this direction.
+  // reactiveShift(site 4, degree 1) = (4+1)%3 = 2, so particleB's
+  // species index advances from 2 to (2+2)%3=1 -> nitrogen, shape
+  // "narrow" (B's own opening kind). fitsOpening(narrow, narrow) =
+  // true -> B->A ALSO succeeds now (it did not with the old,
+  // direction-blind bestOpening, which always picked B's site-0
+  // "complex" opening regardless of which neighbor B was facing),
+  // drawing from B's OWN cell at index 1 (nitrogen, value 1, capped
+  // below the full CROSS_FEED_AMOUNT=2) and crediting A.
   function buildScenario(): { state: ReturnType<typeof create>; field: ChemicalField; a: Circle; b: Circle } {
     const state = create(1, "cluster");
     const a = state.circles[0]!;
@@ -86,25 +142,26 @@ describe("crossFeedAdjacentCircles", () => {
     return { state, field, a, b };
   }
 
-  it("credits only the receiver in the direction that fits, drawing from the donor's own field cell -- never the donor's energy", () => {
+  it("credits each receiver via the direction-aware opening that actually fits, drawing from the donor's own field cell -- never the donor's energy", () => {
     const { state, field, a, b } = buildScenario();
     crossFeedAdjacentCircles(state, field);
-    expect(a.energy).toBe(5); // donor's own energy is never touched
-    expect(b.energy).toBe(5 + CROSS_FEED_AMOUNT);
-    expect(field.cells.get(cellKey(a.q, a.r))).toEqual([5, 3 - CROSS_FEED_AMOUNT, 1]); // nitrogen (index 1) drawn down
-    expect(field.cells.get(cellKey(b.q, b.r))).toEqual([1, 1, 5]); // B->A never fit, B's cell untouched
-    expect(field.crossFed).toBe(1);
-    expect(state.counts.transfer).toBe(1);
-    expect(state.events.at(-1)!.rule).toBe("transfer");
-    expect(state.events.at(-1)!.circle).toBe(a.id);
+    expect(a.energy).toBe(5 + 1); // B->A: capped at what B's cell held (see below)
+    expect(b.energy).toBe(5 + CROSS_FEED_AMOUNT); // A->B: uncapped, full CROSS_FEED_AMOUNT
+    expect(field.cells.get(cellKey(a.q, a.r))).toEqual([5, 3 - CROSS_FEED_AMOUNT, 1]); // nitrogen (index 1) drawn down by A->B
+    expect(field.cells.get(cellKey(b.q, b.r))).toEqual([1, 0, 5]); // nitrogen (index 1) drawn down by B->A
+    expect(field.crossFed).toBe(2);
+    expect(state.counts.transfer).toBe(2);
+    expect(state.events.at(-2)!.rule).toBe("transfer");
+    expect(state.events.at(-2)!.circle).toBe(a.id);
+    expect(state.events.at(-1)!.circle).toBe(b.id);
   });
 
   it("never draws more from a field cell than it actually holds (capped, same discipline as exploitField)", () => {
-    const { state, field, a, b } = buildScenario();
-    field.cells.set(cellKey(a.q, a.r), [5, 1, 1]); // only 1 of nitrogen, below CROSS_FEED_AMOUNT=2
+    const { state, field, b } = buildScenario();
+    field.cells.set(cellKey(b.q, b.r), [1, 0, 5]); // no nitrogen at all for B to donate
     crossFeedAdjacentCircles(state, field);
-    expect(b.energy).toBe(5 + 1); // capped at what the cell held, not the full CROSS_FEED_AMOUNT
-    expect(field.cells.get(cellKey(a.q, a.r))).toEqual([5, 0, 1]);
+    expect(b.energy).toBe(5 + CROSS_FEED_AMOUNT); // A->B still delivers the full amount
+    expect(field.cells.get(cellKey(b.q, b.r))).toEqual([1, 0, 5]); // B had none to give, so none left
   });
 
   it("never attempts a transfer when either circle has no opening at all", () => {
@@ -116,16 +173,16 @@ describe("crossFeedAdjacentCircles", () => {
     expect(field.crossFed).toBe(0);
   });
 
-  it("conserves the extended ledger exactly: what leaves the donor's field cell is exactly what the receiver's energy gains, and matches totalAbsorbed/injected", () => {
-    const { state, field, b } = buildScenario();
+  it("conserves the extended ledger exactly: what leaves the field in total is exactly what both receivers' energy gains sum to, and matches totalAbsorbed/injected", () => {
+    const { state, field, a, b } = buildScenario();
     const fieldTotalBefore = [...field.cells.values()].reduce((sum, c) => sum + c.reduce((x, y) => x + y, 0), 0);
     const injectedBefore = state.injected;
     crossFeedAdjacentCircles(state, field);
     const fieldTotalAfter = [...field.cells.values()].reduce((sum, c) => sum + c.reduce((x, y) => x + y, 0), 0);
-    expect(fieldTotalBefore - fieldTotalAfter).toBe(CROSS_FEED_AMOUNT); // exactly what left the field
-    expect(b.energy - 5).toBe(CROSS_FEED_AMOUNT); // exactly what the receiver gained
-    expect(state.injected - injectedBefore).toBe(CROSS_FEED_AMOUNT);
-    expect(field.totalAbsorbed[1]).toBe(CROSS_FEED_AMOUNT); // nitrogen, the reacted species
+    const totalCredited = (a.energy - 5) + (b.energy - 5);
+    expect(fieldTotalBefore - fieldTotalAfter).toBe(totalCredited); // exactly what left the field
+    expect(state.injected - injectedBefore).toBe(totalCredited);
+    expect(field.totalAbsorbed[1]).toBe(totalCredited); // nitrogen, the only reacted species here
   });
 
   it("does nothing for circles that are not lattice-adjacent", () => {
