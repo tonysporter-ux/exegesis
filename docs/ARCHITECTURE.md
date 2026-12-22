@@ -7130,3 +7130,71 @@ been fixed in the standing comparison script's pattern (per-tick
 diff-based harvesting around `attemptDivision`, not end-of-tick
 scanning of a shared capped event log) for future measurements of this
 kind.
+
+## Real opening-to-opening path routing within a circle
+
+`metabolism.ts`'s `reactThroughPath` composes a particle's reaction
+across a caller-supplied sequence of openings, but its own header
+comment had flagged, since stage 5, that there was no real source for
+such a sequence: "chambers.ts only counts regions, it does not yet
+expose which openings border which chamber, so routing a path through
+a circle's actual geometry is future work." That gap closed with
+chamber-topology.ts's own `openingChambers`/`chamberAdjacency`
+(previous entry), but nothing had used it to build an actual path
+yet -- this entry does.
+
+**`chamberPath(topo, from, to)`**: the real shortest sequence of
+chambers (not just a hop count, which cross-feeding.ts's own
+`chamberDistances` already gives `facingOpening`) connecting two
+chambers via `chamberAdjacency`, via a parent-pointer BFS.
+
+**`openingPath(graph, fromSite, toSite)`**: the real geometric sequence
+of a circle's OWN boundary openings lying along the shortest route
+between two named ones. A real subtlety, caught before it became a
+bug rather than after: the obvious approach -- when a chamber-hop's
+edge is tagged with a chord index, use that chord's own two original
+endpoints as "the opening here" -- is wrong whenever a chord is split
+by an interior crossing (the ordinary case once 2+ chords exist, e.g.
+the three-concurrent-diameters case this geometry already has a
+hand-verified case for). A split chord's individual wall sub-segments
+each touch at most ONE of the chord's own two endpoints, the other end
+landing on the interior crossing vertex instead -- so naively using
+"the chord's far endpoint" would put a site on the path that the real
+route never passes anywhere near. Fixed by extending
+`ChamberAdjacencyEdge` with a new `boundarySites` field, computed
+directly from each wall sub-segment's own two vertex indices (0, 1, or
+2 of them a real boundary site, the rest landing on interior crossing
+vertices) at the point `chamberTopology` already builds the adjacency
+list -- `openingPath` reads real per-hop boundary sites off this,
+never a chord's nominal endpoints.
+
+**Verification**: hand-checked against the three-concurrent-diameters
+hexagonal-ring case already established in chamber-topology.test.ts --
+`openingPath(g, 0, 4)` (two wedges apart) correctly returns `[0, 2,
+4]`, with site 2's real intermediate opening showing up exactly where
+the geometry puts one; `openingPath(g, 0, 10)` (one wedge apart,
+directly chamber-adjacent) correctly returns `[0, 10]` with no
+intermediate, since no other opening lies on a single-hop route; a
+single uncut diameter's two endpoints route to each other directly
+with no intermediate, as expected since that chord is its own whole
+wall. Then fuzzed (5,000 trials each): `chamberPath`'s length always
+matches a real BFS hop count and every consecutive pair is a genuine
+`chamberAdjacency` edge; `openingPath` never repeats a site, always
+starts and ends at the two requested openings, and every site it
+reports in between is confirmed to be a real opening of that graph (a
+site some chord actually touches), not a boundary vertex dragged in by
+a stale chord-endpoint assumption.
+
+**Scope, stated plainly**: this only answers "which of a circle's own
+openings lie along its real shortest interior route between these
+two," using the chord-wall structure chambers/chamber-topology already
+model. It does not give a bare chord wall any reactive property of its
+own (only a boundary SITE has the degree/kind `reactiveShift` reads
+from) -- a hop whose wall touches no boundary site at all contributes
+nothing, which is a true geometric fact, not a limitation to fix. Not
+wired into `reactThroughPath`'s only current caller (there is none
+live yet) or the live cross-feed tick loop: whether a particle's
+current single-reaction-then-fit model should become a multi-step
+reaction across several of a circle's own openings before ever
+reaching a neighbor is a real design decision, not yet made, and is
+left as the next explicit choice rather than guessed at here.

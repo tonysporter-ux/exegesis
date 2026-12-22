@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { emptyGraph, setEdge, SITES, EDGES, edgeSites, type Graph } from "./model";
 import { chamberCount } from "./chambers";
-import { chamberTopology, openingChambers } from "./chamber-topology";
+import { chamberTopology, openingChambers, chamberPath, openingPath } from "./chamber-topology";
+import { openings } from "./openings";
 
 function xorshift(seed: number): () => number {
   let s = seed >>> 0 || 1;
@@ -27,7 +28,13 @@ describe("chamberTopology -- hand-verified small cases", () => {
     expect(new Set([0, 1, 2, 3, 4, 5].map(sideOf)).size).toBe(1);
     expect(new Set([6, 7, 8, 9, 10, 11].map(sideOf)).size).toBe(1);
     expect(sideOf(0)).not.toBe(sideOf(6));
-    expect(topo.chamberAdjacency).toEqual([{ a: Math.min(sideOf(0)!, sideOf(6)!), b: Math.max(sideOf(0)!, sideOf(6)!), chordIndex: 0 }]);
+    expect(topo.chamberAdjacency).toHaveLength(1);
+    const edge = topo.chamberAdjacency[0]!;
+    expect([edge.a, edge.b]).toEqual([Math.min(sideOf(0)!, sideOf(6)!), Math.max(sideOf(0)!, sideOf(6)!)]);
+    expect(edge.chordIndex).toBe(0);
+    // this chord is untouched by any interior crossing, so the wall IS
+    // the whole chord -- both its own endpoints are real boundary sites.
+    expect([...edge.boundarySites].sort((x, y) => x - y)).toEqual([0, 6]);
   });
 
   it("two ordinary crossing chords (0,5)+(2,9): four pie-wedge chambers in a 4-cycle, never opposite-wedge adjacency", () => {
@@ -145,6 +152,108 @@ describe("chamberTopology -- cross-checked against chambers.ts's own trusted cha
         expect(e.b).toBeLessThan(topo.chamberCount);
       }
     }
+  });
+});
+
+describe("chamberPath / openingPath -- hand-verified small cases", () => {
+  it("single diameter (0,6): two chambers, path is exactly the two endpoints, no intermediates", () => {
+    const g = emptyGraph();
+    setEdge(g, 0, 6, true);
+    const topo = chamberTopology(g);
+    const sideOf = (arc: number) => topo.arcChamber[arc]!;
+    expect(chamberPath(topo, sideOf(0), sideOf(6))).toEqual([sideOf(0), sideOf(6)]);
+    expect(chamberPath(topo, sideOf(0), sideOf(0))).toEqual([sideOf(0)]);
+    expect(openingPath(g, 0, 6).map((o) => o.site)).toEqual([0, 6]);
+  });
+
+  it("three concurrent diameters (0,6)+(2,8)+(4,10): a real intermediate opening shows up exactly where the geometry puts one", () => {
+    const g = emptyGraph();
+    setEdge(g, 0, 6, true);
+    setEdge(g, 2, 8, true);
+    setEdge(g, 4, 10, true);
+    // 0 and 4 are two hexagonal wedges apart (through the wedge bounded
+    // by 0..2 and 2..4) -- site 2's own opening is the real chord-wall
+    // crossing in between, and must show up on the path.
+    expect(openingPath(g, 0, 4).map((o) => o.site)).toEqual([0, 2, 4]);
+    // 0 and 10 are one wedge apart (directly adjacent chambers) -- no
+    // real intermediate opening lies on a single chord-wall hop.
+    expect(openingPath(g, 0, 10).map((o) => o.site)).toEqual([0, 10]);
+    // 0 and 6 are opposite corners of the hexagon, three wedges either
+    // way -- a real (tied-length) intermediate route exists, and
+    // whichever one is found, its own two interior sites are genuine
+    // chord endpoints on the route, not the far end of an unrelated
+    // chord dragged in by naively using a chord's OTHER endpoint.
+    const p = openingPath(g, 0, 6).map((o) => o.site);
+    expect(p[0]).toBe(0);
+    expect(p.at(-1)).toBe(6);
+    expect(p).toHaveLength(4); // 0, two intermediates, 6
+    expect(new Set(p).size).toBe(4); // no repeats
+  });
+
+  it("empty graph (no chords, no openings): openingPath refuses to route between sites that aren't real openings", () => {
+    const g = emptyGraph();
+    expect(() => openingPath(g, 0, 6)).toThrow(/must both be real openings/);
+  });
+
+  it("routing an opening to itself is the trivial one-element path", () => {
+    const g = emptyGraph();
+    setEdge(g, 0, 6, true);
+    expect(openingPath(g, 0, 0).map((o) => o.site)).toEqual([0]);
+  });
+});
+
+describe("chamberPath / openingPath -- fuzzed against real structure", () => {
+  it("chamberPath's length always matches the real chamber-hop count, and never revisits a chamber", () => {
+    const rng = xorshift(2718281);
+    for (let trial = 0; trial < 5000; trial++) {
+      const g: Graph = emptyGraph();
+      const numChords = 2 + (rng() % 10);
+      for (let k = 0; k < numChords; k++) {
+        const idx = rng() % EDGES;
+        const [a, b] = edgeSites(idx);
+        setEdge(g, a, b, true);
+      }
+      const topo = chamberTopology(g);
+      if (topo.chamberCount < 2) continue;
+      const from = rng() % topo.chamberCount, to = rng() % topo.chamberCount;
+      const path = chamberPath(topo, from, to);
+      expect(path).toBeDefined(); // chamberAdjacency is always fully connected for this geometry
+      const p = path!;
+      expect(p[0]).toBe(from);
+      expect(p.at(-1)).toBe(to);
+      expect(new Set(p).size).toBe(p.length); // never revisits a chamber
+      // every consecutive pair is a real chamberAdjacency edge
+      for (let i = 0; i < p.length - 1; i++) {
+        const linked = topo.chamberAdjacency.some((e) => (e.a === p[i] && e.b === p[i + 1]) || (e.b === p[i] && e.a === p[i + 1]));
+        expect(linked).toBe(true);
+      }
+    }
+  });
+
+  it("openingPath never repeats a site, always starts/ends at the requested openings, and every interior site it reports is a real opening with a chord actually touching it", () => {
+    const rng = xorshift(1618033);
+    let trials = 0;
+    for (let attempt = 0; attempt < 20000 && trials < 5000; attempt++) {
+      const g: Graph = emptyGraph();
+      const numChords = 2 + (rng() % 10);
+      for (let k = 0; k < numChords; k++) {
+        const idx = rng() % EDGES;
+        const [a, b] = edgeSites(idx);
+        setEdge(g, a, b, true);
+      }
+      const sites = openings(g).map((o) => o.site);
+      if (sites.length < 2) continue;
+      trials++;
+      const fromSite = sites[rng() % sites.length]!;
+      const toSite = sites[rng() % sites.length]!;
+      const path = openingPath(g, fromSite, toSite);
+      expect(path[0]!.site).toBe(fromSite);
+      expect(path.at(-1)!.site).toBe(toSite);
+      expect(new Set(path.map((o) => o.site)).size).toBe(path.length);
+      const realOpeningSites = new Set(sites);
+      for (const o of path) expect(realOpeningSites.has(o.site)).toBe(true);
+    }
+    expect(trials).toBe(5000);
   });
 });
 

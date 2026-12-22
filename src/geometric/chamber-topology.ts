@@ -18,6 +18,14 @@
  *   chord cut by interior crossings is several separate walls, each
  *   potentially bordering a DIFFERENT pair of chambers -- conflating
  *   them would silently lose real structure).
+ * - `chamberPath(topo, from, to)` / `openingPath(graph, fromSite,
+ *   toSite)`: the real shortest route (not just a hop count, see
+ *   cross-feeding.ts's own `chamberDistances`/`facingOpening` for the
+ *   count-only version) between two chambers, or between two of a
+ *   circle's own boundary openings -- added once this module's own
+ *   cross-feeding wiring (see docs/ARCHITECTURE.md) was live and
+ *   metabolism.ts's `reactThroughPath` still had no real path source,
+ *   only a caller-supplied one.
  *
  * THE REAL SUBTLETY AN OPENING'S "CHAMBER" RUNS INTO, stated plainly
  * rather than smoothed over: openings.ts's own `Opening` is one object
@@ -55,6 +63,7 @@
  */
 import { edgeList, SITES, type Graph } from "./model";
 import { interiorVertices, siteCoord, type Point } from "./chambers";
+import { openings, type Opening } from "./openings";
 
 type Edge = { u: number; v: number; kind: "arc" | "chord"; index: number };
 type HalfEdge = { id: number; origin: number; dest: number; twin: number; kind: "arc" | "chord"; index: number };
@@ -175,7 +184,20 @@ function traceFaces(vertices: Point[], edges: Edge[]): Face[] {
 }
 
 export type OpeningChamberSides = { site: number; before: number; after: number };
-export type ChamberAdjacencyEdge = { a: number; b: number; chordIndex: number };
+export type ChamberAdjacencyEdge = {
+  a: number; b: number; chordIndex: number;
+  /** Which of this specific wall sub-segment's two endpoints are real
+   * boundary sites (vertex index < SITES), not interior crossing
+   * vertices -- 0, 1, or 2 of them. A chord untouched by any interior
+   * crossing has both its own endpoints here (the wall IS the whole
+   * chord); a chord split by a crossing (the common case once 2+
+   * chords meet) has each sub-segment touching at most ONE boundary
+   * site, with its other end landing on the interior crossing vertex
+   * instead -- so mapping a hop back to "the chord's two endpoints"
+   * would be wrong for a split chord; this field is the real,
+   * per-sub-segment answer `openingPath` below actually needs. */
+  boundarySites: number[];
+};
 
 export type ChamberTopology = {
   /** Count of bounded interior chambers -- always equal to
@@ -269,7 +291,8 @@ export function chamberTopology(graph: Graph): ChamberTopology {
       if (otherChamber === undefined) continue; // shouldn't happen for a chord segment, guarded anyway
       const [a, b] = thisChamber <= otherChamber ? [thisChamber, otherChamber] : [otherChamber, thisChamber];
       const key = `${a}|${b}|${h.index}|${h.id}`;
-      if (!adjacencyMap.has(key)) adjacencyMap.set(key, { a, b, chordIndex: h.index });
+      const boundarySites = [h.origin, h.dest].filter((v) => v < SITES);
+      if (!adjacencyMap.has(key)) adjacencyMap.set(key, { a, b, chordIndex: h.index, boundarySites });
     }
   }
 
@@ -299,4 +322,135 @@ export function openingChambers(graph: Graph): OpeningChamberSides[] {
     out.push({ site, before, after });
   }
   return out;
+}
+
+/** BFS from a single root chamber over `chamberAdjacency`, reconstructing
+ * the actual route (both the chamber sequence AND which specific edge
+ * was crossed at each hop, since `openingPath` below needs to read
+ * `boundarySites` off the real edge used, not just know a hop
+ * happened) to every reachable chamber -- cross-feeding.ts's own
+ * `chamberDistances` only needs hop counts for `facingOpening`, so
+ * this is kept separate rather than generalizing that simpler one. */
+function chamberRoute(topo: ChamberTopology, from: number, to: number): { chambers: number[]; edges: ChamberAdjacencyEdge[] } | undefined {
+  if (from === to) return { chambers: [from], edges: [] };
+  const neighbors = new Map<number, { to: number; edge: ChamberAdjacencyEdge }[]>();
+  for (const e of topo.chamberAdjacency) {
+    if (!neighbors.has(e.a)) neighbors.set(e.a, []);
+    if (!neighbors.has(e.b)) neighbors.set(e.b, []);
+    neighbors.get(e.a)!.push({ to: e.b, edge: e });
+    neighbors.get(e.b)!.push({ to: e.a, edge: e });
+  }
+  const cameFrom = new Map<number, { prev: number; edge: ChamberAdjacencyEdge }>();
+  const seen = new Set([from]);
+  const queue = [from];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (cur === to) break;
+    for (const { to: n, edge } of neighbors.get(cur) ?? []) {
+      if (seen.has(n)) continue;
+      seen.add(n);
+      cameFrom.set(n, { prev: cur, edge });
+      queue.push(n);
+    }
+  }
+  if (!seen.has(to)) return undefined;
+  const chambers: number[] = [to];
+  const edges: ChamberAdjacencyEdge[] = [];
+  let cur = to;
+  while (cur !== from) {
+    const { prev, edge } = cameFrom.get(cur)!;
+    edges.push(edge);
+    chambers.push(prev);
+    cur = prev;
+  }
+  chambers.reverse();
+  edges.reverse();
+  return { chambers, edges };
+}
+
+/** The real shortest sequence of chambers (inclusive of both ends)
+ * connecting two chambers via `chamberAdjacency`'s chord-wall edges, or
+ * undefined if unreachable -- which, per the 30,000-trial fuzz check
+ * cross-feeding.ts's own header comment on `facingOpening` describes,
+ * never actually happens for this geometry (chamberAdjacency is always
+ * fully connected), but is checked rather than assumed here too. */
+export function chamberPath(topo: ChamberTopology, from: number, to: number): number[] | undefined {
+  return chamberRoute(topo, from, to)?.chambers;
+}
+
+/**
+ * The real geometric sequence of a circle's OWN boundary openings a
+ * particle plausibly crosses travelling from one named opening to
+ * another through the circle's interior -- the piece metabolism.ts's
+ * own header comment on `reactThroughPath` flagged as future work
+ * ("chambers.ts ... does not yet expose which openings border which
+ * chamber, so routing a path through a circle's actual geometry is
+ * future work"), now buildable on this module's own proven
+ * `chamberAdjacency`.
+ *
+ * SCOPE, stated plainly, same discipline as every module in this
+ * roadmap: this answers "which of this circle's OWN openings lie along
+ * the real shortest chamber-hop route between these two," nothing
+ * more. It does NOT invent a reactive property for a bare chord wall --
+ * this module models chord walls and chambers, not openings; only a
+ * boundary SITE has the degree/kind a reactive shift reads from (see
+ * openings.ts, metabolism.ts). Each hop crosses one real chord-wall
+ * SUB-SEGMENT (`ChamberAdjacencyEdge.boundarySites`, not naively "the
+ * chord's two original endpoints" -- a chord split by an interior
+ * crossing has each piece touching at most one real boundary site, and
+ * conflating that with the chord's far endpoint would put a site on
+ * the path that the route never actually passes). A hop whose wall
+ * touches no boundary site at all (both ends are interior crossing
+ * vertices) contributes nothing, so the returned path can be as short
+ * as `[from, to]` if no other opening of this circle lies along the
+ * real route -- that is a true fact about the geometry, not a gap in
+ * this function. Ordering follows the real route, hop by hop.
+ *
+ * Whether (and how) `reactThroughPath` should actually be fed a path
+ * like this inside the live cross-feed tick loop -- i.e. whether a
+ * particle's current single-reaction-then-fit model should become a
+ * multi-step reaction as it crosses several of a circle's own openings
+ * before ever reaching a neighbor -- is a real design decision this
+ * function does not make; it only makes the real path available to
+ * decide with. Not wired into cross-feeding.ts or the live lab yet.
+ */
+export function openingPath(graph: Graph, fromSite: number, toSite: number): Opening[] {
+  const all = openings(graph);
+  const bySite = new Map(all.map((o) => [o.site, o]));
+  const fromOpening = bySite.get(fromSite);
+  const toOpening = bySite.get(toSite);
+  if (!fromOpening || !toOpening) {
+    throw new Error(`openingPath: sites ${fromSite} and ${toSite} must both be real openings (degree > 0) on this graph.`);
+  }
+  if (fromSite === toSite) return [fromOpening];
+
+  const topo = chamberTopology(graph);
+  const sides = openingChambers(graph);
+  const fromSide = sides[fromSite]!, toSide = sides[toSite]!;
+  let bestRoute: { chambers: number[]; edges: ChamberAdjacencyEdge[] } | undefined;
+  for (const f of new Set([fromSide.before, fromSide.after])) {
+    for (const t of new Set([toSide.before, toSide.after])) {
+      const r = chamberRoute(topo, f, t);
+      if (r && (!bestRoute || r.edges.length < bestRoute.edges.length)) bestRoute = r;
+    }
+  }
+  if (!bestRoute) throw new Error("openingPath: no route found -- chamberAdjacency should always be fully connected for this geometry.");
+
+  // Each edge in the route is a real chord-wall SUB-SEGMENT (not
+  // necessarily the chord's whole span, see boundarySites' own
+  // comment) -- read off whichever of its own boundary sites is a
+  // real opening of this circle, in route order, deduped.
+  const path: Opening[] = [fromOpening];
+  const added = new Set([fromSite, toSite]);
+  for (const edge of bestRoute.edges) {
+    for (const site of edge.boundarySites) {
+      if (added.has(site)) continue;
+      const o = bySite.get(site);
+      if (!o) continue; // a boundary site with no chord of its own touching it isn't an "opening"
+      path.push(o);
+      added.add(site);
+    }
+  }
+  path.push(toOpening);
+  return path;
 }

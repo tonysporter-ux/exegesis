@@ -82,12 +82,25 @@ export function reactAtOpening(particle: Particle, opening: Opening): Particle {
 /** Chains reactAtOpening across a sequence of openings a caller has
  * already chosen -- models a particle crossing several reactive
  * surfaces in turn (e.g. entering one chamber, then leaving through a
- * different opening into the next). NOT a claim about which physical
- * path a particle actually takes through a real circle's chambers --
- * chambers.ts only counts regions, it does not yet expose which
- * openings border which chamber, so routing a path through a
- * circle's actual geometry is future work. This only composes the
- * transform across whatever sequence is given. */
+ * different opening into the next). This function itself takes no
+ * position on whether that sequence is real: it only composes the
+ * transform across whatever path is given.
+ *
+ * UPDATE: a real path source now exists -- chamber-topology.ts's
+ * `openingPath(graph, fromSite, toSite)` returns the actual shortest
+ * geometric sequence of a circle's own openings between two named
+ * ones, built on its own proven `chamberAdjacency`, replacing the
+ * "chambers.ts doesn't expose this yet" gap this comment used to flag.
+ * reactThroughPath itself is unchanged and still caller-agnostic; using
+ * a geometrically real path, instead of an arbitrary one, is a choice
+ * for whoever calls it, e.g. `reactThroughPath(particle,
+ * openingPath(circle.graph, entrySite, exitSite))`. Whether the live
+ * cross-feed tick loop should actually do this -- i.e. whether a
+ * particle's current single-reaction-then-fit model should become a
+ * multi-step reaction across several of a circle's own openings before
+ * reaching a neighbor -- is a separate, not-yet-made design decision;
+ * this module and chamber-topology.ts only make the real path
+ * available. */
 export function reactThroughPath(particle: Particle, path: readonly Opening[]): Particle {
   return path.reduce((p, o) => reactAtOpening(p, o), particle);
 }
