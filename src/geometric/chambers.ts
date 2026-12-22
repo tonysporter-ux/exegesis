@@ -54,13 +54,17 @@ import { edgeList, SITES, type Graph } from "./model";
  * duplicated from it (chord-crossing topology only depends on the
  * sites' RELATIVE angles, never on a circle's world position, scale,
  * or `rot`) -- same "redeclare rather than couple" precedent
- * chemical-field.ts's own header comment states for its FIELD_DIRS. */
-function siteCoord(site: number): readonly [number, number] {
+ * chemical-field.ts's own header comment states for its FIELD_DIRS.
+ * Exported so chamber-topology.ts (which needs real coordinates, not
+ * just a count) can share this exact convention rather than
+ * redefining it and risking the two modules disagreeing about where a
+ * site actually sits. */
+export function siteCoord(site: number): readonly [number, number] {
   const angle = (2 * Math.PI * site) / SITES;
   return [Math.cos(angle), Math.sin(angle)];
 }
 
-type Point = readonly [number, number];
+export type Point = readonly [number, number];
 
 /** Where segments (a,b) and (c,d) cross in their OPEN interiors (never
  * at or past an endpoint), or null if they don't. Standard parametric
@@ -92,12 +96,18 @@ function segmentCrossing(a: Point, b: Point, c: Point, d: Point): Point | null {
  * never an ambiguous in-between count. */
 const CLUSTER_EPS = 1e-6;
 
-/**
- * The number of interior regions ("chambers") the circle's own chord
- * graph divides its disk into. A graph with no chords is 1 chamber
- * (the whole disk, undivided).
- */
-export function chamberCount(graph: Graph): number {
+export type InteriorVertex = { point: Point; chordIndices: Set<number> };
+
+/** Every distinct interior point where two or more of this graph's
+ * chords genuinely cross, each tagged with the indices (into
+ * `edgeList(graph)`) of every chord passing through it -- 2 for an
+ * ordinary crossing, 3+ for a genuine concurrence (see header
+ * comment). Shared by `chamberCount` below and by chamber-topology.ts,
+ * which needs the same real interior vertices (not just their count)
+ * to build the actual planar subdivision -- one crossing/clustering
+ * computation, reused, rather than two modules each computing their
+ * own and risking disagreement. */
+export function interiorVertices(graph: Graph): InteriorVertex[] {
   const chords = edgeList(graph);
 
   // Every pairwise crossing among chords that don't share an endpoint
@@ -116,12 +126,23 @@ export function chamberCount(graph: Graph): number {
   // Cluster numerically-coincident raw crossings into shared interior
   // vertices (greedy nearest-existing-cluster join -- fine at this
   // scale: at most C(MAX_CHORDS,2) raw points, a small fixed bound).
-  const clusters: { point: Point; chordIndices: Set<number> }[] = [];
+  const clusters: InteriorVertex[] = [];
   for (const { point, chordIndices } of rawCrossings) {
     const found = clusters.find((cl) => Math.hypot(cl.point[0] - point[0], cl.point[1] - point[1]) < CLUSTER_EPS);
     if (found) { found.chordIndices.add(chordIndices[0]); found.chordIndices.add(chordIndices[1]); }
     else clusters.push({ point, chordIndices: new Set(chordIndices) });
   }
+  return clusters;
+}
+
+/**
+ * The number of interior regions ("chambers") the circle's own chord
+ * graph divides its disk into. A graph with no chords is 1 chamber
+ * (the whole disk, undivided).
+ */
+export function chamberCount(graph: Graph): number {
+  const chords = edgeList(graph);
+  const clusters = interiorVertices(graph);
 
   // V: the SITES fixed boundary points (always present, chords or
   // not) plus one vertex per distinct interior crossing cluster.

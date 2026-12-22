@@ -6941,3 +6941,94 @@ pair transfer), measurably undermined the very thing it was supposed
 to help, and only a real before/after measurement against the live
 simulation -- not the roadmap's own stated intent, and not a read of
 the code -- caught it.
+
+## Extending chambers: real opening-to-chamber routing
+
+Chambers.ts's own header comment flagged a real limitation from the
+start: it counts how many interior regions a chord graph divides its
+disk into (via a carefully-verified Euler's-formula computation, see
+its own entry above), but never exposed WHICH region lies behind which
+boundary opening, or WHICH regions border each other -- just a number.
+This entry closes that gap with a new sibling module,
+`chamber-topology.ts`, that builds the real planar subdivision instead
+of only counting its faces.
+
+**Refactor first**: chambers.ts's own crossing-detection and
+numerical-clustering logic (the part that correctly handles this
+circle's real concurrent-diameter geometry -- see its own entry) was
+factored out into an exported `interiorVertices(graph)`, reused by
+both `chamberCount` (unchanged behavior, confirmed by its own existing
+test suite passing unmodified) and the new module, rather than
+recomputing crossings a second way and risking the two disagreeing.
+
+**Method**: a standard half-edge (DCEL-style) planar face trace.
+Vertices are the SITES boundary sites plus every distinct interior
+crossing cluster; edges are the SITES boundary arcs plus every chord
+split into its real straight sub-segments by whatever interior
+crossings lie on it. At each vertex, half-edges are sorted by
+departure angle and faces are traced by always stepping to "the next
+outgoing half-edge after this one's reverse" -- producing every face,
+the unbounded outer one included.
+
+**A real bug the fuzz test caught, not assumed away**: the first
+version sorted a boundary arc half-edge's departure angle the same
+way as a chord's -- straight-line direction to the destination vertex.
+This is wrong for a genuinely possible, real graph: a chord drawn
+between two ADJACENT sites is a true multi-edge with the boundary arc
+between those same two sites, and its straight-line direction nearly
+(and, for the sort comparator, sometimes exactly) coincides with that
+arc's own direction, making the two indistinguishable to the sort and
+breaking face-tracing. Fixed by giving arc half-edges their real
+circular TANGENT direction at the departure vertex instead of a
+straight-line approximation. A second, related bug then surfaced: with
+the outer face identified by signed-area sign (the first approach,
+which works for ordinary graphs), the thin sliver chamber a chord
+between adjacent sites creates came out with exactly zero computed
+area (since this module represents a boundary arc as a straight
+segment for vertex-loop purposes, and a straight sliver between two
+nearly-identical straight segments has no area), landing in neither
+the positive nor negative bucket and breaking outer-face detection a
+second way. Fixed by abandoning area-sign entirely in favor of a
+fully general, curvature-independent test: the outer face is the
+unique face that borders all SITES boundary arcs at least once (a real
+fact true of the exterior regardless of how many chords exist, since
+chords never touch the outside of the circle), with a documented,
+narrow tie-break by area sign only for the one genuinely ambiguous
+case (a chordless graph, where exactly 2 faces exist and both trivially
+touch all SITES arcs).
+
+**Verification**: 4 hand-computed cases (no chords: 1 chamber;
+one diameter: 2 chambers split cleanly; two ordinary crossing chords:
+4 chambers in a 4-cycle, confirming opposite wedges that meet only at
+the single crossing point are correctly NOT adjacent; three concurrent
+diameters: 6 chambers in a 6-cycle, the hardest real case this
+geometry presents); then two large fuzz runs cross-checking this
+module's own `chamberCount` against chambers.ts's already-trusted one
+across 20,000 random graphs (0-9 chords) and 50,000 denser random
+graphs (0-14 chords, up to MAX_CHORDS) -- zero mismatches, zero
+errors, after the two fixes above. A further 50,000-trial run confirmed
+no chamber is ever reported adjacent to itself and every arc is always
+assigned to exactly one in-range chamber. All of this is now encoded
+as the permanent `chamber-topology.test.ts` suite (10 tests).
+
+**What this exposes, stated plainly as what it is and isn't**:
+`arcChamber` gives, for every one of the SITES boundary arcs, the one
+bounded chamber lying just inside it -- unambiguous for every arc,
+always. `openingChambers` reads off, for every site, the (often equal,
+sometimes genuinely different) chamber behind its two neighboring
+arcs. The real subtlety this surfaces rather than hides: a site with
+several chords touching it is a vertex of degree (chordDegree + 2) in
+this planar graph, generically dividing its local neighborhood into
+that many separate wedges -- there is no single honest "the chamber"
+for a high-degree opening, only the (up to two) chambers behind its
+two IMMEDIATE boundary arcs, which is what `openingChambers` actually
+returns; any remaining wedges are reachable only through a chord, which
+is what `chamberAdjacency` is for instead -- every pair of chambers
+connected by a shared chord wall, tagged by chord index (and
+implicitly by sub-segment, since a chord split by interior crossings
+can border a different chamber pair along each of its pieces).
+
+Not wired into cross-feeding, metabolism, or the live Chemical Field
+Lab yet -- same incremental discipline as every other stage: build and
+prove the real geometric capability in isolation first, wire it into
+the live economy as its own separate, explicitly-decided step.
