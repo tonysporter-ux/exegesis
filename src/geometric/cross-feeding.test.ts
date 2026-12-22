@@ -52,24 +52,24 @@ describe("crossFeedAdjacentCircles", () => {
   // all touching site 0 -> its best opening is site 0, degree 3,
   // "complex".
   //
-  // reactiveShift(openingA) = (0+1)%3 = 1. A's field cell is
-  // carbon-dominant (index 0) -> transformed index (0+1)%3=1 ->
-  // nitrogen, shape "narrow". fitsOpening(narrow, complex) = true
-  // (rank 0 <= rank 2) -> A->B succeeds.
+  // A's field cell is [5, 3, 1]: carbon (index 0) is dominant.
+  // reactiveShift(openingA) = (0+1)%3 = 1, so particleA's species
+  // index advances from 0 to 1 -> nitrogen, shape "narrow".
+  // fitsOpening(narrow, complex) = true (rank 0 <= rank 2) -> A->B
+  // succeeds, drawing from A's OWN cell at index 1 (nitrogen, value 3,
+  // enough for an uncapped CROSS_FEED_AMOUNT=2 draw) and crediting B.
   //
-  // reactiveShift(openingB) = (0+3)%3 = 0. B's field cell is
-  // sulfur-dominant (index 2) -> transformed index (2+0)%3=2 ->
-  // sulfur, shape "complex". fitsOpening(complex, narrow) = false
-  // (rank 2 <= rank 0 is false) -> B->A fails.
-  //
-  // So exactly one direction should transfer CROSS_FEED_AMOUNT.
+  // B's field cell is [1, 1, 5]: sulfur (index 2) is dominant.
+  // reactiveShift(openingB) = (0+3)%3 = 0, so particleB's species
+  // stays sulfur, shape "complex". fitsOpening(complex, narrow) =
+  // false (rank 2 <= rank 0 is false) -> B->A never fires, so B's own
+  // cell and A's energy are untouched by this direction.
   function buildScenario(): { state: ReturnType<typeof create>; field: ChemicalField; a: Circle; b: Circle } {
     const state = create(1, "cluster");
-    const a = state.circles[0]!; // center, at (0,0)
-    const b = state.circles[1]!; // first neighbor added, at DIRS[0]
+    const a = state.circles[0]!;
+    const b = state.circles[1]!;
     a.q = 0; a.r = 0;
     b.q = DIRS[0]![0]; b.r = DIRS[0]![1];
-    // Keep only these two circles so no other pair interferes.
     state.circles = [a, b];
     state.bonds = [];
     a.graph = emptyGraph();
@@ -81,29 +81,30 @@ describe("crossFeedAdjacentCircles", () => {
     a.energy = 5;
     b.energy = 5;
     const field = createChemicalField(1);
-    field.cells.set(cellKey(a.q, a.r), [5, 1, 1]); // carbon-dominant
-    field.cells.set(cellKey(b.q, b.r), [1, 1, 5]); // sulfur-dominant
+    field.cells.set(cellKey(a.q, a.r), [5, 3, 1]);
+    field.cells.set(cellKey(b.q, b.r), [1, 1, 5]);
     return { state, field, a, b };
   }
 
-  it("transfers CROSS_FEED_AMOUNT only in the direction that fits, logging the real cause", () => {
+  it("credits only the receiver in the direction that fits, drawing from the donor's own field cell -- never the donor's energy", () => {
     const { state, field, a, b } = buildScenario();
     crossFeedAdjacentCircles(state, field);
-    expect(a.energy).toBe(5 - CROSS_FEED_AMOUNT);
+    expect(a.energy).toBe(5); // donor's own energy is never touched
     expect(b.energy).toBe(5 + CROSS_FEED_AMOUNT);
+    expect(field.cells.get(cellKey(a.q, a.r))).toEqual([5, 3 - CROSS_FEED_AMOUNT, 1]); // nitrogen (index 1) drawn down
+    expect(field.cells.get(cellKey(b.q, b.r))).toEqual([1, 1, 5]); // B->A never fit, B's cell untouched
     expect(field.crossFed).toBe(1);
     expect(state.counts.transfer).toBe(1);
     expect(state.events.at(-1)!.rule).toBe("transfer");
     expect(state.events.at(-1)!.circle).toBe(a.id);
   });
 
-  it("never transfers more than a circle's own energy allows (guarded, same as model.ts's own transfer rule)", () => {
+  it("never draws more from a field cell than it actually holds (capped, same discipline as exploitField)", () => {
     const { state, field, a, b } = buildScenario();
-    a.energy = 0; // below CROSS_FEED_AMOUNT
+    field.cells.set(cellKey(a.q, a.r), [5, 1, 1]); // only 1 of nitrogen, below CROSS_FEED_AMOUNT=2
     crossFeedAdjacentCircles(state, field);
-    expect(a.energy).toBe(0);
-    expect(b.energy).toBe(5);
-    expect(field.crossFed).toBe(0);
+    expect(b.energy).toBe(5 + 1); // capped at what the cell held, not the full CROSS_FEED_AMOUNT
+    expect(field.cells.get(cellKey(a.q, a.r))).toEqual([5, 0, 1]);
   });
 
   it("never attempts a transfer when either circle has no opening at all", () => {
@@ -115,11 +116,16 @@ describe("crossFeedAdjacentCircles", () => {
     expect(field.crossFed).toBe(0);
   });
 
-  it("never creates or destroys energy: one circle's loss is exactly the other's gain", () => {
-    const { state, field, a, b } = buildScenario();
-    const totalBefore = a.energy + b.energy;
+  it("conserves the extended ledger exactly: what leaves the donor's field cell is exactly what the receiver's energy gains, and matches totalAbsorbed/injected", () => {
+    const { state, field, b } = buildScenario();
+    const fieldTotalBefore = [...field.cells.values()].reduce((sum, c) => sum + c.reduce((x, y) => x + y, 0), 0);
+    const injectedBefore = state.injected;
     crossFeedAdjacentCircles(state, field);
-    expect(a.energy + b.energy).toBe(totalBefore);
+    const fieldTotalAfter = [...field.cells.values()].reduce((sum, c) => sum + c.reduce((x, y) => x + y, 0), 0);
+    expect(fieldTotalBefore - fieldTotalAfter).toBe(CROSS_FEED_AMOUNT); // exactly what left the field
+    expect(b.energy - 5).toBe(CROSS_FEED_AMOUNT); // exactly what the receiver gained
+    expect(state.injected - injectedBefore).toBe(CROSS_FEED_AMOUNT);
+    expect(field.totalAbsorbed[1]).toBe(CROSS_FEED_AMOUNT); // nitrogen, the reacted species
   });
 
   it("does nothing for circles that are not lattice-adjacent", () => {

@@ -6833,3 +6833,111 @@ chamber/metabolism roadmap end to end: five geometric stages, now
 actually running in the live simulation, with every invented
 convention and every measured frequency stated plainly rather than
 assumed.
+
+## Tuning the live cross-feed economy: a real design bug found by measurement, and the fix
+
+Having wired cross-feeding into the live Chemical Field Lab (previous
+entry), the next step -- asked for explicitly -- was to actually
+measure what it does to population behavior at scale, rather than
+assume the roadmap's stated intent ("basic emergent metabolism") was
+automatically delivered by making the mechanism run.
+
+**Method.** A real on/off comparison: the lab's own default mode
+("scatter"), 3 seeds, 50,000 ticks each, run twice per seed (cross-
+feeding enabled vs. disabled), everything else identical. Tracked:
+final population, real division count (`field.divided`, NOT model.ts's
+shared `state.counts.grow`, which also counts unrelated chord-
+growth/pruning churn and was caught inflating an early draft of this
+measurement to ~100,000+ "divisions" per seed before being traced to
+the wrong counter), starvation count, max realized generation depth,
+mean final chord count, and the fraction of circles holding 2+ chords.
+
+**First result: cross-feeding made chord diversity WORSE, not
+better.** With the originally shipped mechanism (CROSS_FEED_AMOUNT
+moved from the donor circle's own ENERGY to the receiver's, modeled on
+model.ts's bonded-pair `transfer` rule), the 3-seed average showed
+mean chord count at 0.0210 with cross-feeding off vs. 0.0105 with it
+on, and the 2+-chord fraction at 0.52% off vs. 0.26% on -- roughly
+halved in both cases. The cause, once looked for: `bestOpening`
+requires at least one chord to return anything, so only a circle that
+has ALREADY grown a chord can ever be selected as a donor. A circle
+with no chords pays nothing and can still receive. The mechanism was,
+in effect, an extra metabolic tax that fell specifically on circles
+for having grown structure -- the opposite of what five stages of this
+roadmap were built to encourage, and exactly the kind of thing this
+project's own discipline (measure before concluding) exists to catch
+rather than ship on the strength of the roadmap's stated intent alone.
+
+**The fix: source the transfer from the donor's own FIELD CELL, not
+the donor's stored energy.** This mirrors `exploitField`'s own
+accounting exactly (draw from a cell, credit `state.injected` and
+`field.totalAbsorbed`, capped at what the cell actually holds) --
+the only change is that the credited energy goes to a NEIGHBOR circle
+instead of the reader's own. The donor's own energy is now never
+touched, so holding a matching opening next to a shape-compatible
+neighbor can only ever help a circle, never cost it anything beyond
+the usual flat upkeep every circle already pays regardless.
+`CROSS_FEED_AMOUNT` was changed from 1 (model.ts's own bonded-pair
+`transfer` magnitude, borrowed without reconsideration) to 2 (matching
+`UPTAKE_RATE`, since this is now the same kind of quantity: a capped
+draw from a field cell, not a circle-to-circle debit).
+
+**Re-measured after the fix, same 3-seed/50,000-tick/scatter
+comparison:**
+
+| | OFF | ON |
+|---|---|---|
+| final population | 127.0 | 127.0 |
+| real divisions | 103.0 | 103.0 |
+| starved | 860707.7 | 704407.0 |
+| crossFed events | -- | 1,312,542.7 |
+| max generation depth | 1.00 | 1.00 |
+| mean chord count | 0.0210 | 0.6273 |
+| fraction with 2+ chords | 0.52% | 14.96% |
+
+Mean chord count rose about 30x and the 2+-chord fraction about 29x,
+consistently across all three seeds (not just in the average) --
+cross-feeding now measurably helps chord diversity rather than
+suppressing it. Starvation also fell by about 18%, consistent with
+circles gaining a second, construction-gated energy source the same
+way `exploitField`'s own receptor-gated channel already works. Final
+population and real division count are unchanged, as expected: division
+is gated purely by whether an empty adjacent lattice cell exists, not
+by energy or chord count, and this population saturates the full
+127-cell lattice regardless of cross-feeding. Generation depth stayed
+flat at 1.00 in both conditions across all three seeds -- plausibly
+because the lattice fills (and with it, further division becomes
+impossible) well before cross-feeding's slower structural effect has
+time to compound across more than one real generation at this tick
+budget; not investigated further, since it was not the metric the
+roadmap's stated intent was actually about.
+
+**Ledger check on the fixed version**, same real 50,000-tick/3-seed
+run: `diagnostics(state).energyError` stayed within [0.000141,
+0.000143] (floating-point noise against roughly 1.3 million real
+cross-feed events per seed, not a leak), and the field's own extended
+ledger (`totalField(field) + field.totalAbsorbed -
+field.totalRegenerated`, exactly the invariant chemical-field.ts's own
+header comment states) closed to within [0.000227, 0.000228] over the
+same runs -- both confirm the redesigned mechanism still never creates
+or destroys energy or material, same as every other mechanism in this
+roadmap.
+
+**Tests**: `cross-feeding.test.ts` was rewritten for the new semantics
+(11 tests, all passing) -- the donor's own energy is now asserted to
+be untouched by a successful cross-feed, the receiver's energy gain is
+asserted to come from, and exactly match, the amount drawn from the
+donor's own field cell (capped at what the cell holds, mirroring
+`exploitField`'s own cap discipline), and a dedicated conservation test
+checks the extended ledger (field total, `state.injected`,
+`field.totalAbsorbed`) directly rather than the old circle-to-circle
+"one's loss is the other's gain" check, which no longer applies to the
+new design.
+
+This is the kind of finding the project's standing discipline is
+built to surface: the first version of a new mechanism, built on a
+plausible-sounding analogy (treat it like model.ts's existing bonded-
+pair transfer), measurably undermined the very thing it was supposed
+to help, and only a real before/after measurement against the live
+simulation -- not the roadmap's own stated intent, and not a read of
+the code -- caught it.

@@ -52,31 +52,56 @@
  * side of a circle -- it does not yet (chambers.ts only counts
  * regions).
  *
- * THE REAL CONSEQUENCE: CROSS_FEED_AMOUNT (1, the same flat magnitude
- * model.ts's own existing bonded-pair "transfer" rule already moves)
- * passes from one circle's own energy to the other's, independently
- * in each direction, only when metabolism.ts's own `reactAtOpening`
- * composed with particles.ts's own `fitsOpening` says the donor's
- * transformed particle fits the receiver's own best opening. Guarded
- * against going negative exactly the way model.ts's own `transfer`
- * guards `from.energy < 1` -- so this never creates or destroys
- * energy, one circle's debit is the exact other's credit, and
- * model.ts's own closed energy ledger stays closed exactly, the same
- * as every other mechanism built across this whole roadmap. Logged
- * under model.ts's own existing "transfer" rule label (the same
- * convention chemical-field.ts's own `starve`/`attemptDivision` use
- * for "fragment"/"grow"), with `field.crossFed` as this module's own
- * dedicated counter for the real cause -- same pattern as
- * `field.starved`/`field.divided`.
+ * THE REAL CONSEQUENCE, REVISED after measuring the first version
+ * against a real run: the first shipped version moved
+ * CROSS_FEED_AMOUNT from the donor's own ENERGY to the receiver's --
+ * modeled on model.ts's own bonded-pair `transfer` rule. Measured
+ * against a real 50,000-tick/3-seed scatter run (the lab's own actual
+ * default mode), this made things WORSE, not better: average frac2+
+ * (circles holding 2+ chords) fell from 0.52% with cross-feeding off
+ * to 0.26% with it on, and mean chord count roughly halved (0.0210 ->
+ * 0.0105). The reason, once looked for: `bestOpening` requires at
+ * least one chord, so only a circle that has ALREADY grown a chord
+ * can ever be picked as a donor -- meaning the only circles this
+ * mechanic could charge were exactly the circles the whole roadmap is
+ * trying to help hold onto chords, while a bare, chordless circle
+ * paid nothing and could still receive. An energy TAX that falls
+ * specifically on construction is the opposite of what stage 1
+ * through 5 built toward, and the measurement caught it rather than
+ * this staying an assumption.
+ *
+ * Fixed by sourcing the transfer from the DONOR's own FIELD CELL
+ * (the same resource `exploitField` already draws from) instead of
+ * the donor's own stored energy -- mirroring `exploitField`'s exact
+ * accounting (draw from a cell, credit `state.injected` and
+ * `field.totalAbsorbed`, same as any other uptake), just crediting a
+ * NEIGHBOR's energy instead of the reader's own. This makes
+ * cross-feeding a pure addition for whichever circle holds a matching
+ * opening, never a cost to it: the donor's own energy is untouched,
+ * so holding a chord next to a shape-compatible neighbor can only
+ * ever help, matching what a circle that also holds a receptor chord
+ * already gets from `exploitField` reading its own cell. The amount
+ * actually credited is capped by what the donor's cell currently
+ * holds of the reacted species, same as `exploitField` caps at what a
+ * cell actually has.
+ *
+ * Checked against a real run with this fix: see docs/ARCHITECTURE.md's
+ * own entry for the before/after numbers. Logged under model.ts's own
+ * existing "transfer" rule label (same convention chemical-field.ts's
+ * `starve`/`attemptDivision` use for "fragment"/"grow"), with
+ * `field.crossFed` as this module's own dedicated counter -- same
+ * pattern as `field.starved`/`field.divided`.
  *
  * THE PARTICLE ITSELF is synthesized fresh each tick from whichever
- * species currently holds the highest concentration at a circle's own
- * field cell -- a read-only snapshot of real field data, not a
- * persistent object. This does NOT convert chemical-field.ts's scalar
- * concentrations into real discrete particles (stage 4's own header
- * comment already scoped that conversion as separate future work);
- * `dominantSpecies` below never debits the field cell it reads --
- * `exploitField` remains the only thing that drains one.
+ * species currently holds the highest concentration at the DONOR's
+ * own field cell -- a snapshot of real field data, not a persistent
+ * object (stage 4's own header comment already scoped a real
+ * discrete-particle conversion as separate future work). Unlike the
+ * first version, this module now DOES debit a field cell -- the
+ * donor's, by the amount actually credited -- so `exploitField` is no
+ * longer this lab's only thing that drains one; both now draw from
+ * the same per-species pool the same way, and both are reflected in
+ * the same `field.totalAbsorbed` ledger term.
  */
 import { DIRS, cellKey, type Circle, type Graph, type State } from "./model";
 import { SPECIES, type ChemicalField, type Species } from "./chemical-field";
@@ -84,10 +109,15 @@ import { openings, type Opening } from "./openings";
 import { makeParticle, fitsOpening } from "./particles";
 import { reactAtOpening } from "./metabolism";
 
-/** Flat amount cross-feeding moves per successful direction per tick --
- * deliberately the same magnitude as model.ts's own existing bonded-
- * pair "transfer" rule, not a separately tuned number. */
-export const CROSS_FEED_AMOUNT = 1;
+/** Upper bound on how much a single successful direction can credit
+ * per tick -- the real amount is also capped by what the donor's
+ * field cell actually holds of the reacted species, same as
+ * UPTAKE_RATE caps exploitField. Kept at the same magnitude as
+ * UPTAKE_RATE (2) rather than the original flat-transfer design's
+ * borrowed "1" -- this is now the same kind of quantity (a capped draw
+ * from a field cell), so it should share UPTAKE_RATE's own scale,
+ * not the circle-to-circle `transfer` rule's. */
+export const CROSS_FEED_AMOUNT = 2;
 
 /** A circle's single highest-degree opening, or undefined if it has
  * none (an empty chord graph has no openings at all). Ties go to the
@@ -118,26 +148,35 @@ export function dominantSpecies(field: ChemicalField, q: number, r: number): Spe
   return SPECIES[bestIndex]!;
 }
 
-function logCrossFeed(state: State, field: ChemicalField, from: Circle, to: Circle, viaKind: Opening["kind"], atSite: number): void {
+function logCrossFeed(state: State, field: ChemicalField, from: Circle, to: Circle, amount: number, viaKind: Opening["kind"], atSite: number): void {
   field.crossFed++;
   state.counts.transfer++;
-  state.events.push({ tick: state.tick, circle: from.id, rule: "transfer", text: `cross-fed ${CROSS_FEED_AMOUNT} energy to ${to.id} (${viaKind}-shaped particle accepted at site ${atSite})` });
+  state.events.push({ tick: state.tick, circle: from.id, rule: "transfer", text: `cross-fed ${amount.toFixed(2)} energy to ${to.id} (${viaKind}-shaped particle accepted at site ${atSite})` });
   if (state.events.length > 200) state.events.shift();
 }
 
 /** One direction of a potential exchange: does `from`'s own best
  * opening, reacted on, produce a particle that fits `to`'s own best
- * opening? If so, move CROSS_FEED_AMOUNT of energy from `from` to
- * `to` -- guarded against `from` going negative, exactly as
- * model.ts's own `transfer` rule guards itself. */
+ * opening? If so, draw up to CROSS_FEED_AMOUNT of the reacted species
+ * from `from`'s own field cell (never more than the cell actually
+ * holds -- same cap discipline `exploitField` uses) and credit it to
+ * `to`'s energy. `from`'s own energy is never touched -- see header
+ * comment for why this is a deliberate change from the first shipped
+ * version. */
 function tryDirection(state: State, field: ChemicalField, from: Circle, to: Circle, fromOpening: Opening, toOpening: Opening): void {
+  const concentrations = field.cells.get(cellKey(from.q, from.r));
+  if (!concentrations) return;
   const particle = makeParticle(dominantSpecies(field, from.q, from.r), fromOpening.kind);
   const transformed = reactAtOpening(particle, fromOpening);
   if (!fitsOpening(transformed, toOpening)) return;
-  if (from.energy < CROSS_FEED_AMOUNT) return;
-  from.energy -= CROSS_FEED_AMOUNT;
-  to.energy += CROSS_FEED_AMOUNT;
-  logCrossFeed(state, field, from, to, transformed.shape, toOpening.site);
+  const speciesIndex = SPECIES.indexOf(transformed.species);
+  const amount = Math.min(CROSS_FEED_AMOUNT, concentrations[speciesIndex]!);
+  if (amount <= 0) return;
+  concentrations[speciesIndex] = concentrations[speciesIndex]! - amount;
+  to.energy += amount;
+  state.injected += amount;
+  field.totalAbsorbed[speciesIndex] = field.totalAbsorbed[speciesIndex]! + amount;
+  logCrossFeed(state, field, from, to, amount, transformed.shape, toOpening.site);
 }
 
 /**
