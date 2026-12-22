@@ -18,7 +18,7 @@
  *   chord cut by interior crossings is several separate walls, each
  *   potentially bordering a DIFFERENT pair of chambers -- conflating
  *   them would silently lose real structure).
- * - `chamberPath(topo, from, to)` / `openingPath(graph, fromSite,
+ * - `chamberPath(topo, from, to)` / `openingPath(topo, graph, fromSite,
  *   toSite)`: the real shortest route (not just a hop count, see
  *   cross-feeding.ts's own `chamberDistances`/`facingOpening` for the
  *   count-only version) between two chambers, or between two of a
@@ -412,9 +412,17 @@ export function chamberPath(topo: ChamberTopology, from: number, to: number): nu
  * multi-step reaction as it crosses several of a circle's own openings
  * before ever reaching a neighbor -- is a real design decision this
  * function does not make; it only makes the real path available to
- * decide with. Not wired into cross-feeding.ts or the live lab yet.
+ * decide with.
+ *
+ * Takes an already-computed `topo` rather than the graph alone and
+ * recomputing one internally -- a caller already holding a circle's
+ * topology (cross-feeding.ts's own per-tick `topologyCache`, built for
+ * exactly this) would otherwise pay for the same nontrivial planar
+ * face trace a second (and, via `openingChambers`, a third) time per
+ * call. Caught by actually timing a live-shaped run before trusting
+ * this was free, not assumed -- see docs/ARCHITECTURE.md's own entry.
  */
-export function openingPath(graph: Graph, fromSite: number, toSite: number): Opening[] {
+export function openingPath(topo: ChamberTopology, graph: Graph, fromSite: number, toSite: number): Opening[] {
   const all = openings(graph);
   const bySite = new Map(all.map((o) => [o.site, o]));
   const fromOpening = bySite.get(fromSite);
@@ -424,9 +432,12 @@ export function openingPath(graph: Graph, fromSite: number, toSite: number): Ope
   }
   if (fromSite === toSite) return [fromOpening];
 
-  const topo = chamberTopology(graph);
-  const sides = openingChambers(graph);
-  const fromSide = sides[fromSite]!, toSide = sides[toSite]!;
+  // Same (site -1 +SITES)%SITES / site before/after derivation
+  // `openingChambers` uses, inlined against the given topo directly
+  // rather than calling that function (which would recompute its own
+  // fresh `chamberTopology` internally).
+  const sideOf = (site: number) => ({ before: topo.arcChamber[(site - 1 + SITES) % SITES]!, after: topo.arcChamber[site]! });
+  const fromSide = sideOf(fromSite), toSide = sideOf(toSite);
   let bestRoute: { chambers: number[]; edges: ChamberAdjacencyEdge[] } | undefined;
   for (const f of new Set([fromSide.before, fromSide.after])) {
     for (const t of new Set([toSide.before, toSide.after])) {

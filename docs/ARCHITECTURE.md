@@ -7198,3 +7198,79 @@ current single-reaction-then-fit model should become a multi-step
 reaction across several of a circle's own openings before ever
 reaching a neighbor is a real design decision, not yet made, and is
 left as the next explicit choice rather than guessed at here.
+
+## Wiring multi-step routing into the live cross-feed
+
+The previous entry built `chamberPath`/`openingPath` but left them
+unused -- `reactThroughPath`'s only caller was its own test file, and
+whether the live cross-feed tick loop should actually use a real
+multi-opening path, instead of today's single reaction-then-fit, was
+explicitly left as an open design decision rather than guessed at.
+This entry makes that decision and wires it in.
+
+**The model**: `tryDirection`'s particle now starts at the donor's own
+best (direction-blind) opening -- `bestOpening`, previously kept only
+as an unused baseline, now has a real job -- and travels the real
+geometric route (`openingPath`) to the direction-aware opening actually
+facing the neighbor, reacting at every opening along the way
+(`reactThroughPath`) rather than reacting once at the facing opening
+alone with no modeled entry point.
+
+**A real performance bug caught before it was measured, not after**:
+the first version of this wiring called `openingPath(graph, ...)`
+inside `tryDirection`, which computed its own fresh `chamberTopology`
+internally (twice, in fact -- once directly and once again via
+`openingChambers`) on every single call, completely ignoring the
+`topologyCache` `crossFeedAdjacentCircles` already built for exactly
+this. A live timing check (not just unit tests passing) caught this:
+a 20,000-tick run that should have taken on the order of the already-
+established ~4.4ms/tick baseline instead looked hung. Fixed by giving
+`openingPath` an explicit `topo: ChamberTopology` parameter instead of
+taking the graph alone and recomputing -- `chamberPath`'s own exported
+signature already took a topology this way, `openingPath` just hadn't
+followed it. Re-measured after the fix: ~11.3ms/tick (20,000-tick
+scatter run, population saturated at 127) -- about 2.6x the single-
+step baseline, still comfortably inside a 60fps interactive budget,
+but real and worth recording rather than treating as free.
+
+**Verification**: the existing hand-verified `crossFeedAdjacentCircles`
+scenario kept its exact same numbers after this change -- confirmed,
+by hand, to be a genuine coincidence of that specific graph's
+arithmetic (both of B's intermediate reactions along its real route
+happen to shift species by 0 mod 3 for this graph), not evidence the
+new code path is inert. A separate, independently constructed graph
+(chords `(0,10),(1,4),(1,9),(3,5),(4,5),(4,9)`) was found and hand-
+verified to produce a genuinely different final species under multi-
+step routing than a single reaction at the exit opening alone would
+give (nitrogen->sulfur vs. carbon, both still fitting the same exit
+opening) -- confirming the mechanism does real work, encoded as its
+own permanent test. Full suite: 589/589 passing, `tsc`/build clean.
+
+**Population-level measurement, 3 seeds x 50,000 ticks (scatter),
+single-step vs. multi-step**:
+
+| metric | single-step (old) | multi-step (new) | consistent across all 3 seeds? |
+|---|---|---|---|
+| division/population | 103 / 127 | 103 / 127 | yes (identical, as expected -- division is gated on energy/empty cell, untouched by which opening a transfer uses) |
+| starved | 702,390 | 688,468 | mostly (down in 2 of 3) |
+| crossFed | 1,545,020 | 1,616,103 | no -- up in seeds 1 and 3, down in seed 2 |
+| genDepth | 7.67 | 7.00 | no (already an established noisy metric at this scale) |
+| meanChords | 0.591 | 0.601 | no -- down in seed 1, up in seeds 2 and 3 |
+| frac2+ | 15.49% | 14.17% | no -- down in seeds 1 and 2, up in seed 3 |
+
+**Honest conclusion, stated plainly rather than spun either way**: this
+is a real, verified mechanism -- it genuinely changes which species a
+transfer carries whenever the entry opening's own reaction isn't a
+no-op shift, confirmed by hand and by fuzzing -- but at the population
+level, across random scatter dynamics, its net effect is statistical
+noise, not a measurable win or regression. This is a materially
+different result from the previous entry's chamber-routing change,
+which showed the same-direction effect across every seed and both
+tick budgets tried. A second seed had briefly suggested a consistent
+frac2+ decrease; a third seed reversed that, which is exactly the
+discipline this project applies throughout -- a 2-seed read is not
+trusted as a conclusion, and here it would have been wrong. No further
+tuning is proposed on the strength of this measurement alone; if the
+2.6x per-tick cost or the lack of a measured benefit matters for where
+this goes next, that is a call for whoever is deciding, not an
+assumption to bake in here.

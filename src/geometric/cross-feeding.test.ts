@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { create, DIRS, cellKey, emptyGraph, facingSite, setEdge, type Circle } from "./model";
 import { createChemicalField, type ChemicalField } from "./chemical-field";
-import { chamberTopology } from "./chamber-topology";
+import { chamberTopology, openingPath } from "./chamber-topology";
 import { bestOpening, crossFeedAdjacentCircles, dominantSpecies, facingOpening, CROSS_FEED_AMOUNT } from "./cross-feeding";
+import { makeParticle, fitsOpening } from "./particles";
+import { reactAtOpening, reactThroughPath } from "./metabolism";
 
 describe("bestOpening", () => {
   it("returns undefined for an empty graph", () => {
@@ -112,11 +114,24 @@ describe("crossFeedAdjacentCircles", () => {
   // enough for an uncapped CROSS_FEED_AMOUNT=2 draw) and crediting B.
   //
   // B's field cell is [1, 1, 5]: sulfur (index 2) is dominant.
-  // reactiveShift(site 4, degree 1) = (4+1)%3 = 2, so particleB's
-  // species index advances from 2 to (2+2)%3=1 -> nitrogen, shape
-  // "narrow" (B's own opening kind). fitsOpening(narrow, narrow) =
-  // true -> B->A ALSO succeeds now (it did not with the old,
-  // direction-blind bestOpening, which always picked B's site-0
+  // B's particle now travels the REAL multi-step route (see
+  // MULTI-STEP ROUTING in cross-feeding.ts's own header comment):
+  // entry = bestOpening = site 0 (degree 3, complex); exit =
+  // facingOpening = site 4 (degree 1, narrow); openingPath(B.graph, 0,
+  // 4) = [site0, site8, site4] (site 8 is the real intermediate stop
+  // -- see chamber-topology.test.ts's own chain-of-4-chambers case).
+  // reactiveShift(0,3)=(0+3)%3=0 (species unchanged, shape->complex);
+  // reactiveShift(8,1)=(8+1)%3=0 (species STILL unchanged, shape
+  // ->narrow); reactiveShift(4,1)=(4+1)%3=2 (species (2+2)%3=1 ->
+  // nitrogen, shape stays narrow). Both intermediate shifts happen to
+  // be exactly 0 mod 3 for THIS graph, so the final result (nitrogen,
+  // narrow) is IDENTICAL to what reacting once at site 4 alone would
+  // give -- a genuine coincidence of this particular graph's
+  // arithmetic, not evidence the multi-step path is a no-op in
+  // general (see the "multi-step routing produces a real difference"
+  // test below for a graph where it isn't). fitsOpening(narrow,
+  // narrow) = true -> B->A ALSO succeeds now (it did not with the
+  // old, direction-blind bestOpening, which always picked B's site-0
   // "complex" opening regardless of which neighbor B was facing),
   // drawing from B's OWN cell at index 1 (nitrogen, value 1, capped
   // below the full CROSS_FEED_AMOUNT=2) and crediting A.
@@ -192,5 +207,47 @@ describe("crossFeedAdjacentCircles", () => {
     expect(a.energy).toBe(5);
     expect(b.energy).toBe(5);
     expect(field.crossFed).toBe(0);
+  });
+
+  // The scenario above happens to land on the same final species a
+  // single reaction at the exit opening alone would give (see its own
+  // comment for why -- both intermediate shifts are 0 mod 3 for that
+  // particular graph). This is a SEPARATE, independently hand-checked
+  // graph where that is not true, to confirm the multi-step route is
+  // doing real work, not a no-op dressed up in new code. Chords
+  // (0,10),(1,4),(1,9),(3,5),(4,5),(4,9): bestOpening (entry) is site
+  // 4 (degree 3, complex); facing direction 0, the real closest
+  // opening (exit) is site 1 (degree 2, wide); openingPath(topo, graph, 4,
+  // 1) = [site4, site3, site1] -- site 3 (degree 1, narrow) is the
+  // real intermediate stop, confirmed directly (not assumed) via
+  // `/tmp/find_divergent.ts`-style search before writing this test.
+  // reactiveShift(4,3)=(4+3)%3=1, reactiveShift(3,1)=(3+1)%3=1,
+  // reactiveShift(1,2)=(1+2)%3=0: starting from carbon (index 0), the
+  // multi-step route gives (0+1)%3=1 -> nitrogen -> (1+1)%3=2 ->
+  // sulfur -> (2+0)%3=2 -> sulfur, while a single reaction at site 1
+  // alone would give (0+0)%3=0 -> carbon, unchanged. Different final
+  // species -- a real, checkable divergence.
+  it("multi-step routing produces a genuinely different result than a single reaction at the exit opening alone", () => {
+    const g = emptyGraph();
+    for (const [a, b] of [[0, 10], [1, 4], [1, 9], [3, 5], [4, 5], [4, 9]] as const) setEdge(g, a, b, true);
+    const entry = bestOpening(g)!;
+    expect(entry).toEqual({ site: 4, degree: 3, kind: "complex" });
+    const topo = chamberTopology(g);
+    const exit = facingOpening(topo, g, 0)!;
+    expect(exit).toEqual({ site: 1, degree: 2, kind: "wide" });
+    const path = openingPath(topo, g, entry.site, exit.site);
+    expect(path.map((o) => o.site)).toEqual([4, 3, 1]);
+
+    const singleStep = reactAtOpening(makeParticle("carbon", exit.kind), exit);
+    const multiStep = reactThroughPath(makeParticle("carbon", entry.kind), path);
+    expect(singleStep).toEqual({ species: "carbon", shape: "wide" });
+    expect(multiStep).toEqual({ species: "sulfur", shape: "wide" });
+    expect(singleStep.species).not.toBe(multiStep.species);
+    // both still fit this exit opening (same final shape either way),
+    // so this divergence would actually change which species a real
+    // cross-feed credits, not just an internal detail with no
+    // observable effect.
+    expect(fitsOpening(singleStep, exit)).toBe(true);
+    expect(fitsOpening(multiStep, exit)).toBe(true);
   });
 });

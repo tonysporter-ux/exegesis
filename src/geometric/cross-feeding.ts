@@ -65,8 +65,24 @@
  * still costs nothing extra in THIS version; see the live-measurement
  * entry in docs/ARCHITECTURE.md for whether hop count changes anything
  * once actually run, the same discipline applied to every other choice
- * in this module). `bestOpening` is kept, unused by the live path, as
- * the direction-and-distance-blind baseline this was measured against.
+ * in this module). `bestOpening` was originally kept only as the
+ * unused, direction-and-distance-blind baseline this was measured
+ * against -- see the MULTI-STEP ROUTING entry below for why it now has
+ * a real, live job of its own.
+ *
+ * MULTI-STEP ROUTING, the next step once chamber-topology's own
+ * `openingPath` existed: the particle `tryDirection` reacts was, until
+ * now, synthesized already "at" `fromOpening` (the exit, direction-
+ * aware, facing the neighbor) with no modeled entry point into the
+ * circle at all -- a single reaction, nothing upstream of it. That no
+ * longer matches what `openingPath`/`reactThroughPath` make possible:
+ * a particle can now be picked up at the circle's own best (direction-
+ * blind) opening -- `bestOpening`, repurposed from unused baseline to
+ * real entry point -- and travel the real geometric route to the exit
+ * opening, reacting at every opening it passes along the way, before
+ * ever being offered to the neighbor. Measured against a real run (see
+ * docs/ARCHITECTURE.md's own entry) before trusting this changes
+ * anything for the better, same discipline as every choice above.
  *
  * THE REAL CONSEQUENCE, REVISED after measuring the first version
  * against a real run: the first shipped version moved
@@ -112,19 +128,21 @@
  * species currently holds the highest concentration at the DONOR's
  * own field cell -- a snapshot of real field data, not a persistent
  * object (stage 4's own header comment already scoped a real
- * discrete-particle conversion as separate future work). Unlike the
- * first version, this module now DOES debit a field cell -- the
- * donor's, by the amount actually credited -- so `exploitField` is no
- * longer this lab's only thing that drains one; both now draw from
- * the same per-species pool the same way, and both are reflected in
- * the same `field.totalAbsorbed` ledger term.
+ * discrete-particle conversion as separate future work), starting
+ * with the entry opening's own shape (see MULTI-STEP ROUTING above)
+ * rather than the exit opening's. Unlike the first version, this
+ * module now DOES debit a field cell -- the donor's, by the amount
+ * actually credited -- so `exploitField` is no longer this lab's only
+ * thing that drains one; both now draw from the same per-species pool
+ * the same way, and both are reflected in the same
+ * `field.totalAbsorbed` ledger term.
  */
 import { DIRS, SITES, cellKey, facingSite, opposite, type Circle, type Graph, type State } from "./model";
 import { SPECIES, type ChemicalField, type Species } from "./chemical-field";
 import { openings, type Opening } from "./openings";
 import { makeParticle, fitsOpening } from "./particles";
-import { reactAtOpening } from "./metabolism";
-import { chamberTopology, type ChamberTopology } from "./chamber-topology";
+import { reactThroughPath } from "./metabolism";
+import { chamberTopology, openingPath, type ChamberTopology } from "./chamber-topology";
 
 /** Upper bound on how much a single successful direction can credit
  * per tick -- the real amount is also capped by what the donor's
@@ -140,7 +158,13 @@ export const CROSS_FEED_AMOUNT = 2;
  * none (an empty chord graph has no openings at all). Ties go to the
  * lower site index -- openings() already returns sites in ascending
  * order and this only ever replaces the running best on a STRICT
- * improvement, so the first (lowest-site) maximum wins deterministically. */
+ * improvement, so the first (lowest-site) maximum wins deterministically.
+ *
+ * UPDATE: no longer unused -- see `tryDirection` below. Repurposed as
+ * the particle's ENTRY opening (the circle's own best, direction-blind
+ * uptake site), distinct from `facingOpening`'s direction-aware EXIT
+ * opening, now that `openingPath` gives a real route between two
+ * named openings of the same circle to travel while reacting. */
 export function bestOpening(graph: Graph): Opening | undefined {
   const list = openings(graph);
   if (list.length === 0) return undefined;
@@ -238,19 +262,34 @@ function logCrossFeed(state: State, field: ChemicalField, from: Circle, to: Circ
   if (state.events.length > 200) state.events.shift();
 }
 
-/** One direction of a potential exchange: does `from`'s own best
- * opening, reacted on, produce a particle that fits `to`'s own best
- * opening? If so, draw up to CROSS_FEED_AMOUNT of the reacted species
- * from `from`'s own field cell (never more than the cell actually
- * holds -- same cap discipline `exploitField` uses) and credit it to
- * `to`'s energy. `from`'s own energy is never touched -- see header
- * comment for why this is a deliberate change from the first shipped
- * version. */
-function tryDirection(state: State, field: ChemicalField, from: Circle, to: Circle, fromOpening: Opening, toOpening: Opening): void {
+/** One direction of a potential exchange: a particle picked up at
+ * `from`'s own best (direction-blind) ENTRY opening travels the real
+ * geometric route (`openingPath`) to `fromOpening` -- the direction-
+ * aware opening actually facing `to` -- reacting at every opening
+ * along the way (`reactThroughPath`), not just once. Does the result
+ * fit `to`'s own facing opening? If so, draw up to CROSS_FEED_AMOUNT
+ * of the reacted species from `from`'s own field cell (never more than
+ * the cell actually holds -- same cap discipline `exploitField` uses)
+ * and credit it to `to`'s energy. `from`'s own energy is never touched
+ * -- see header comment for why this is a deliberate change from the
+ * first shipped version.
+ *
+ * UPDATE, multi-step routing: previously this reacted once, directly
+ * at `fromOpening`, with no modeled entry point at all -- the particle
+ * was simply synthesized already "at" the facing opening. See the
+ * header comment's own entry for why a real entry-to-exit path (using
+ * `bestOpening` as entry, now that it has a real job again) replaces
+ * that, and for the measured before/after numbers. Takes `fromTopo` --
+ * `from`'s own already-computed topology -- rather than recomputing
+ * one: `openingPath` needs it too, and `crossFeedAdjacentCircles`'s
+ * own per-tick cache already has it sitting there. */
+function tryDirection(state: State, field: ChemicalField, from: Circle, to: Circle, fromTopo: ChamberTopology, fromOpening: Opening, toOpening: Opening): void {
   const concentrations = field.cells.get(cellKey(from.q, from.r));
   if (!concentrations) return;
-  const particle = makeParticle(dominantSpecies(field, from.q, from.r), fromOpening.kind);
-  const transformed = reactAtOpening(particle, fromOpening);
+  const entry = bestOpening(from.graph)!; // defined: fromOpening came from openings(from.graph), so it's non-empty
+  const path = openingPath(fromTopo, from.graph, entry.site, fromOpening.site);
+  const particle = makeParticle(dominantSpecies(field, from.q, from.r), entry.kind);
+  const transformed = reactThroughPath(particle, path);
   if (!fitsOpening(transformed, toOpening)) return;
   const speciesIndex = SPECIES.indexOf(transformed.species);
   const amount = Math.min(CROSS_FEED_AMOUNT, concentrations[speciesIndex]!);
@@ -292,11 +331,12 @@ export function crossFeedAdjacentCircles(state: State, field: ChemicalField): vo
       const [dq, dr] = DIRS[d]!;
       const other = occupancy.get(cellKey(circle.q + dq, circle.r + dr));
       if (!other) continue;
-      const myOpening = facingOpening(topologyOf(circle), circle.graph, d);
-      const otherOpening = facingOpening(topologyOf(other), other.graph, opposite(d));
+      const circleTopo = topologyOf(circle), otherTopo = topologyOf(other);
+      const myOpening = facingOpening(circleTopo, circle.graph, d);
+      const otherOpening = facingOpening(otherTopo, other.graph, opposite(d));
       if (!myOpening || !otherOpening) continue;
-      tryDirection(state, field, circle, other, myOpening, otherOpening);
-      tryDirection(state, field, other, circle, otherOpening, myOpening);
+      tryDirection(state, field, circle, other, circleTopo, myOpening, otherOpening);
+      tryDirection(state, field, other, circle, otherTopo, otherOpening, myOpening);
     }
   }
 }

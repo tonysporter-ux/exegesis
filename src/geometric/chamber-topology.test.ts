@@ -163,7 +163,7 @@ describe("chamberPath / openingPath -- hand-verified small cases", () => {
     const sideOf = (arc: number) => topo.arcChamber[arc]!;
     expect(chamberPath(topo, sideOf(0), sideOf(6))).toEqual([sideOf(0), sideOf(6)]);
     expect(chamberPath(topo, sideOf(0), sideOf(0))).toEqual([sideOf(0)]);
-    expect(openingPath(g, 0, 6).map((o) => o.site)).toEqual([0, 6]);
+    expect(openingPath(topo, g, 0, 6).map((o) => o.site)).toEqual([0, 6]);
   });
 
   it("three concurrent diameters (0,6)+(2,8)+(4,10): a real intermediate opening shows up exactly where the geometry puts one", () => {
@@ -171,19 +171,20 @@ describe("chamberPath / openingPath -- hand-verified small cases", () => {
     setEdge(g, 0, 6, true);
     setEdge(g, 2, 8, true);
     setEdge(g, 4, 10, true);
+    const topo = chamberTopology(g);
     // 0 and 4 are two hexagonal wedges apart (through the wedge bounded
     // by 0..2 and 2..4) -- site 2's own opening is the real chord-wall
     // crossing in between, and must show up on the path.
-    expect(openingPath(g, 0, 4).map((o) => o.site)).toEqual([0, 2, 4]);
+    expect(openingPath(topo, g, 0, 4).map((o) => o.site)).toEqual([0, 2, 4]);
     // 0 and 10 are one wedge apart (directly adjacent chambers) -- no
     // real intermediate opening lies on a single chord-wall hop.
-    expect(openingPath(g, 0, 10).map((o) => o.site)).toEqual([0, 10]);
+    expect(openingPath(topo, g, 0, 10).map((o) => o.site)).toEqual([0, 10]);
     // 0 and 6 are opposite corners of the hexagon, three wedges either
     // way -- a real (tied-length) intermediate route exists, and
     // whichever one is found, its own two interior sites are genuine
     // chord endpoints on the route, not the far end of an unrelated
     // chord dragged in by naively using a chord's OTHER endpoint.
-    const p = openingPath(g, 0, 6).map((o) => o.site);
+    const p = openingPath(topo, g, 0, 6).map((o) => o.site);
     expect(p[0]).toBe(0);
     expect(p.at(-1)).toBe(6);
     expect(p).toHaveLength(4); // 0, two intermediates, 6
@@ -192,13 +193,15 @@ describe("chamberPath / openingPath -- hand-verified small cases", () => {
 
   it("empty graph (no chords, no openings): openingPath refuses to route between sites that aren't real openings", () => {
     const g = emptyGraph();
-    expect(() => openingPath(g, 0, 6)).toThrow(/must both be real openings/);
+    const topo = chamberTopology(g);
+    expect(() => openingPath(topo, g, 0, 6)).toThrow(/must both be real openings/);
   });
 
   it("routing an opening to itself is the trivial one-element path", () => {
     const g = emptyGraph();
     setEdge(g, 0, 6, true);
-    expect(openingPath(g, 0, 0).map((o) => o.site)).toEqual([0]);
+    const topo = chamberTopology(g);
+    expect(openingPath(topo, g, 0, 0).map((o) => o.site)).toEqual([0]);
   });
 });
 
@@ -246,7 +249,7 @@ describe("chamberPath / openingPath -- fuzzed against real structure", () => {
       trials++;
       const fromSite = sites[rng() % sites.length]!;
       const toSite = sites[rng() % sites.length]!;
-      const path = openingPath(g, fromSite, toSite);
+      const path = openingPath(chamberTopology(g), g, fromSite, toSite);
       expect(path[0]!.site).toBe(fromSite);
       expect(path.at(-1)!.site).toBe(toSite);
       expect(new Set(path.map((o) => o.site)).size).toBe(path.length);
