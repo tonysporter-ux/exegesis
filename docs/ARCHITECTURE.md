@@ -7353,3 +7353,53 @@ documents remain useful future reading once this project's own NPC
 layer is developed further, but nothing from it was copied here --
 this increment is grounded entirely in what this project's own
 drives.ts/metabolism.ts already compute.
+
+## Second real NPC increment: connecting Disposition to Knot (not "deeds")
+
+The obvious next line of npc/index.ts's own stub comment after
+Disposition was "~10 small deeds a day." Checked before building it:
+a deed needs something to act on or with (an object, a neighbor, a
+place), and this project has no location/settlement/object substrate
+anywhere yet -- `core/types.ts` has no `Settlement`, `Location`, or
+`Faction` type at all, despite `world/index.ts`'s own header naming
+them as planned. Building "~10 small deeds" now would mean inventing
+both a taxonomy of actions AND the substrate for them to act on, with
+nothing real to ground either in -- exactly the kind of ungrounded
+mechanism this project has flagged and walked back before (leca.ts's
+EXPERIMENTAL `compatibilityAllele`/`lightMetabolism` fields, kept
+explicitly labeled as invented pending an empirical test of whether
+they do anything). Declined to force it.
+
+What WAS real and available: Disposition (previous entry) and Knot's
+own `recordEvent` (built from the start of this project, already
+tested, never actually called by anything until now) had never been
+connected, despite this module's own header already saying testimony
+must come from the knot/lens stack.
+
+`updateDisposition` (src/npc/index.ts) re-grounds a `GroundedNpc` in a
+fresh organism/drive snapshot -- always refreshing `disposition` to
+the newly computed value -- and records a real `KnotEvent` (kind
+`"disposition-shift"`) if and only if the npc's own dominant desire
+changed IDENTITY (its name), never on a magnitude threshold (which
+would need an invented constant this project has no basis for
+choosing) and never on every call regardless of change. A transition
+to or from "no dominant desire at all" counts as a real change too,
+compared the same way any other value is. This is a real, if small,
+step toward testimony -- an NPC's knot now actually accumulates a true
+record of its own motivational history -- not "deeds" under a
+different name.
+
+**Verification**: 6 new hand-written tests cover: disposition always
+refreshing even with no knot change; zero events recorded across
+repeated calls with an unchanged dominant name; a real event recorded
+with the correct kind/tick/participant/detail on an actual change;
+a transition to/from "no dominant desire" counting as a real change;
+repeated calls accumulating multiple events rather than overwriting
+the knot. `tsc --noEmit` clean, full repo suite 608/608 (602 before
+this entry), `vite build` clean.
+
+**What this still does NOT do**: no deeds, no testimony content, no
+language, no CAF/culture. Those remain exactly as stubbed as before,
+and still require a location/settlement/object substrate this project
+doesn't have yet -- building that substrate, not more disposition
+plumbing, is most likely the actual next real increment on this path.
