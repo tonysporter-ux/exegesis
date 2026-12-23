@@ -7274,3 +7274,82 @@ tuning is proposed on the strength of this measurement alone; if the
 2.6x per-tick cost or the lack of a measured benefit matters for where
 this goes next, that is a call for whoever is deciding, not an
 assumption to bake in here.
+
+## First real NPC increment: Disposition, grounded in already-computed organism state
+
+`src/npc/index.ts` has described its intended design since early in this
+project -- "fixed fear of death driving many motivations, competing
+desires where one pulls ahead at a time" -- but was a pure stub:
+`createNpc(id)` built empty knot/braid/lens and nothing else, with no
+path from any real biology-layer organism to an Npc at all.
+
+Before writing anything new, checked whether either half of that
+description already existed somewhere in the codebase rather than
+assuming it needed inventing from scratch -- it did, one layer down,
+already real and already tested:
+
+- "fixed fear of death driving many motivations" is exactly
+  `metabolism.ts`'s `hungerMultiplier`: an organism's entire drive gets
+  scaled up (1x full reserve .. 2x empty), computed from its own real
+  tracked `energy`/`energyCapacity`.
+- "competing desires where one pulls ahead at a time" is exactly
+  `drives.ts`'s `Drive.components` (sustenance/integrity/social/
+  light), each independently inspectable with its own `magnitude`,
+  already built to be compared against each other.
+
+So this increment (`src/npc/disposition.ts`, `createNpcFromOrganism` in
+`src/npc/index.ts`) is a thin, honest projection of those two
+already-computed facts onto an Npc -- not a second, independently
+invented psychology:
+
+- `deathFear` is read directly as `hungerMultiplier(organism) - 1`
+  (algebraically exactly `1 - energyFraction`, metabolism.ts's own
+  private quantity, reused through the one function it already
+  exports rather than re-deriving or duplicating it).
+- `dominant` is whichever of the organism's own present Drive
+  components (sustenance/integrity/social/light -- each absent-by-
+  default, never defaulted to a present zero, matching Drive's own
+  discipline) has the largest magnitude right now.
+
+No new simulation state, no new tunable constants, no invented scale.
+`createNpc` (the ungrounded case -- no organism to build from) is kept
+as-is, not deprecated: a world with no sapient lineage yet, or a test,
+legitimately has no organism to ground an Npc in, the same way every
+earlier rung in this project leaves "doesn't qualify" as a valid,
+un-special-cased outcome rather than a case to route around.
+
+**Verification**: 13 new hand-written tests (`disposition.test.ts`,
+`index.test.ts`) check deathFear at full/empty/half/zero-capacity
+reserves against metabolism.ts's own already-documented boundary
+convention (`energyCapacity <= 0` => fraction 1, i.e. deathFear 0, not
+NaN or a spurious fear signal); that dominant desire tracks whichever
+input is actually largest (not hardcoded, not defaulting an absent
+component to a false win, not overridden by deathFear); and that
+`createNpcFromOrganism` builds on exactly the same knot/braid/lens
+`createNpc` already produces rather than a second, divergent shape.
+`tsc --noEmit` clean, full repo suite 602/602 passing (589 before this
+entry), `vite build` clean.
+
+**What this explicitly does NOT do**: nothing here produces testimony,
+daily behavior, subterfuge, or politics -- those remain exactly as
+stubbed as before. This is the Npc <-> Organism wiring and the first
+real Disposition value, nothing more. The npc/index.ts module comment
+describes a substantial remaining design space (testimony from the
+knot/lens stack, ~10 small deeds a day, language, CAF/culture) that
+this entry does not touch.
+
+**Context this was built against**: a separate, much larger Lovable-
+built prototype of the same EXEGESIS concept (a full-stack React app,
+not this project's offline TS library) has gone considerably further
+on NPC conversation/personality design (persona, repertoire, discourse
+tracking, a from-scratch master-myth/word-web/encyclopedia system for
+in-world knowledge) -- investigated and found to be of real value as
+design reference, but not as portable code: it's built on a completely
+different, population-genetics-style simulation model, versus this
+project's static field-geometry classification, with no shared state
+(no oxygen, predator-population, or diffusion-rate concepts in this
+project's OriginField) to hang its specific findings on. Its NPC design
+documents remain useful future reading once this project's own NPC
+layer is developed further, but nothing from it was copied here --
+this increment is grounded entirely in what this project's own
+drives.ts/metabolism.ts already compute.
