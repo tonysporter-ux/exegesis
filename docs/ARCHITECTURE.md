@@ -7403,3 +7403,109 @@ language, no CAF/culture. Those remain exactly as stubbed as before,
 and still require a location/settlement/object substrate this project
 doesn't have yet -- building that substrate, not more disposition
 plumbing, is most likely the actual next real increment on this path.
+
+## Bridging a specific planet's real chemistry into biology: `individuatePlanetField`
+
+Follows from the user's own redirect on the "substrate" question (what
+should ground NPC deeds/settlements): rather than inventing a new
+tick-based world-simulation loop from scratch, the user pointed at
+labs this project had already built for exactly this purpose --
+`src/cosmos/chemical-bodies.ts` (real N-body orbital mechanics,
+collisions as true mass/momentum-conserving merges, each planet
+carrying its own `generateOriginField` chemistry, merged chemistries
+re-simulated via `mergeOriginFields`, all built and documented in
+"Planet chemistry merging" above) and `src/chemistry/` (the
+interactive browser-lab wiring around it) -- plus IAS's own glob
+function as "part of the chemistry."
+
+**The gap, found by grep, not assumption**: `src/biology/` imports
+exclusively from `@ias`, never from `@cosmos`, `@gravity`, or
+`@chemistry`. So this already-built, real, dynamic, collision-evolving
+per-planet chemistry system was not feeding the biology ladder at all
+-- biology only ever consumed a single freshly-generated, one-shot
+`OriginField` from `sim/index.ts`'s `createWorld`, with no connection
+to any specific orbiting, possibly-merged planet.
+
+**Why no direct plug existed already**: `ChemicalBody.chemistry` is
+typed as `MergeableField` (`{channels, paramsA, paramsB, mass}`) --
+deliberately stripped of `globs`/`world`/`live`, since
+`mergeOriginFields`'s own doc comment says those aren't meaningful
+merge inputs. Every time a planet is generated or merged, its globs
+ARE computed internally (inside `generateOriginField`'s own tail, or
+`mergeOriginFields`'s own call to `individuateChannels`), then
+discarded the moment the result narrows down to a bare `ChemicalBody`
+for orbital bookkeeping. Nothing downstream ever needed them again
+until now.
+
+**What was built**: `src/cosmos/planet-field.ts`, exporting
+`individuatePlanetField(body: ChemicalBody, options)`. Rather than try
+to carry stale globs forward across however many orbital ticks and
+merges a planet has been through, it RE-individuates fresh, right now,
+against the planet's actual current chemistry -- which is also the
+more honest choice: globs should reflect what a planet's chemistry IS
+today, not a cached snapshot from whenever it last happened to be
+merged. Concretely: reconstructs a steppable `GrayScottState` pair
+from the body's current flat channels (`density`/`energy` <->
+systemA.u/v, `cohesion`/`volatility` <-> systemB.u/v -- read directly
+off `generateOriginField`'s own channel-assignment lines, not
+reinvented), steps forward `persistenceCheckSteps` (default: IAS's own
+exported `PERSISTENCE_CHECK_STEPS`, the identical constant a freshly
+generated world is judged by) using the exact same exported step
+functions (`stepAWithInterference`, `step`) `generateOriginField`
+itself uses, then calls the exact same exported `individuateChannels`
+function `generateOriginField`'s own tail calls -- reusing the
+identical "friction -> region-finding -> persistence-weighted summary"
+pipeline, so no second, parallel definition of "glob" can silently
+diverge from the one a whole world is judged by. Returns a real
+`OriginField` (the body's current channels, not the stepped-forward
+ones -- confirmed by reading `generateOriginField`'s own tail, which
+does the identical thing: the forward steps exist only to test
+persistence, never to replace what's reported as "the field"; a
+planet's current chemistry already reflects everything that's
+happened to it via orbital ticks and prior merges).
+
+**Stated plainly, not hidden**: `mutualCoupling`/`interferenceKind`
+aren't carried on `ChemicalBody` anywhere, so this function takes them
+as explicit options (defaulting to `generateOriginField`'s own
+defaults: `false`/`"feed"`) rather than silently assuming them --
+checked that this project's one existing planet-generating caller
+(`chemistry/index.ts`'s `generateChemistry`) never sets either, so
+every planet built so far really was generated under these defaults,
+but a future caller that generated a planet differently must say so
+here. Resolution isn't carried on `MergeableField` either (just flat
+`Float64Array`s); recovered from `channel.length` via
+`Math.round(Math.sqrt(...))`, with an explicit thrown error (not a
+silent wrong guess) if a channel's length isn't a perfect square.
+
+**Verification**: 8 new hand-written tests (`src/cosmos/planet-field.test.ts`),
+reusing the exact same `chemicalBodyFor` fixture pattern
+`chemical-bodies.test.ts` already established. Cover: correct
+resolution recovery; the caller's `world` label is used, not the
+body's original generation seed; full determinism for identical
+inputs; the body's own chemistry channels are never mutated (copied,
+not aliased); two differently-seeded planets individuate into
+different fields; the returned channels equal (in value, distinct in
+object identity) the body's pre-individuation chemistry, matching
+`generateOriginField`'s own convention of returning the detection-time
+snapshot rather than the post-persistence-check one (an earlier draft
+of this test wrongly expected the opposite and caught nothing until
+it failed honestly -- corrected once `generateOriginField`'s own tail
+was re-read to confirm which convention is real); and, most
+importantly, that `persistenceCheckSteps` actually changes the
+resulting globs (ruling out a wiring bug that would feed
+`individuateChannels` the same snapshot twice, which would trivially
+score every region as maximally persistent regardless of how far it
+stepped). `tsc --noEmit` clean, full repo suite 616/616 (608 before
+this entry), `vite build` clean.
+
+**What this does NOT do yet**: `individuatePlanetField` is a pure
+function that CAN turn a specific planet's chemistry into something
+biology's rung functions can consume -- nothing yet actually calls it
+from `sim/index.ts` or feeds its result into `biology/`'s LUCA/LECA/
+multicellular/sapience chain in place of (or alongside) the current
+one-shot `generateOriginField` call. No multi-tick world loop exists
+yet either (`sim/index.ts`'s `createWorld` is still one-shot; `tick`
+on `WorldState` is still never incremented). This is the bridge
+itself, built and tested in isolation -- wiring it into the actual
+pipeline, and from there toward settlements/ecologies per planet, is
+the next real design decision, not yet made.
