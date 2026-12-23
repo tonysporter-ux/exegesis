@@ -7581,3 +7581,83 @@ to act on or in -- `core/types.ts` still has no `Settlement`/
 can come from its own real chemistry" gap specifically; turning that
 into an actual running multi-planet, multi-tick world is the next real
 design decision, not yet made.
+
+## A real multi-tick world: `WorldSystem` (`src/sim/world-system.ts`)
+
+Closes the gap the previous entry named explicitly: no multi-tick loop
+existed yet, so a world was evaluated once, at creation, against
+whichever field it was given, and a planet merge never re-triggered
+anything. `WorldSystem` is that loop -- it advances a real
+orbital/chemistry system tick by tick (`stepChemicalSystem`, reused
+completely unchanged, not reimplemented) and keeps every planet's own
+`World` (OriginField + evaluated biology, from `./index.ts`) in step
+with it.
+
+**The design question this turned on**: does a planet's biology need
+re-evaluating every tick? Checked by reading `stepChemicalSystem`'s own
+body rather than assuming: an ordinary orbital tick (`stepOrbits`)
+changes only position/velocity -- chemistry is looked up and reattached
+completely unchanged. The ONLY event that changes a planet's chemistry
+is a merge (`mergeChemicalBodies` -> real re-simulated
+`mergeOriginFields`). Since `individuatePlanetField` is a pure function
+of a body's current chemistry, re-individuating an unmerged planet
+every tick would recompute the identical answer every time, at real
+cost (hundreds of Gray-Scott steps per call). So `WorldSystem`
+recomputes a planet's `World` in exactly two cases -- genesis, and
+surviving a merge -- and otherwise carries the previous tick's `World`
+forward as the literal same object, not a re-derived equal one.
+
+Unlike `chemistry/index.ts`'s own `stepChemistrySimulation` (which
+tracks "the star" specially, correct only because of that module's own
+hardcoded star/planet mass gap, confirmed by its own comment),
+`WorldSystem` special-cases nothing: every body is tracked uniformly by
+its current id. A merge's survivor keeps one parent's id
+(`mergeChemicalBodies`'s own stated convention); both parent ids are
+unconditionally removed from the tracked map first (even when one
+coincides with the survivor's id -- removing-then-recomputing under the
+same id is correct here, not redundant, since the chemistry behind that
+id genuinely changed), then any id present in the post-step body list
+but absent from the carried-forward map -- which, by construction, can
+only be a merge survivor -- gets a freshly individuated `World`. This
+also correctly resolves cascading multi-way merges within a single tick
+(`stepChemicalSystem`'s own `while (merged)` loop), since every
+intermediate transient id gets removed by its own merge event before
+the final scan runs.
+
+**Verification**: 11 new hand-written tests
+(`src/sim/world-system.test.ts`), reusing the exact same
+colliding-bodies fixture (`chemicalBodyFor`, and "place two bodies
+exactly on top of each other") `chemical-bodies.test.ts` already
+established for guaranteed first-tick contact. Cover: correct initial
+state (tick 0, empty mergeLog, one `World` per body); each planet's
+`World` genuinely reflects its own distinct chemistry; tick advances by
+exactly 1 per step; **the key behavioral contract, checked by reference
+equality (`toBe`), not value equality**: an unmerged planet's `World`
+is the EXACT SAME object after a step, not a recomputed-but-equal one
+(proving the "don't re-individuate without a real reason" rule is
+actually wired, not just true by coincidence) -- including across five
+consecutive ticks with nothing to merge; a real merge produces exactly
+one `mergeLog` entry, a single surviving body, a genuinely fresh
+`World` for the survivor (reference-distinct from both parents', with
+field content that actually differs from either parent's pre-merge
+chemistry); the absorbed planet's `World` entry is removed, leaving
+only the survivor's; `mergeLog` keeps accumulating correctly across
+later merge-free ticks rather than being lost or overwritten; and full
+determinism for an identical run from scratch (bodies, mergeLog, and
+every tracked planet's field/biology content, across three ticks).
+`tsc --noEmit` clean, full repo suite 636/636 (625 before this entry),
+`vite build` clean.
+
+**What this still does NOT do**: nothing yet calls `createWorldSystem`/
+`stepWorldSystem` from anywhere outside its own tests -- no app entry
+point, no UI, no connection to `chemistry/index.ts`'s existing
+interactive lab (which has its own, separate `ChemistrySimulation`
+type, built for a different purpose: driving the collision/merge
+machinery interactively with preset bookkeeping for display, not
+tracking biology). There is still no settlement/location/faction
+substrate for biology's output to ground anything further in --
+`core/types.ts` still has no such types. This closes specifically "a
+real, running, multi-tick, multi-planet world whose biology tracks its
+actual chemistry history" -- turning that into something a person
+(or NPC) could actually inhabit is the next real design decision, not
+yet made.
