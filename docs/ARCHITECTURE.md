@@ -7509,3 +7509,75 @@ on `WorldState` is still never incremented). This is the bridge
 itself, built and tested in isolation -- wiring it into the actual
 pipeline, and from there toward settlements/ecologies per planet, is
 the next real design decision, not yet made.
+
+## Wiring the bridge in: `createWorld` can now ground a world in a specific planet, and actually runs biology
+
+Follows directly from "Bridging a specific planet's real chemistry
+into biology" above, which built `individuatePlanetField` but left it
+uncalled from the actual pipeline -- and from a second thing that
+reading `sim/index.ts` closely during that work turned up: this
+module's own header already claimed to "orchestrate IAS → biology →
+CAF → language → world/NPC", but `createWorld` never called biology/
+at all. Both gaps closed in the same pass, since fixing one without
+the other would leave a bridge nothing used, or a biology call with
+nothing but an unconnected field to run it against.
+
+**`createWorld` now takes an options object**, not positional args
+(`rootSeed`/`label` only -- confirmed via grep that nothing in the
+repo called `createWorld` yet, so this was a free, non-breaking
+change, not a migration). It has two real modes:
+- No `planet` option: unchanged original behavior -- a fresh,
+  independently generated `OriginField` via `generateOriginField`.
+  Still correct for a world that isn't part of any cosmos/chemistry
+  simulation.
+- A `planet` option (`{body: ChemicalBody, tick, mutualCoupling?,
+  interferenceKind?, persistenceCheckSteps?}`): delegates straight to
+  `individuatePlanetField`, so a world's `OriginField` -- and
+  everything built on it -- comes from that SPECIFIC planet's own
+  current chemistry (orbital history, any collision merges it's been
+  through) instead of a decontextualized one-shot roll.
+
+**Biology is now actually run**, in both modes: `evolveBiologyFully`
+calls the already-exported `evolveOneRung` repeatedly from
+`"substrate"` until it stops advancing, and returns that `BiologyState`
+on the `World` result. This is deliberately NOT a tick loop -- every
+rung-check function in `biology/index.ts` is a pure, deterministic
+classifier of one static `OriginField` (stated plainly in that
+module's own header), so running the ladder to a fixed point against
+a single field is the complete, correct evaluation of it, not an
+approximation standing in for real time-evolution. The loop terminates
+by construction (`evolveOneRung`'s rung only advances or holds, and
+`BiologicalRung` is finite); the iteration cap in the code is a
+defensive courtesy against a future bug in that invariant, not a bound
+this loop logically needs.
+
+**Verification**: 9 new hand-written tests (`src/sim/index.test.ts`),
+reusing the same `chemicalBodyFor` fixture pattern already established
+in `chemical-bodies.test.ts` / `planet-field.test.ts`. Cover: full
+determinism of the no-planet path for a given seed/label; correct
+`WorldId` construction with and without a label; the returned
+`WorldState` is still fresh or empty as before; the no-planet path now
+produces a real, defined `BiologyState.rung`; the planet path produces
+byte-identical `OriginField` channels and globs to calling
+`individuatePlanetField` directly with the same body and options (the
+real wiring check -- confirms delegation, not a parallel
+reimplementation that could silently diverge); a planet-grounded world
+differs from a freshly generated one for the same root seed; two
+different planets under the same root seed produce two different
+worlds; and the planet path also produces a real, defined
+`BiologyState.rung`. `tsc --noEmit` clean, full repo suite 625/625 (616
+before this entry), `vite build` clean.
+
+**What this still does NOT do**: no multi-tick world loop exists yet
+-- a world is still evaluated once, at creation, against whichever
+`OriginField` it's given (fresh or planet-derived). A merge event
+between two orbiting planets does not yet automatically re-trigger a
+new `createWorld` call or re-check biology's rungs against the
+post-merge chemistry; nothing currently drives the orbital system
+forward and re-individuates a planet's biology as its chemistry
+evolves. Settlements, ecologies, and NPC deeds still have no substrate
+to act on or in -- `core/types.ts` still has no `Settlement`/
+`Location`/`Faction`/`Place` type. This closes the "a planet's biology
+can come from its own real chemistry" gap specifically; turning that
+into an actual running multi-planet, multi-tick world is the next real
+design decision, not yet made.
