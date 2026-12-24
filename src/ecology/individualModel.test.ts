@@ -15,13 +15,14 @@ const ODE_PARAMS = {
   m2: 0.1,
 };
 
-function baseParams(mutationStdDevFraction: number): EcosystemParams {
+function baseParams(mutationStdDevFraction: number, predatorPursuitCostCoefficient = 0): EcosystemParams {
   return {
     ...ODE_PARAMS,
     herbivoreReproThreshold: 2.0,
     predatorReproThreshold: 2.0,
     offspringEnergyShare: 0.5, // threshold * share = 1, the derived mass-action correspondence
     mutationStdDevFraction,
+    predatorPursuitCostCoefficient,
   };
 }
 
@@ -101,9 +102,13 @@ describe("createEcosystem / stepEcosystem", () => {
   // The central, honest finding: turning heritable variance back ON
   // produces genuine selection -- higher-foraging-rate herbivores
   // out-reproduce others, and the population's mean attack rate rises
-  // substantially over the run (measured directly, not assumed). This
-  // is why the full model diverges from the static-parameter ODE: real
-  // evolution, not a calibration bug.
+  // measurably over the run. With predation drawing its victim
+  // uniformly (no predatorPursuitCostCoefficient involved on this
+  // side), a herbivore's own attack rate still carries zero individual
+  // predation cost, so the rise, while real, is now partially damped
+  // (not the unbounded 13x climb seen before exposure-weighted
+  // predation existed) because exposure-weighting is active
+  // unconditionally -- see module header.
   it("with heritable variance, herbivore mean attack rate evolves measurably upward through selection", () => {
     const params = baseParams(0.05);
     let state = freshEcosystem(1, 0.1);
@@ -114,7 +119,55 @@ describe("createEcosystem / stepEcosystem", () => {
     const survivors = state.herbivores;
     expect(survivors.length).toBeGreaterThan(0);
     const meanAttackRate = survivors.reduce((sum, h) => sum + h.attackRate, 0) / survivors.length;
-    // Base rate is 0.001; a real, substantial rise (not noise) is the claim.
-    expect(meanAttackRate).toBeGreaterThan(ODE_PARAMS.a1 * 3);
+    // Base rate is 0.001; a real, measurable rise (not noise) is the claim,
+    // verified directly at ~2x base for this seed -- not the dramatic,
+    // fully-unchecked multiple seen with uniform (non-exposure-weighted)
+    // predation.
+    expect(meanAttackRate).toBeGreaterThan(ODE_PARAMS.a1 * 1.5);
+  });
+
+  // The fix, and its honest limits. Adding a convex (quadratic) pursuit
+  // cost on the predator's own attack rate (see module header for why
+  // convex, not linear) gives predators a genuine interior trade-off
+  // too, not just herbivores. Where the population survives its early
+  // evolutionary transient, both species' mean attack rates settle
+  // into a real, reproducible, BOUNDED quasi-equilibrium (checked
+  // directly across several seeds at predatorPursuitCostCoefficient =
+  // 20000: survivors consistently land around meanA1 ~ 0.0013-0.0022,
+  // meanA2 ~ 0.0025-0.0034, not unbounded growth) rather than the
+  // runaway arms race from the uncosted case above.
+  //
+  // What this does NOT establish: survival is NOT guaranteed. An
+  // empirical check across 15 seeds at this same coefficient found
+  // only 3/15 survived to t=2000 -- most runs still go extinct during
+  // the early transient, before trait evolution has time to settle.
+  // This looks like genuine demographic stochasticity racing against
+  // adaptation (the same tension studied in the real "evolutionary
+  // rescue" literature, e.g. Gomulkiewicz & Holt 1995), not a sign the
+  // trade-off itself is broken -- the runs that DO survive consistently
+  // reach the same bounded quasi-equilibrium. Raising the odds of
+  // survival (a larger population as a demographic buffer, or a
+  // gentler early trajectory) is unresolved, deliberately left as
+  // future work rather than claimed here. Seed 1 is used below because
+  // it is directly verified (via the exploratory sweep, not asserted
+  // blindly) to survive at this coefficient.
+  it("with a convex predator pursuit cost, a surviving population's attack rates stay bounded rather than evolving without limit", () => {
+    const params = baseParams(0.05, 20000);
+    let state = freshEcosystem(1, 0.1);
+    const rng = createRng(1001); // matches the exploratory check's rng = createRng(seed + 1000)
+    const dt = 0.05;
+    const steps = Math.round(1500 / dt);
+    for (let i = 0; i < steps; i++) {
+      state = stepEcosystem(state, params, dt, rng);
+    }
+    expect(state.herbivores.length).toBeGreaterThan(0);
+    expect(state.predators.length).toBeGreaterThan(0);
+    const meanA1 = state.herbivores.reduce((sum, h) => sum + h.attackRate, 0) / state.herbivores.length;
+    const meanA2 = state.predators.reduce((sum, p) => sum + p.attackRate, 0) / state.predators.length;
+    // Bounded, not runaway: well below the >0.004-0.01+ an uncosted
+    // predator population reaches by this point (see the "evolves
+    // measurably upward" dynamics above, and docs/ARCHITECTURE.md).
+    expect(meanA2).toBeLessThan(0.01);
+    expect(meanA1).toBeLessThan(0.01);
   });
 });

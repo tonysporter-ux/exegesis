@@ -43,6 +43,49 @@ import { createRng, gaussian, type RngStream, type Seed } from "../core/rng";
  *   (mutation), reusing the same gaussian() helper the colored-noise
  *   lab uses, clamped to stay positive (a negative attack rate is
  *   meaningless).
+ *
+ * A real finding from running this model (see docs/ARCHITECTURE.md):
+ * with the mechanics above alone, a herbivore's attack rate is a pure
+ * public good with no individual cost -- predation draws its victim
+ * uniformly at random from survivors regardless of that herbivore's
+ * own trait, so raising your own foraging rate raises your own energy
+ * gain with zero marginal predation risk to you personally. Selection
+ * then drives it up without bound (an uncapped arms race), which is
+ * exactly what was measured. Two grounded trade-offs are added below
+ * to close that gap, rather than an arbitrary penalty:
+ * - EXPOSURE-WEIGHTED PREDATION: a predator's victim, among survivors,
+ *   is drawn with probability proportional to the victim's own attack
+ *   rate, not uniformly. This is the individual-level foraging/
+ *   predation-risk trade-off from real behavioral ecology (Werner &
+ *   Gilliam 1984's foraging-under-predation-risk framework; Lima &
+ *   Dill 1990's review finding bolder/more active foragers measurably
+ *   suffer higher predation) -- the same landscape-of-fear mechanism
+ *   already named earlier in this project's design discussion for
+ *   predator-avoidance behavior, now actually load-bearing. Aggregate
+ *   predation pressure on the population is unchanged (still exactly
+ *   the Holling-derived per-predator catch probability); only WHO gets
+ *   caught, among survivors, now depends on their own trait.
+ * - PURSUIT COST: a predator's own attack rate carries a real,
+ *   continuous per-step energetic cost (not just on a successful
+ *   catch), grounded in predator energetics literature finding
+ *   high-intensity/high-speed hunting strategies measurably more
+ *   metabolically expensive (e.g. Scantlebury et al. 2014 on cheetah
+ *   hunting costs). The cost function itself is CONVEX (quadratic in
+ *   attackRate), a deliberate, documented, invented convention, not an
+ *   empirical measurement -- the cited literature establishes the
+ *   qualitative trade-off, not this functional form. It was chosen for
+ *   a specific, checked reason: a predator's marginal foraging BENEFIT
+ *   from a higher attack rate is itself roughly LINEAR in attackRate
+ *   in the Holling response's unsaturated regime, so a linear cost
+ *   either dominates everywhere (crushing the population regardless of
+ *   trait) or nowhere (no counter-selection at any scale) -- tried
+ *   first and confirmed to fail exactly this way. A convex cost
+ *   against a near-linear benefit guarantees an interior optimum (the
+ *   standard trade-off-curve convention in adaptive-dynamics models,
+ *   e.g. Abrams' work on evolving attack rates), unlike a herbivore's
+ *   exposure-weighted predation risk above, which is already
+ *   frequency-dependent (relative to the population's OWN attack-rate
+ *   distribution) and so self-regulating without needing convexity.
  */
 
 export interface EcosystemParams {
@@ -65,6 +108,12 @@ export interface EcosystemParams {
    * offspring's inherited attack-rate trait, as a fraction of the
    * parent's own value. */
   readonly mutationStdDevFraction: number;
+  /** Energy a predator spends per unit time simply for maintaining its
+   * own attack-rate trait (a metabolic pursuit cost), independent of
+   * whether it catches anything this step: cost = coefficient *
+   * attackRate^2 * dt (convex -- see module header for why). Zero
+   * reproduces the original, uncosted trait. */
+  readonly predatorPursuitCostCoefficient: number;
 }
 
 export interface Herbivore {
@@ -90,6 +139,22 @@ export interface EcosystemState {
 
 function holling2(attackRate: number, handlingTime: number, density: number): number {
   return (attackRate * density) / (1 + attackRate * handlingTime * density);
+}
+
+/** Picks an index into `items`, weighted by `weight(item)` (roulette-wheel
+ * selection). Every weight must be non-negative and at least one must be
+ * positive. Falls back to the last index on floating-point edge cases
+ * (the cumulative sum coming up just short of the drawn point). */
+function pickWeightedIndex<T>(items: readonly T[], weight: (item: T) => number, rng: RngStream): number {
+  const total = items.reduce((sum, item) => sum + weight(item), 0);
+  if (total <= 0) return rng.nextInt(0, items.length - 1); // no signal left; fall back to uniform
+  const draw = rng.next() * total;
+  let cumulative = 0;
+  for (let i = 0; i < items.length; i++) {
+    cumulative += weight(items[i]!); // i < items.length, so this index exists
+    if (draw < cumulative) return i;
+  }
+  return items.length - 1;
 }
 
 let nextId = 0;
@@ -181,10 +246,20 @@ export function stepEcosystem(
   for (const predator of state.predators) {
     const catchProbability = holling2(predator.attackRate, params.h2, herbivoreCount) * dt;
     if (afterPredation.length > 0 && rng.next() < catchProbability) {
-      const victimIndex = rng.nextInt(0, afterPredation.length - 1);
+      // Exposure-weighted victim selection (see module header): a
+      // bolder/higher-attack-rate herbivore is proportionally more
+      // likely to be the one caught, not a uniform draw.
+      const victimIndex = pickWeightedIndex(afterPredation, (h) => h.attackRate, rng);
       afterPredation.splice(victimIndex, 1);
       predator.energy += params.e2 * ENERGY_PER_CATCH;
     }
+
+    // Pursuit cost (see module header): maintaining a higher attack
+    // rate costs energy every step, win or lose.
+    predator.energy = Math.max(
+      0,
+      predator.energy - params.predatorPursuitCostCoefficient * predator.attackRate ** 2 * dt,
+    );
 
     if (rng.next() < params.m2 * dt) continue; // background mortality
     survivingPredators.push(predator);

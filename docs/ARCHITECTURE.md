@@ -8452,3 +8452,105 @@ trait-distribution design goal (real within-species variance plus real
 between-lineage overlap, for NPC categorization to have something
 genuine to struggle with) both remain unbuilt, explicitly deferred,
 not forgotten.
+
+## Giving the evolving attack-rate trait a real cost (continuation of the ecology lab)
+
+Direct follow-up to the eco-evolutionary-dynamics finding above. If
+individual organisms carry real heritable, mutating trait variance (as
+the project's design explicitly calls for), and a higher attack rate
+raises an individual's own energy gain with zero cost to that same
+individual, selection has nothing to push back against -- the 13x
+runaway measured earlier isn't a bug, it's the correct outcome of a
+genuinely cost-free trait. Closing that gap honestly means giving the
+trait a real cost, not capping it by fiat.
+
+**Herbivore side**: changed predation's victim selection from uniform
+-- among survivors, independent of their trait -- to EXPOSURE-WEIGHTED:
+a predator's victim is now drawn with probability proportional to the
+victim's own attack rate. This is the individual-level foraging/
+predation-risk trade-off from real behavioral ecology (Werner &
+Gilliam 1984's foraging-under-predation-risk framework; Lima & Dill
+1990's review finding bolder/more active foragers measurably suffer
+higher predation) -- literally the landscape-of-fear mechanism already
+named earlier in this project's design discussion, now load-bearing.
+Because it's a RELATIVE (frequency-dependent) cost -- a mutant is only
+penalized relative to the population's own current attack-rate
+distribution, not against an absolute scale -- it's self-regulating by
+construction, without needing a tuned convexity. Confirmed directly:
+with this change alone (predator side still uncosted), herbivore mean
+attack rate still rises, but measurably less than before (~2x base by
+t=200, versus 13x previously) and in some runs visibly reverses for a
+while before predator-side runaway eventually destabilizes the whole
+system anyway.
+
+**Predator side, and why a linear cost does not work**: tried first,
+and confirmed to fail, by direct test: an absolute per-step energetic
+cost LINEAR in the predator's own attack rate (`cost = c * a2 * dt`).
+The reasoning for why: in the Holling response's unsaturated regime, a
+predator's marginal foraging BENEFIT from raising its attack rate is
+itself roughly linear in attack rate. A linear cost competing with a
+roughly-linear benefit cannot produce an interior optimum -- it either
+dominates at all scales (crushing the population regardless of trait,
+confirmed: coefficients from 20 to 400 all caused predator extinction
+within ~100-300 time units, including at the UNEVOLVED base trait
+value) or is negligible everywhere. Switched instead to a CONVEX
+(quadratic) cost, `cost = c * a2^2 * dt` -- the standard trade-off-curve
+convention in adaptive-dynamics models for exactly this reason (e.g.
+Abrams' work on evolving attack rates): convex cost against near-linear
+benefit guarantees an interior optimum. This functional form is a
+documented, invented convention -- the cited predator-energetics
+literature (e.g. Scantlebury et al. 2014 on cheetah hunting costs)
+establishes the qualitative trade-off (faster/more intense hunting
+costs more), not this specific quadratic shape.
+
+**What was found, run directly, not assumed**: at
+`predatorPursuitCostCoefficient = 20000` (found by direct sweep, not
+derived in closed form -- the marginal-benefit scale depends on the
+fluctuating herbivore count H, so an exact a priori value isn't
+available), a surviving population reaches a real, reproducible,
+BOUNDED quasi-equilibrium: three independent seeds that survived to
+t=2000-2800 all converged to a similar range (herbivore mean attack
+rate ~0.0013-0.0022, predator mean attack rate ~0.0025-0.0034) --
+elevated above the original base values (0.001, 0.00051) through real
+evolution, but clearly bounded rather than climbing without limit.
+
+**The honest limit of this finding**: survival is NOT guaranteed. A
+15-seed sweep at this same coefficient found only 3/15 runs survived to
+t=2000 -- most went extinct during the early evolutionary transient,
+before trait values had settled. This looks like genuine demographic
+stochasticity racing against adaptation speed, the same tension
+studied in the real evolutionary-rescue literature (Gomulkiewicz & Holt
+1995: whether a population adapts fast enough to avoid extinction under
+pressure) -- not evidence that the trade-off mechanism itself is wrong,
+since every run that DOES survive lands on the same quasi-equilibrium.
+A naive attempt to test whether a larger starting population (a
+demographic safety net) raises the survival odds was invalidated by
+repeating a known mistake from earlier in this lab -- rescaling
+population counts and K without correspondingly rescaling the Holling
+handling times breaks Rosenzweig-MacArthur dynamics outright (same
+root cause as before: the Holling term scales differently than the
+logistic term under naive rescaling) -- so that question is explicitly
+left open, not answered, rather than reported on invalid data.
+
+**Verification**: `src/ecology/individualModel.test.ts` now has 5
+tests (one changed, one added): the uncosted-evolution test's threshold
+was honestly lowered from 3x to 1.5x base to match what's actually
+measured now that exposure-weighted predation is unconditionally
+active; a new test locks in the bounded-quasi-equilibrium finding using
+a seed independently verified (via exploratory sweep) to survive to
+t=1500 at the chosen coefficient. `tsc --noEmit` clean, full suite
+passing (712/712: 711 before this entry, 1 net new -- one test's
+threshold corrected, one new test added), `vite build` clean.
+
+**What this does and doesn't establish**: it establishes that giving
+the evolving trait a real, theory-grounded cost converts an uncapped
+arms race into a genuine bounded quasi-equilibrium, when the population
+survives to reach it. It does NOT establish robust coexistence --
+most stochastic realizations at the tested coefficient still go
+extinct, and no parameter search here found a coefficient with
+meaningfully better odds (a 30000 coefficient, tried once, failed
+faster than 20000 on the one seed tested). Raising the survival
+probability -- a properly-rescaled larger population (not the naive
+rescaling that failed here), a softer early trajectory, or tuning
+initial trait variance down -- is open, explicitly deferred work, not
+quietly assumed solved.
