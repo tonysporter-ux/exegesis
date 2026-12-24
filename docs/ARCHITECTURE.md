@@ -8336,3 +8336,119 @@ Lewis signaling games for social-pressure-driven pattern recognition,
 and Kirby-style iterated learning for language-specific structure --
 remain unbuilt. Which of these (if any) to build next, and whether/how
 to connect this lab to an actual entity-type taxonomy, is open.
+
+## A predator-prey-producer ecology lab (new `src/ecology/`): a real finding about evolution, not just calibration
+
+Direct continuation of the environment lab above, one level up: instead
+of a single abstract signal an NPC predicts, this tests whether
+individual-level organism behavior (foraging, predation, reproduction
+with real heritable trait variance) can be calibrated against a known,
+validated population-dynamics target, following the standard
+Individual-Based Modeling (IBM) methodology in ecology -- give
+organisms simple local rules, derived directly from the same rate
+constants as a target ODE, and check whether the emergent aggregate
+behavior actually matches.
+
+**The target**: `src/ecology/odeTarget.ts` integrates (RK4) the
+Rosenzweig-MacArthur tri-trophic food chain -- logistic resource growth
+feeding a herbivore via a Holling Type II functional response, feeding
+a predator the same way. This is the standard textbook fix for
+Lotka-Volterra's defect (structurally unstable, amplitude-dependent
+neutral cycles), not an invented toy. Verified directly: with no
+herbivores/predators it reduces to the exact closed-form logistic
+curve (max error ~1e-6 over 300 steps); and it reproduces a real, named,
+famous phenomenon -- the **paradox of enrichment** (Rosenzweig 1971):
+raising the resource's carrying capacity destabilizes an otherwise
+stable equilibrium into growing oscillations. Confirmed empirically,
+not assumed: amplitude stayed <0.01 at K=10, then grew monotonically
+through K=30, 50.
+
+**The individual-based model**: `src/ecology/individualModel.ts`.
+Non-spatial / well-mixed (mass-action), matching the ODE's own
+assumption -- a spatial version with real movement, foraging, and
+landscape-of-fear predator avoidance is a deliberate next step, not
+forgotten, but needs a different (spatial) target to validate against.
+Every per-step rate is derived directly from the same Holling Type
+II / logistic terms as the ODE: a predator's chance of catching a
+herbivore in one step is exactly `holling2(a2, h2, H) * dt` (the ODE's
+own per-capita predation rate, as a genuine stochastic event); a
+herbivore's energy gain is `e1 * holling2(a1, h1, R) * dt`; background
+mortality is a per-step death probability `m*dt`, deliberately the
+ONLY death channel (no separate starvation mechanic, so there's exactly
+one mortality term to correspond to the ODE's `m*H`/`m*P`). Energy
+gates reproduction: an individual crossing `reproThreshold` produces
+one offspring, inheriting the parent's trait with Gaussian mutation
+(reusing the shared `gaussian()` helper, now factored into
+`core/rng.ts` and used by both this lab and the colored-noise lab).
+
+**Deriving the threshold/share calibration, not guessing it**: for the
+discrete threshold-crossing reproduction process to track the ODE's
+per-capita growth rate in expectation, `reproThreshold *
+offspringEnergyShare` must equal 1 (derived via a renewal-process
+argument: an individual's energy climbs by `reproThreshold * share`
+between successive births at rate `g`, giving a reproduction rate of
+`g / (reproThreshold * share)`, which equals `g` -- matching the ODE's
+intended per-capita rate exactly -- only when the product is 1).
+
+**What actually happened when this was run, which is the real finding
+of this lab**: the first full run (K designed for an ODE equilibrium of
+H*=40, P*=66.9, both verified as a genuine stable fixed point) collapsed
+to extinction within ~10 time units, consistently across seeds. Before
+assuming a demographic-noise explanation, this was checked directly:
+a 10x-larger-population version (H*=400, P*=669, freshly designed via
+the predator's own equilibrium equation
+`a2*H/(1+a2*h2*H) = m2/e2`, not naively rescaled -- naive rescaling of
+Holling parameters was tried first and found NOT to preserve the
+dynamics, since the functional response's saturation point is an
+absolute, not relative, scale) showed the *same* qualitative decline
+pattern, ruling out pure small-population demographic noise. A 10x
+smaller timestep produced a near-identical trajectory, ruling out
+discretization error. What remained was checked directly and confirmed:
+**the population's mean herbivore attack-rate trait was measured
+evolving from 0.001 to over 0.013 -- a 13x rise -- over the course of
+one run**, because higher-foraging individuals gain energy faster,
+reproduce more, and pass on a mutated (often higher) trait, with no
+counterbalancing cost modeled for a high attack rate. This is genuine
+selection -- an uncapped directional-selection arms race, the kind of
+effect real **eco-evolutionary dynamics** research studies (rapid,
+heritable trait change feeding back on ecological population dynamics
+on the same timescale) -- not a bug in the calibration. The decisive
+control test confirms it: with mutation and initial trait variance
+both disabled (every individual a clone of the base rate), the same
+system stays bounded near the ODE's predicted order of magnitude for
+the same run length, rather than collapsing.
+
+This matters beyond this lab specifically: it's a concrete,
+measured demonstration that giving organisms real heritable variance
+(exactly what was asked for, several turns earlier in this project's
+design discussion, as groundwork for NPCs eventually needing genuinely
+fuzzy, non-uniform categories to learn) has real, substantial,
+non-decorative consequences for a population's dynamics -- variance
+isn't just there for later; it's already doing causal work.
+
+**Verification**: `src/ecology/odeTarget.test.ts` (4 tests: logistic
+reduction, non-negativity, initial-state inclusion, the paradox-of-
+enrichment amplitude-growth check), `src/ecology/individualModel.test.ts`
+(4 tests: determinism, non-negativity, the no-mutation control staying
+bounded near the ODE scale over 6000 steps, and the with-mutation
+attack-rate-evolution measurement). `tsc --noEmit` clean, full repo
+suite passing (709/709: 701 before this entry, 8 new), `vite build`
+clean.
+
+**What this does and doesn't establish**: it establishes that the
+mass-action IBM-to-ODE calibration methodology works correctly in the
+absence of evolution (the control case), and that introducing real
+heritable variance produces real, measurable, mechanistically
+understood evolutionary dynamics rather than an inscrutable mismatch.
+It does NOT yet establish a *stable* predator-prey-herbivore system
+with heritable variance that persists rather than running to one
+species' extinction -- that would need a cost or trade-off on the
+evolving trait (e.g., a higher attack rate increasing vulnerability or
+metabolic cost, so selection has a counterforce) rather than the
+current frictionless arms race, and is the natural next step, not
+assumed to be easy. Spatial structure (movement, foraging, landscape-
+of-fear predator avoidance, patch-use) and the polythetic/fuzzy-category
+trait-distribution design goal (real within-species variance plus real
+between-lineage overlap, for NPC categorization to have something
+genuine to struggle with) both remain unbuilt, explicitly deferred,
+not forgotten.

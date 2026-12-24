@@ -1,4 +1,4 @@
-import { createRng, type Seed } from "../core/rng";
+import { createRng, gaussian, type Seed } from "../core/rng";
 import { ifft } from "./fft";
 
 /**
@@ -82,16 +82,4 @@ export function generateColoredNoise(seed: Seed, length: number, beta: number): 
     throw new Error("generateColoredNoise: generated signal has zero variance");
   }
   return Float64Array.from(centered, (v) => v / stdev);
-}
-
-/** Box-Muller transform, built on the project's own seeded [0,1) RNG
- * stream -- no existing Gaussian sampler was found anywhere in this
- * repo (checked), so this is new. Guards against next() returning
- * exactly 0 (log(0) is -Infinity), which mulberry32 can produce. */
-function gaussian(rng: { next(): number }): number {
-  let u = 0;
-  let v = 0;
-  while (u === 0) u = rng.next();
-  while (v === 0) v = rng.next();
-  return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
 }
