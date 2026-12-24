@@ -8208,3 +8208,131 @@ insufficient alone. Whether to pursue that, or to treat the controlled
 fixture's demonstrated mechanism as sufficient proof of concept and
 move on to a different part of the project, is the user's call to make
 next, not assumed here.
+
+## A pattern-recognition-reward environment lab (new `src/environment/`), and an honestly-revised hypothesis
+
+This is a direct architectural pivot away from the particle-physics
+bridging work above. That work (base-pairing, chain bonds, templated
+replication, the backbone/base-pairing split) was built on the
+assumption that structure useful for cognition/language could emerge
+bottom-up from literal particle simulation. It never produced spontaneous
+template matches across any tested seed, and scaling particle count to
+get more matches broke energy conservation outright. Rather than
+pushing further on that path, the project is now testing a different
+one directly: positing, from scholarship, the *statistical shape* an
+environment needs in order to reward pattern recognition, implemented
+as a tunable, procedurally-seedable *generative function* rather than a
+single fixed environment -- with a cheap, fast validator checking
+whether a given world's rolled parameters actually land in the
+rewarding band. This lab is the first concrete test of that approach,
+kept deliberately separate from (and not wired into) any of the
+existing physics/chemistry/biology labs.
+
+**What was built**: three small, independently-verified modules.
+
+- `src/environment/fft.ts` -- a from-scratch radix-2 Cooley-Tukey
+  FFT/IFFT (no FFT existed anywhere in this repo -- checked). Verified
+  directly, not just trusted: a pure sinusoid's energy concentrates at
+  the correct bin (and its mirror), and FFT followed by IFFT
+  reconstructs an arbitrary signal to floating-point precision
+  (max error ~5.5e-17 on a 16-sample check).
+- `src/environment/coloredNoise.ts` -- `generateColoredNoise(seed,
+  length, beta)` produces tunable 1/f^beta noise via spectral
+  synthesis: construct a frequency-domain spectrum with magnitude
+  falling off as 1/k^(beta/2) and random phase (Hermitian-symmetric,
+  so the inverse FFT is real), then inverse-FFT. beta=0 is white noise;
+  increasing beta makes the signal smoother/more autocorrelated. Output
+  is normalized to zero mean, unit variance so signals at different
+  beta are comparable in *shape*, not raw amplitude. Verified directly:
+  lag-1 autocorrelation averaged over 5 seeds increases monotonically
+  from ~0.002 at beta=0 to ~0.9996 at beta=3 -- the generator produces
+  the spectral shape it claims to, not assumed from the construction.
+- `src/environment/patternReward.ts` -- `measurePatternReward(signal,
+  {horizon, window})` compares two prediction strategies for the
+  sign of the signal `horizon` steps ahead: "reactive" (persistence --
+  predict same sign as the single most recent value, a fixed reflex
+  with no memory) versus "sophisticated" (predict from the sign of a
+  trailing `window`-sample average, using more history). Both are
+  scored over exactly the same set of prediction points so the
+  differential isn't confounded by sample-range mismatch.
+
+**A real, reported dead end before the design that worked**: the first
+thing tried was ONE-STEP-AHEAD prediction (horizon=1). Measured, not
+assumed: the "sophisticated" windowed-average strategy was *worse* than
+reactive persistence across nearly the entire beta range tested (e.g.
+at window=8, beta=1: reactive 0.782 vs sophisticated 0.752). The reason,
+understood only after seeing the result: a trailing average necessarily
+lags the current value, and for one-step-ahead prediction on an
+autocorrelated process the most recent value is already close to the
+best available predictor -- this matches a well-known fact in real
+forecasting practice (naive/persistence forecasts are a notoriously
+hard baseline to beat at short horizons). This was not a bug in the
+arithmetic; it was the wrong task for testing whether sophistication
+pays off, and is reported here rather than quietly discarded.
+
+**What was tried next, and what it found**: MULTI-STEP-AHEAD prediction
+(horizon > 1), where persistence is known to degrade faster than a
+trend-based estimate as the horizon grows. At horizon=10, window=16,
+length=2048, averaged over 60 seeds per beta value with standard
+errors:
+
+| beta | mean differential (sophisticated − reactive) | SE from zero |
+|------|------------------------------------------------|--------------|
+| 0.00 | −0.0019 | −0.9 |
+| 0.25 | +0.0045 | 2.2 |
+| 0.50 | +0.0129 | 6.9 |
+| 0.75 | +0.0185 | 9.0 |
+| 1.00 | +0.0154 | 7.2 |
+| 1.25 | +0.0056 | 2.6 |
+| 1.50 | −0.0061 | −2.9 |
+| 2.00 | −0.0176 | −10.9 |
+| 2.50 | −0.0170 | −14.0 |
+| 3.00 | −0.0128 | −12.7 |
+
+This is a genuine, statistically solid, non-monotonic finding: near-zero
+at beta=0 (no structure to find), a real positive peak (up to 9 standard
+errors from zero) around beta=0.75, crossing back through zero near
+beta~1.3, and significantly *negative* -- not just flat -- from beta=2
+upward (the trailing average actively lags and hurts once the signal is
+smooth enough that reactive persistence alone is already highly
+accurate). This qualitatively matches the predicted "edge of chaos"
+shape (pattern recognition pays off in an intermediate band, not at
+either extreme), but the shape found is **asymmetric**: the positive
+band is front-loaded toward lower beta, not a symmetric peak centered
+in the middle of the tested range, and the high-beta tail is a real
+cost, not a plateau back to zero. That asymmetry is reported as found,
+not smoothed into a tidier-looking curve.
+
+**Verification**: `src/environment/fft.test.ts` (4 tests: sinusoid bin
+concentration, roundtrip reconstruction to float precision, rejects
+non-power-of-2 length, rejects mismatched array lengths),
+`coloredNoise.test.ts` (6 tests: determinism, distinctness across
+seeds, zero-mean/unit-variance normalization at several beta values,
+length/beta validation, and the monotonic-autocorrelation claim above),
+`patternReward.test.ts` (3 tests: an exact hand-checkable result on a
+controlled period-2 fixture where reactive accuracy is provably 1.0 and
+sophisticated accuracy is provably 8/17; a too-short-signal rejection;
+and a reduced-seed-count regression check of the qualitative shape
+above -- near-zero at beta=0, positive at beta=0.75, negative at
+beta=2.5, with margins well clear of observed seed-to-seed noise).
+`tsc --noEmit` clean, full repo suite 701/701 (688 before this entry,
+13 new), `vite build` clean.
+
+**What this does and doesn't establish**: it establishes that a
+scholarship-grounded, parametrized, procedurally-seedable generative
+process (tunable colored noise) can produce an environment where a
+*simple* notion of pattern recognition demonstrably pays off over pure
+reflex, in a reproducible, measurable, non-hand-tuned way -- and that
+this can be checked cheaply (a sweep like the one above runs in well
+under a second) rather than requiring the kind of expensive, often-null
+search that characterized the particle-physics path. It does NOT yet
+establish that this particular mechanism (colored-noise environmental
+signal + windowed-average predictor) is the right one to wire into
+entity/biology reverse-engineering, nor has anything here been
+connected to the rest of the pipeline. The other scholarship-grounded
+candidates discussed but not yet built -- patch-use/optimal-foraging
+models for resource patchiness specifically, evolutionary game theory /
+Lewis signaling games for social-pressure-driven pattern recognition,
+and Kirby-style iterated learning for language-specific structure --
+remain unbuilt. Which of these (if any) to build next, and whether/how
+to connect this lab to an actual entity-type taxonomy, is open.
