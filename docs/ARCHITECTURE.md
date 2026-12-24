@@ -7775,3 +7775,75 @@ claim this increment makes or should be read as supporting. Which
 existing lab(s) "molecular" and "cellular" concretely mean, and how a
 formed molecule's data should actually flow into either, remains an
 open, unresolved design question for a future increment.
+
+## Base-pairing specificity in the particle lab: kind-gated bonding as a first step toward "RNA function"
+
+Direct continuation of the charged-particle increment above, per the
+user's explicit sequencing instruction: "I think we need the rna
+function first before we get cells with rna function." This increment
+does not implement replication, strands, or anything resembling actual
+RNA chemistry. It implements exactly one prerequisite ingredient:
+**bonding that depends on which kind of particle you are, not just on
+charge sign** -- a loose analogy to how real base pairing (A-U, G-C)
+is selective in a way plain electrostatic attraction is not.
+
+**What was added**: `Particle.kind?: number` (optional, 0-3; absent on
+every existing particle type so `createSimulation` and
+`createChargedSimulation` are completely unaffected) and
+`COMPLEMENT = [1, 0, 3, 2] as const` -- an explicitly invented,
+simplified stand-in for Watson-Crick pairing (two complementary pairs:
+0 pairs only with 1, 2 pairs only with 3), not a model of real
+nucleotide chemistry. `findBonds` gained one new gate, checked before
+the existing charge-sign/bound-energy logic: if both particles have a
+`kind`, bonding additionally requires `COMPLEMENT[a.kind] === b.kind`.
+The gate only engages when BOTH sides have a kind, so it is inert for
+every pre-existing simulation type.
+
+`createBasePairingSimulation(seed, particlesCount=40)` is new: reuses
+`createChargedSimulation`'s exact scatter/physics/rest-start approach,
+assigns `kind = i % 4` round-robin (requires a multiple of 4, 4-200,
+else throws `RangeError`), and derives `charge` from `kind` (kinds 0
+and 2 -> +1, kinds 1 and 3 -> -1). This charge derivation was chosen
+specifically so charge sign alone cannot explain pairing specificity:
+(kind 0, kind 1) is both complementary and oppositely charged, but
+(kind 0, kind 3) is ALSO oppositely charged despite NOT being
+complementary. Any test proving the kind gate matters has to show a
+case exactly like the second one failing to bond.
+
+**Verification**: 10 new tests added to `src/physics/index.test.ts`
+(31 total in that file, up from 21). Cover: `createBasePairingSimulation`
+determinism, exactly-equal kind distribution (10 of each kind at
+count=40), the charge-from-kind derivation actually producing the
+"oppositely charged but non-complementary" case described above (not
+just claimed in a comment), particle-count validation (multiple of 4,
+bounds), and momentum/bounded-energy-drift conservation across three
+seeds at the same `COULOMB_CONSTANT` as the charged-particle lab.
+Direct, controlled two-particle fixtures are the core of the proof:
+a complementary pair (kind 0 + kind 1) bonds under conditions
+(separation, relative speed) that are held IDENTICAL for a
+non-complementary, oppositely-charged pair (kind 0 + kind 3), which
+does NOT bond -- isolating the kind gate, not charge, as the cause.
+Also checked: two same-charge, non-complementary kinds don't bond
+(unsurprising, but confirms the gate doesn't accidentally allow
+same-sign bonding), and a kinded particle paired with a kindless one
+falls back to the pre-existing charge-only rule exactly as documented
+(bonds, since the gate is skipped when either side lacks a kind). The
+end-to-end test runs `createBasePairingSimulation` across 8 seeds for
+2000 ticks each (skipping the first 500 as the known at-rest
+transient, same convention as the charged-particle end-to-end test)
+and asserts every single bond `findBonds` ever returns is between
+complementary kinds -- confirmed against a non-trivial number of real
+bonds, not vacuously against an empty set. `tsc --noEmit` clean, full
+repo suite 662/662 (652 before this entry), `vite build` clean.
+
+**What this does NOT do yet**: no backbone/chain/strand concept exists
+-- a "molecule" is still just a connected component of pairwise bonds,
+with no limit on how many partners one particle can bond to
+simultaneously (real nucleotides in a strand bond to at most two
+neighbors in the backbone plus one base-pair partner). There is no
+templated replication: nothing here causes a strand to attract
+complementary free monomers along its length and then separate into
+two copies. Both are genuine open next steps toward the user's stated
+"RNA function" goal, not yet designed or committed to in any specific
+form. Which existing lab(s) "molecular" and "cellular" concretely mean
+remains unresolved, as stated in the prior entry.

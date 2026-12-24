@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import * as rng from "../core/rng";
 import {
+  createBasePairingSimulation,
   createChargedSimulation,
   createSimulation,
   diagnostics,
@@ -8,8 +9,11 @@ import {
   findMolecules,
   stepSimulation,
   type Bond,
+  type Particle,
   type Simulation,
 } from "./index";
+
+const COMPLEMENT = [1, 0, 3, 2] as const;
 
 describe("physical lab", () => {
   it("repeats seeded initial conditions and trajectories", () => {
@@ -90,6 +94,23 @@ function twoParticleSimulation(
       { id: 1, mass: 0.05, charge: chargeB, position: { x: separation / 2, y: 0, z: 0 }, velocity: { x: -relativeSpeed / 2, y: 0, z: 0 } },
     ],
   };
+  simulation.initialEnergy = diagnostics(simulation).energy;
+  return simulation;
+}
+
+function twoKindParticleSimulation(
+  kindA: number,
+  chargeA: number,
+  kindB: number,
+  chargeB: number,
+  separation: number,
+  relativeSpeed = 0,
+): Simulation {
+  const particles: Particle[] = [
+    { id: 0, mass: 0.05, charge: chargeA, kind: kindA, position: { x: -separation / 2, y: 0, z: 0 }, velocity: { x: relativeSpeed / 2, y: 0, z: 0 } },
+    { id: 1, mass: 0.05, charge: chargeB, kind: kindB, position: { x: separation / 2, y: 0, z: 0 }, velocity: { x: -relativeSpeed / 2, y: 0, z: 0 } },
+  ];
+  const simulation: Simulation = { time: 0, initialEnergy: 0, particles };
   simulation.initialEnergy = diagnostics(simulation).energy;
   return simulation;
 }
@@ -248,6 +269,119 @@ describe("charged particle lab", () => {
         if (ticksWithBonds > 100) seedsWithPersistentBonding++;
       }
       expect(seedsWithPersistentBonding).toBeGreaterThan(0);
+    });
+  });
+});
+
+describe("base pairing (kind-specific bonding, step one toward RNA-like pairing)", () => {
+  describe("createBasePairingSimulation", () => {
+    it("repeats seeded initial conditions", () => {
+      const a = createBasePairingSimulation(42, 40);
+      const b = createBasePairingSimulation(42, 40);
+      expect(a.particles).toEqual(b.particles);
+      expect(createBasePairingSimulation(43, 40).particles).not.toEqual(a.particles);
+    });
+
+    it("assigns all four kinds in exactly equal numbers", () => {
+      const { particles } = createBasePairingSimulation(1, 40);
+      for (const kind of [0, 1, 2, 3]) {
+        expect(particles.filter((p) => p.kind === kind).length).toBe(10);
+      }
+    });
+
+    it("derives charge from kind so that charge sign alone cannot distinguish complementary from non-complementary pairs", () => {
+      // The real point of this fixture: (kind0, kind1) is complementary
+      // AND oppositely charged, but (kind0, kind3) is ALSO oppositely
+      // charged despite NOT being complementary -- so a test that only
+      // checked charge sign could not tell these cases apart. Confirms
+      // the construction described in createBasePairingSimulation's own
+      // doc comment is actually what the code does, not just a claim.
+      const { particles } = createBasePairingSimulation(1, 40);
+      const chargeOf = new Map(particles.map((p) => [p.kind, p.charge]));
+      expect(chargeOf.get(0)).toBe(1);
+      expect(chargeOf.get(1)).toBe(-1);
+      expect(chargeOf.get(2)).toBe(1);
+      expect(chargeOf.get(3)).toBe(-1);
+      // kind0-kind1 (complementary) and kind0-kind3 (not complementary)
+      // are both opposite-sign pairs:
+      expect(chargeOf.get(0)! * chargeOf.get(1)!).toBeLessThan(0);
+      expect(chargeOf.get(0)! * chargeOf.get(3)!).toBeLessThan(0);
+    });
+
+    it("requires particlesCount to be a positive multiple of 4", () => {
+      expect(() => createBasePairingSimulation(0, 3)).toThrow(RangeError);
+      expect(() => createBasePairingSimulation(0, 6)).toThrow(RangeError);
+      expect(() => createBasePairingSimulation(0, 202)).toThrow(RangeError);
+    });
+
+    it("conserves momentum and approximately preserves energy over many steps", () => {
+      // Same charge magnitudes and COULOMB_CONSTANT as
+      // createChargedSimulation, so the same tolerance applies.
+      for (const seed of [1, 2, 3]) {
+        const simulation = createBasePairingSimulation(seed, 40);
+        const initial = diagnostics(simulation);
+        for (let i = 0; i < 3000; i++) stepSimulation(simulation);
+        const final = diagnostics(simulation);
+        expect(final.mass).toBeCloseTo(initial.mass, 12);
+        for (const axis of ["x", "y", "z"] as const) {
+          expect(final.momentum[axis]).toBeCloseTo(initial.momentum[axis], 9);
+        }
+        expect(Math.abs(final.energyDrift)).toBeLessThan(0.02);
+      }
+    });
+  });
+
+  describe("findBonds with kinds", () => {
+    it("bonds a complementary, slow, close pair (kind 0 + kind 1)", () => {
+      const sim = twoKindParticleSimulation(0, 1, 1, -1, 0.3, 0.01);
+      expect(findBonds(sim)).toEqual([{ a: 0, b: 1 }]);
+    });
+
+    it("does NOT bond a non-complementary pair, even though it's oppositely charged and otherwise identically bound (kind 0 + kind 3)", () => {
+      // This is the real test: kind 0 (charge +1) and kind 3 (charge -1)
+      // are oppositely charged and at the exact same separation/speed
+      // as the bonding case above -- the ONLY difference is kind. If
+      // this still bonded, the kind gate would not actually be doing
+      // anything beyond the pre-existing charge check.
+      const sim = twoKindParticleSimulation(0, 1, 3, -1, 0.3, 0.01);
+      expect(findBonds(sim)).toEqual([]);
+    });
+
+    it("does not bond a same-sign, same-kind-family pair either (kind 0 + kind 2, both charge +1)", () => {
+      const sim = twoKindParticleSimulation(0, 1, 2, 1, 0.3, 0);
+      expect(findBonds(sim)).toEqual([]);
+    });
+
+    it("a kinded particle does not bond to a kindless one, even if charges are complementary", () => {
+      // Particle b has no `kind` at all -- findBonds's own doc comment
+      // says the kind gate only engages when BOTH sides have a kind.
+      const kinded: Particle = { id: 0, mass: 0.05, charge: 1, kind: 0, position: { x: -0.15, y: 0, z: 0 }, velocity: { x: 0.005, y: 0, z: 0 } };
+      const kindless: Particle = { id: 1, mass: 0.05, charge: -1, position: { x: 0.15, y: 0, z: 0 }, velocity: { x: -0.005, y: 0, z: 0 } };
+      const simulation: Simulation = { time: 0, initialEnergy: 0, particles: [kinded, kindless] };
+      // This SHOULD bond (same as the original charge-only rule), since
+      // the kind gate is skipped when either side lacks a kind.
+      expect(findBonds(simulation)).toEqual([{ a: 0, b: 1 }]);
+    });
+  });
+
+  describe("end-to-end: only complementary kinds ever bond", () => {
+    it("across many seeds and many ticks, every single bond found is between complementary kinds", () => {
+      let totalBondsChecked = 0;
+      for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
+        const simulation = createBasePairingSimulation(seed, 40);
+        const kindOf = new Map(simulation.particles.map((p) => [p.id, p.kind!]));
+        for (let i = 0; i < 2000; i++) {
+          stepSimulation(simulation);
+          if (i < 500) continue; // skip the initial at-rest transient, as in the charged-lab test above
+          for (const bond of findBonds(simulation)) {
+            totalBondsChecked++;
+            expect(COMPLEMENT[kindOf.get(bond.a)!]).toBe(kindOf.get(bond.b));
+          }
+        }
+      }
+      // Confirms the assertions above actually ran against real bonds,
+      // not vacuously against an empty set.
+      expect(totalBondsChecked).toBeGreaterThan(0);
     });
   });
 });

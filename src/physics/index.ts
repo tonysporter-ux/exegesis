@@ -15,9 +15,32 @@ export interface Particle {
    * it always was. Nonzero for createChargedSimulation's particles,
    * where it drives real Coulomb-like attraction/repulsion. */
   charge: number;
+  /** Optional monomer "kind" (0-3), the first ingredient toward RNA-
+   * like templated pairing: unlike charge alone (which lets ANY
+   * oppositely-charged pair bond), a kind restricts bonding to its one
+   * specific COMPLEMENT -- real base-pairing is selective (A only
+   * with U, G only with C), not just "any opposite polarity will do".
+   * undefined for every existing particle (createSimulation,
+   * createChargedSimulation) so findBonds's original charge-only rule
+   * is completely unchanged for them -- the complementarity check
+   * below only engages when BOTH particles in a pair actually have a
+   * kind. See createBasePairingSimulation and COMPLEMENT. */
+  kind?: number;
   position: Vector3;
   velocity: Vector3;
 }
+
+/**
+ * COMPLEMENT[kind] is the one kind a given kind can bond with under
+ * findBonds's kind-aware rule -- an invented, simplified stand-in for
+ * Watson-Crick base pairing (A-U, G-C), not a model of real nucleotide
+ * chemistry. Two complementary pairs (0<->1, 2<->3), chosen only
+ * because that's the minimum needed to demonstrate real pairing
+ * SPECIFICITY (charge sign alone can't distinguish a 0-1 pair from a
+ * 0-3 pair; by construction below those two have the same charge-sign
+ * relationship, so only the kind check tells them apart -- verified
+ * directly in physics.test.ts, not assumed). */
+const COMPLEMENT = [1, 0, 3, 2] as const;
 
 export interface Simulation {
   particles: Particle[];
@@ -264,6 +287,58 @@ export function createChargedSimulation(seed: Seed, particlesCount = 40): Simula
   return simulation;
 }
 
+/**
+ * Base-pairing cloud — createChargedSimulation's physics (same
+ * rejection-sampled scatter, same rest start, same charge magnitudes,
+ * so nothing about the already-tuned/tested Coulomb numerics changes)
+ * plus a `kind` (0-3) per particle, assigned round-robin so all four
+ * kinds are equally represented. `particlesCount` must be a multiple
+ * of 4 so that balance is exact, not approximate.
+ *
+ * Charge is DERIVED from kind, not independent of it: kinds 0 and 2
+ * get charge +1, kinds 1 and 3 get charge -1. This is deliberately
+ * chosen so that charge sign alone is NOT enough to pick out
+ * complementary pairs: (0,1) and (2,3) are both complementary AND
+ * oppositely charged, but (0,3) and (2,1) are ALSO oppositely charged
+ * despite NOT being complementary -- meaning any specificity this
+ * simulation shows beyond plain charge attraction has to come from the
+ * `kind` gate in findBonds actually doing something, not from the
+ * charges happening to already sort kinds into exclusive pairs. This
+ * is checked directly in physics.test.ts, not just asserted here.
+ */
+export function createBasePairingSimulation(seed: Seed, particlesCount = 40): Simulation {
+  if (!Number.isInteger(particlesCount) || particlesCount < 4 || particlesCount > 200) {
+    throw new RangeError("particlesCount must be an integer from 4 to 200");
+  }
+  if (particlesCount % 4 !== 0) {
+    throw new RangeError("particlesCount must be a multiple of 4 so all four kinds balance exactly");
+  }
+  const rng = createRng(seed).child("base-pairing-lab");
+  const particles: Particle[] = [];
+  for (let i = 0; i < particlesCount; i++) {
+    let x: number;
+    let y: number;
+    let z: number;
+    do {
+      x = rng.next() * 2 - 1;
+      y = rng.next() * 2 - 1;
+      z = rng.next() * 2 - 1;
+    } while (x * x + y * y + z * z > 1);
+    const kind = i % 4;
+    particles.push({
+      id: i,
+      mass: 1 / particlesCount,
+      charge: kind === 0 || kind === 2 ? 1 : -1,
+      kind,
+      position: { x: x * 2.5, y: y * 2.5, z: z * 2.5 },
+      velocity: { x: 0, y: 0, z: 0 },
+    });
+  }
+  const simulation: Simulation = { particles, time: 0, initialEnergy: 0 };
+  simulation.initialEnergy = diagnostics(simulation).energy;
+  return simulation;
+}
+
 export interface Bond {
   /** Always the smaller of the two particle ids, by convention, so a
    * bond has one canonical representation regardless of discovery order. */
@@ -288,6 +363,16 @@ export interface Bond {
  * as bound might not on the next step if a third body perturbs it);
  * a persistent bond-breaking/forming model is a real open question
  * this function deliberately does not invent an answer to yet.
+ *
+ * When BOTH particles in a pair have a `kind` set, there's a second,
+ * independent gate on top of the physical one above: they must be
+ * COMPLEMENT's of each other (see that constant's own comment). This
+ * is deliberately not folded into the physical bound-energy check --
+ * it's a separate, not-purely-electrostatic selectivity rule, the same
+ * way real base-pairing is more than raw charge attraction. If either
+ * particle has no `kind` (every particle from createSimulation /
+ * createChargedSimulation), this gate is skipped entirely and bonding
+ * is exactly the original charge-only rule.
  */
 export function findBonds(simulation: Simulation): Bond[] {
   const bonds: Bond[] = [];
@@ -296,6 +381,7 @@ export function findBonds(simulation: Simulation): Bond[] {
     const a = particles[i]!;
     for (let j = i + 1; j < particles.length; j++) {
       const b = particles[j]!;
+      if (a.kind !== undefined && b.kind !== undefined && COMPLEMENT[a.kind] !== b.kind) continue;
       const chargeProduct = a.charge * b.charge;
       if (chargeProduct >= 0) continue; // not oppositely charged (or at least one is neutral)
       const dx = b.position.x - a.position.x;
