@@ -9,6 +9,12 @@ export interface Vector3 {
 export interface Particle {
   id: number;
   mass: number;
+  /** Dimensionless charge -- 0 for the original "physical lab" demo
+   * (createSimulation), so every particle there has zero electrostatic
+   * interaction with every other and the physics is byte-for-byte what
+   * it always was. Nonzero for createChargedSimulation's particles,
+   * where it drives real Coulomb-like attraction/repulsion. */
+  charge: number;
   position: Vector3;
   velocity: Vector3;
 }
@@ -25,6 +31,11 @@ export interface Diagnostics {
   kinetic: number;
   gravitational: number;
   contact: number;
+  /** Electrostatic potential energy, same sign convention as real
+   * Coulomb interaction: positive (repulsive) for like charges,
+   * negative (attractive) for opposite charges, zero when every charge
+   * is zero -- see ELECTROSTATIC comment below. */
+  electrostatic: number;
   energy: number;
   energyDrift: number;
 }
@@ -34,20 +45,55 @@ const GRAVITY = 1;
 const SOFTENING = 0.15;
 const CONTACT_DISTANCE = 0.25;
 const CONTACT_STIFFNESS = 4;
+/** Dimensionless Coulomb-law constant -- an invented, not physically
+ * derived, choice (this whole lab is explicitly a dimensionless
+ * prototype), kept as its own constant so it can be tuned
+ * independently of gravity rather than assumed equal to it (GRAVITY=1
+ * would NOT work here: checked empirically, it produces >15% energy
+ * drift at this fixed TIME_STEP/SOFTENING once two opposite charges
+ * pass close together, because Coulomb force grows much faster at
+ * short range than this simulation's fixed-step integrator can track
+ * accurately -- the same "close encounters... can require a smaller
+ * timestep" limitation this lab's own existing docs already admit for
+ * gravity, just hit sooner here since electrostatic attraction has no
+ * mass-product softening the way gravity natively does for light
+ * particles). 0.05 was chosen empirically (src/physics/index.test.ts
+ * checks it directly) as the largest value tested that keeps energy
+ * drift in the same few-percent band createSimulation's own tests
+ * already tolerate, while still producing genuine, observable bonding
+ * (see findBonds) rather than charges too weak to ever bind. */
+const COULOMB_CONSTANT = 0.05;
 
 function vector(): Vector3 {
   return { x: 0, y: 0, z: 0 };
 }
 
-/** Force and potential are evaluated pairwise using the same softened law. */
+/**
+ * Force and potential are evaluated pairwise using the same softened
+ * law gravity already used, extended with one more pairwise term:
+ * ELECTROSTATIC. Potential U_elec(r) = +COULOMB_CONSTANT * qa*qb /
+ * softened(r) -- positive (a repulsive well) when both charges share a
+ * sign, negative (an attractive well, the same shape as gravity's) when
+ * they're opposite, exactly zero whenever either charge is zero. The
+ * force term has the OPPOSITE sign relationship to gravity's `factor`
+ * (which is always positive/attractive): `coulombFactor` is NEGATIVE
+ * for same-sign charges, so it SUBTRACTS from the combined attractive
+ * `factor`, pushing the pair apart; it's POSITIVE for opposite charges,
+ * adding to `factor` the same way gravity's attraction does. When every
+ * charge is 0 (the original createSimulation demo), chargeProduct is 0
+ * for every pair, so this term is exactly 0 and every number this
+ * function returns is bit-for-bit what it always was.
+ */
 function interactions(particles: readonly Particle[]): {
   accelerations: Vector3[];
   gravitational: number;
   contact: number;
+  electrostatic: number;
 } {
   const accelerations = particles.map(() => vector());
   let gravitational = 0;
   let contact = 0;
+  let electrostatic = 0;
   for (let i = 0; i < particles.length; i++) {
     const a = particles[i]!;
     const aa = accelerations[i]!;
@@ -61,8 +107,11 @@ function interactions(particles: readonly Particle[]): {
       const r = Math.sqrt(r2);
       const softened = Math.sqrt(r2 + SOFTENING * SOFTENING);
       const massProduct = a.mass * b.mass;
+      const chargeProduct = a.charge * b.charge;
       gravitational -= GRAVITY * massProduct / softened;
-      let factor = GRAVITY * massProduct / (softened * softened * softened);
+      electrostatic += COULOMB_CONSTANT * chargeProduct / softened;
+      const coulombFactor = -COULOMB_CONSTANT * chargeProduct / (softened * softened * softened);
+      let factor = GRAVITY * massProduct / (softened * softened * softened) + coulombFactor;
       if (r < CONTACT_DISTANCE) {
         const overlap = CONTACT_DISTANCE - r;
         contact += 0.5 * CONTACT_STIFFNESS * massProduct * overlap * overlap;
@@ -79,7 +128,7 @@ function interactions(particles: readonly Particle[]): {
       ab.z -= fz / b.mass;
     }
   }
-  return { accelerations, gravitational, contact };
+  return { accelerations, gravitational, contact, electrostatic };
 }
 
 export function createSimulation(seed: Seed, particlesPerCloud = 40): Simulation {
@@ -102,6 +151,7 @@ export function createSimulation(seed: Seed, particlesPerCloud = 40): Simulation
       particles.push({
         id: particles.length,
         mass: 1 / particlesPerCloud,
+        charge: 0,
         position: { x: side * 3 + x * 1.3, y: y * 1.3, z: z * 1.3 },
         velocity: { x: -side * 0.45, y: 0, z: 0 },
       });
@@ -146,11 +196,163 @@ export function diagnostics(simulation: Simulation): Diagnostics {
     momentum.z += particle.mass * v.z;
     kinetic += 0.5 * particle.mass * (v.x * v.x + v.y * v.y + v.z * v.z);
   }
-  const { gravitational, contact } = interactions(simulation.particles);
-  const energy = kinetic + gravitational + contact;
+  const { gravitational, contact, electrostatic } = interactions(simulation.particles);
+  const energy = kinetic + gravitational + contact + electrostatic;
   return {
-    mass, momentum, kinetic, gravitational, contact, energy,
+    mass, momentum, kinetic, gravitational, contact, electrostatic, energy,
     energyDrift: simulation.initialEnergy === 0 ? energy - simulation.initialEnergy
       : (energy - simulation.initialEnergy) / Math.abs(simulation.initialEnergy),
   };
+}
+
+/**
+ * Charged cloud — the particle-lab-as-charges variant: particlesCount
+ * particles scattered in one bounded region (same rejection-sampling
+ * approach createSimulation already uses), equal numbers of +1/-1
+ * charge (net neutral overall -- an invented but physically sane
+ * starting convention, not derived), uniform mass summing to 1, and
+ * ZERO initial velocity. Starting at rest (rather than inventing some
+ * initial-speed scale) is deliberate: it needs no tuned velocity
+ * constant to "happen to" leave room for binding, and it still
+ * demonstrates the real physics this is for -- opposite charges
+ * accelerate toward each other under Coulomb attraction alone and can
+ * settle into genuinely bound pairs (see findBonds), while like
+ * charges are pushed apart. requires an even particlesCount so the
+ * charge count balances exactly; this is checked, not silently
+ * rounded.
+ *
+ * One honest caveat this starting condition creates: at tick 0 (and
+ * for a few ticks after), every particle's velocity is still 0 or
+ * near 0, so findBonds's specific-energy check reads as "bound" for
+ * essentially every nearby opposite-charge pair regardless of how
+ * close they really are -- relative KE can't be negative, so a
+ * resting pair's specific energy is just its (always-negative, for
+ * opposite charges) potential. This is correctly computed, not a bug,
+ * but it isn't a dynamically meaningful bond yet -- it reflects the
+ * starting layout, not anything the physics has actually decided.
+ * Real, dynamically-earned bonds are the ones that persist (or
+ * re-form) once the system has evolved past this initial transient.
+ */
+export function createChargedSimulation(seed: Seed, particlesCount = 40): Simulation {
+  if (!Number.isInteger(particlesCount) || particlesCount < 2 || particlesCount > 200) {
+    throw new RangeError("particlesCount must be an integer from 2 to 200");
+  }
+  if (particlesCount % 2 !== 0) {
+    throw new RangeError("particlesCount must be even so the +1/-1 charges balance exactly");
+  }
+  const rng = createRng(seed).child("charged-lab");
+  const particles: Particle[] = [];
+  for (let i = 0; i < particlesCount; i++) {
+    let x: number;
+    let y: number;
+    let z: number;
+    do {
+      x = rng.next() * 2 - 1;
+      y = rng.next() * 2 - 1;
+      z = rng.next() * 2 - 1;
+    } while (x * x + y * y + z * z > 1);
+    particles.push({
+      id: i,
+      mass: 1 / particlesCount,
+      charge: i % 2 === 0 ? 1 : -1,
+      position: { x: x * 2.5, y: y * 2.5, z: z * 2.5 },
+      velocity: { x: 0, y: 0, z: 0 },
+    });
+  }
+  const simulation: Simulation = { particles, time: 0, initialEnergy: 0 };
+  simulation.initialEnergy = diagnostics(simulation).energy;
+  return simulation;
+}
+
+export interface Bond {
+  /** Always the smaller of the two particle ids, by convention, so a
+   * bond has one canonical representation regardless of discovery order. */
+  readonly a: number;
+  readonly b: number;
+}
+
+/**
+ * A pair bonds when they're oppositely charged (same-sign pairs are
+ * never bound -- pure repulsion can't produce a negative specific
+ * energy, checked directly rather than assumed, see
+ * physics.test.ts) AND genuinely gravitationally+electrostatically
+ * bound: two-body specific energy (relative kinetic energy plus the
+ * pair's own potential, the same "is this pair bound" convention
+ * gravity/index.ts's Gravitational Well lab already uses for its own
+ * `bound` diagnostic -- reused here, not reinvented with a different
+ * threshold) is negative. This is a real physical criterion, not an
+ * arbitrary distance cutoff: a close but fast-moving (unbound,
+ * flyby) pair does NOT bond, and a slower-moving pair at moderate
+ * range can. Recomputed fresh from the current state every call --
+ * nothing here is persistent/hysteretic (a pair that currently reads
+ * as bound might not on the next step if a third body perturbs it);
+ * a persistent bond-breaking/forming model is a real open question
+ * this function deliberately does not invent an answer to yet.
+ */
+export function findBonds(simulation: Simulation): Bond[] {
+  const bonds: Bond[] = [];
+  const { particles } = simulation;
+  for (let i = 0; i < particles.length; i++) {
+    const a = particles[i]!;
+    for (let j = i + 1; j < particles.length; j++) {
+      const b = particles[j]!;
+      const chargeProduct = a.charge * b.charge;
+      if (chargeProduct >= 0) continue; // not oppositely charged (or at least one is neutral)
+      const dx = b.position.x - a.position.x;
+      const dy = b.position.y - a.position.y;
+      const dz = b.position.z - a.position.z;
+      const softened = Math.sqrt(dx * dx + dy * dy + dz * dz + SOFTENING * SOFTENING);
+      const dvx = b.velocity.x - a.velocity.x;
+      const dvy = b.velocity.y - a.velocity.y;
+      const dvz = b.velocity.z - a.velocity.z;
+      const relativeSpeed2 = dvx * dvx + dvy * dvy + dvz * dvz;
+      const specificEnergy = 0.5 * relativeSpeed2
+        + (GRAVITY * a.mass * b.mass + COULOMB_CONSTANT * chargeProduct) / softened;
+      if (specificEnergy < 0) bonds.push({ a: a.id, b: b.id });
+    }
+  }
+  return bonds;
+}
+
+export interface Molecule {
+  /** Sorted ascending particle ids. Always length >= 2 -- a lone,
+   * unbonded particle (a "free ion") is not a molecule and does not
+   * appear in findMolecules's result at all. */
+  readonly members: readonly number[];
+}
+
+/** Connected components of the current bond graph -- the same
+ * "assembly from bonds" concept Matrix Chemistry 001 already uses
+ * (src/matrix/model.ts), computed here from a real bound-state
+ * criterion (findBonds) instead of that lab's own probabilistic
+ * affinity-roll bonds. Recomputed fresh from `bonds`, same
+ * non-persistent caveat as findBonds itself. */
+export function findMolecules(bonds: readonly Bond[]): Molecule[] {
+  const neighbors = new Map<number, number[]>();
+  for (const bond of bonds) {
+    if (!neighbors.has(bond.a)) neighbors.set(bond.a, []);
+    if (!neighbors.has(bond.b)) neighbors.set(bond.b, []);
+    neighbors.get(bond.a)!.push(bond.b);
+    neighbors.get(bond.b)!.push(bond.a);
+  }
+  const visited = new Set<number>();
+  const molecules: Molecule[] = [];
+  for (const start of neighbors.keys()) {
+    if (visited.has(start)) continue;
+    const members: number[] = [];
+    const stack = [start];
+    visited.add(start);
+    while (stack.length > 0) {
+      const current = stack.pop()!;
+      members.push(current);
+      for (const next of neighbors.get(current) ?? []) {
+        if (!visited.has(next)) {
+          visited.add(next);
+          stack.push(next);
+        }
+      }
+    }
+    molecules.push({ members: members.sort((x, y) => x - y) });
+  }
+  return molecules;
 }

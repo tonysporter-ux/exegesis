@@ -7661,3 +7661,117 @@ real, running, multi-tick, multi-planet world whose biology tracks its
 actual chemistry history" -- turning that into something a person
 (or NPC) could actually inhabit is the next real design decision, not
 yet made.
+
+## Charged particles in the particle lab: real Coulomb physics, bonding, and molecules
+
+New direction, separate from the cosmos/biology bridging work above:
+the user wants the particle lab (`src/physics/index.ts` + `cloud.ts`,
+confirmed as "the particle lab" by this doc's own earlier mention of
+it) extended to simulate charged particles that "naturally combine to
+form molecules," as a first step toward eventually bridging into
+existing molecular- and cellular-scale labs (Matrix Chemistry 001,
+Protocell Lab, Geometric Chemistry -- which exact labs are the
+bridge targets is still an open question the user hasn't settled yet;
+this increment deliberately stays scoped to getting real charged-
+particle physics and real, honestly-verified molecule formation working
+first, not to picking or building that bridge).
+
+**What was added, as a strict extension of the existing module** (every
+existing test for the original gravity-only "physical lab" demo still
+passes completely unchanged -- confirmed, not assumed, since `charge`
+defaults to 0 for every `createSimulation` particle and the new
+electrostatic terms algebraically vanish whenever every charge is 0):
+
+- `Particle.charge` and `Diagnostics.electrostatic` (new fields).
+- A real Coulomb-law pairwise term in `interactions()`: potential
+  `+COULOMB_CONSTANT * qa*qb / softened(r)` (positive/repulsive for
+  like charges, negative/attractive for opposite, using the exact same
+  softened-distance law gravity already uses rather than inventing a
+  second one), with the force term's sign built to be the mirror image
+  of gravity's (always-attractive) one.
+- `COULOMB_CONSTANT = 0.05` -- NOT assumed equal to `GRAVITY = 1`.
+  Checked empirically (not guessed) that `GRAVITY`'s own magnitude
+  produces >15% energy drift once two opposite charges pass close
+  together, because unlike gravity (where light masses keep forces
+  small), Coulomb attraction between unit charges can grow large at
+  short range with nothing to damp it, and this lab's fixed
+  `TIME_STEP`/`SOFTENING` loses accuracy under rapidly-changing forces
+  within one step -- the same "close encounters... can require a
+  smaller timestep" limitation this lab's own existing docs already
+  admit for gravity, just reached sooner here. 0.05 was the largest
+  value tested (0.05 / 0.1 / 0.2 compared directly) that keeps drift in
+  the same few-percent band the original gravity-only test already
+  tolerates, while still producing real, observable bonding (see
+  below) -- not a default, a measured choice.
+- `createChargedSimulation(seed, particlesCount)`: a new, separate
+  generator (the original `createSimulation`'s two-cloud demo is
+  untouched) -- particles scattered in one bounded region (same
+  rejection-sampling approach), an exactly balanced number of +1/-1
+  charges (net neutral, checked not assumed), uniform mass summing to
+  1, and deliberately ZERO initial velocity (no invented velocity
+  scale needed; starting at rest and letting Coulomb attraction alone
+  pull opposite charges together is both the simplest honest choice
+  and literally the behavior being demonstrated).
+- `findBonds(simulation)`: a pair bonds when oppositely charged AND
+  genuinely bound by two-body specific energy (`0.5 * relative speed^2
+  + potential < 0`) -- the SAME "is this pair bound" convention
+  `gravity/index.ts`'s Gravitational Well lab already uses for its own
+  `bound` diagnostic, reused rather than reinvented with a different
+  threshold. This is a real physical criterion, not a distance cutoff:
+  a close but fast-moving (unbound, flyby) pair does not bond; a
+  slower pair at moderate range can. Same-sign pairs can never bond --
+  checked directly in tests, not just assumed, since pure repulsion
+  algebraically cannot produce a negative specific energy.
+- `findMolecules(bonds)`: connected components of the current bond
+  graph -- the same "assembly from bonds" concept Matrix Chemistry 001
+  (`src/matrix/model.ts`) already uses, computed here from a real
+  bound-state criterion instead of that lab's own probabilistic
+  affinity-roll bonds. An unbonded particle ("free ion") never appears
+  in any returned molecule.
+- **Honest, stated caveat**: at tick 0 and for a few ticks after,
+  `findBonds` reads nearly every nearby opposite-charge pair as
+  "bound," because resting particles can't have negative relative
+  kinetic energy, so the check reduces to just "is the potential
+  negative" -- correctly computed, but not yet a dynamically meaningful
+  bond. Real bonds are the ones that persist (or re-form) once the
+  system has evolved past this initial transient. Both `findBonds` and
+  `createChargedSimulation`'s own doc comments say this plainly;
+  nothing hides it. Bonds/molecules are also explicitly NOT persistent
+  or hysteretic yet -- recomputed fresh from the current state on every
+  call. A real bond-formation/breaking model with memory is a genuine
+  open design question, not answered here.
+
+**Verification**: 16 new tests added to the existing
+`src/physics/index.test.ts` (21 total in that file, up from 5).
+Cover: `createChargedSimulation` determinism, exact charge balance,
+rest-start/mass-sum invariants, particle-count bounds (including
+oddness); momentum conservation and bounded energy drift across three
+seeds at the chosen `COULOMB_CONSTANT` (the actual justification for
+that constant, not just a comment); direct two-particle fixtures
+proving opposite charges accelerate together and like charges apart,
+and that a neutral pair feels zero electrostatic force/energy (gravity
+alone still pulls it together, since that pathway is unchanged);
+`findBonds` never bonding a same-sign pair however close/slow, bonding
+a slow close opposite-charge pair, NOT bonding a fast-moving
+opposite-charge flyby at the identical separation (the real
+discriminating test), and never bonding anything to a neutral
+particle; `findMolecules`'s connected-component grouping and empty
+cases; and the actual end-to-end empirical claim this feature exists
+to support -- across 8 seeds, real bonds (counted only after the
+initial at-rest transient) persist for a meaningful number of ticks in
+at least one seed, not merely type-checked machinery that never
+actually fires. `tsc --noEmit` clean, full repo suite 652/652 (636
+before this entry, with all 5 pre-existing physics tests passing
+completely unchanged), `vite build` clean.
+
+**What this does NOT do yet**: nothing wires `createChargedSimulation`
+into `cloud.ts`'s browser UI (which still only renders the original
+neutral two-cloud demo) or into any other lab. Bonds/molecules are not
+persistent, and there is no notion yet of a molecule having its own
+identity, composition, or behavior beyond "a connected set of particle
+ids" -- let alone anything resembling RNA-like self-replication, which
+the user named as a hoped-for eventual destination, not a near-term
+claim this increment makes or should be read as supporting. Which
+existing lab(s) "molecular" and "cellular" concretely mean, and how a
+formed molecule's data should actually flow into either, remains an
+open, unresolved design question for a future increment.
