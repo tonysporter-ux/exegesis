@@ -511,3 +511,137 @@ export function findChainBonds(simulation: Simulation, maxDegree = 2): Bond[] {
   }
   return kept;
 }
+
+/**
+ * Orders a molecule's member ids into a single walk from one endpoint
+ * to the other, given the bonds that connect them. Only defined for a
+ * simple path (exactly two degree-1 endpoints, every other member at
+ * degree 2, and the bond count exactly one less than the member
+ * count): with findChainBonds's maxDegree = 2 every molecule is
+ * guaranteed to be a path or a single cycle (see findChainBonds's own
+ * doc comment), and a cycle has no natural start or end, so it returns
+ * null there rather than picking an arbitrary one. Also null for any
+ * shape findChainBonds couldn't itself produce (a branch, or isolated
+ * members with no bonds among them at all) -- this is meant to be used
+ * on findChainBonds's own output, not arbitrary bond sets, and says so
+ * plainly rather than silently returning a meaningless order for them.
+ *
+ * The starting endpoint is chosen deterministically (the smaller-id
+ * endpoint), matching the rest of this module's "smaller id first"
+ * convention, so the same molecule always sequences the same way.
+ */
+export function sequenceStrand(
+  members: readonly number[],
+  bonds: readonly Bond[],
+): number[] | null {
+  const memberSet = new Set(members);
+  const neighbors = new Map<number, number[]>();
+  for (const m of members) neighbors.set(m, []);
+  for (const bond of bonds) {
+    if (!memberSet.has(bond.a) || !memberSet.has(bond.b)) continue;
+    neighbors.get(bond.a)!.push(bond.b);
+    neighbors.get(bond.b)!.push(bond.a);
+  }
+  const endpoints = members.filter((m) => (neighbors.get(m)?.length ?? 0) === 1);
+  const relevantBondCount = [...neighbors.values()].reduce((sum, ns) => sum + ns.length, 0) / 2;
+  if (endpoints.length !== 2 || relevantBondCount !== members.length - 1) return null;
+
+  const start = Math.min(...endpoints);
+  const sequence: number[] = [start];
+  const visited = new Set<number>([start]);
+  let current = start;
+  while (sequence.length < members.length) {
+    const next = (neighbors.get(current) ?? []).find((n) => !visited.has(n));
+    if (next === undefined) return null; // disconnected or malformed; shouldn't happen for a real path
+    sequence.push(next);
+    visited.add(next);
+    current = next;
+  }
+  return sequence;
+}
+
+export interface TemplateMatch {
+  /** Index into the strand's sequence this match is for. */
+  readonly position: number;
+  readonly templateParticleId: number;
+  /** The free (not part of any molecule in the given bonds) particle
+   * physically bound to the template particle at this position. */
+  readonly matchedParticleId: number;
+}
+
+/**
+ * The structural core of templated replication, built directly on top
+ * of the same physics as findBonds/findChainBonds -- nothing new is
+ * invented about what "bound" or "complementary" means. Given an
+ * ordered strand (from sequenceStrand) and the bond set it came from
+ * (used only to work out which particles are "free," i.e. not already
+ * part of ANY molecule), this finds, for each position along the
+ * strand, the best free particle of the complementary kind that is
+ * genuinely physically bound to it (the identical specificBondEnergy
+ * < 0 criterion findBonds itself uses, not a new or looser one).
+ *
+ * This does NOT yet perform replication -- it does not create bonds,
+ * spawn a new strand, or separate anything. It only answers "how much
+ * of this template is currently matched by nearby free monomers,"
+ * which is the measurable precondition any actual replication
+ * mechanism would need. Treat the ratio `matches.length / strand.length`
+ * as how "complete" a potential copy currently is.
+ *
+ * A free particle can match at most one position (a real monomer
+ * can't be simultaneously bound in two places), and a position gets at
+ * most one match (its single strongest candidate) -- resolved by the
+ * same greedy, strength-ranked-first approach findChainBonds already
+ * uses, for the same reason: simple and deterministic, not a claim of
+ * global optimality. A particle with no `kind` can't be templated
+ * (there is no COMPLEMENT for it) and is simply skipped.
+ */
+export function findTemplateMatches(
+  simulation: Simulation,
+  strand: readonly number[],
+  bonds: readonly Bond[],
+): TemplateMatch[] {
+  const byId = new Map(simulation.particles.map((p) => [p.id, p]));
+  const occupied = new Set<number>();
+  for (const bond of bonds) {
+    occupied.add(bond.a);
+    occupied.add(bond.b);
+  }
+  const free = simulation.particles.filter((p) => !occupied.has(p.id));
+
+  interface Candidate {
+    position: number;
+    templateParticle: Particle;
+    freeParticle: Particle;
+    strength: number;
+  }
+  const candidates: Candidate[] = [];
+  for (let position = 0; position < strand.length; position++) {
+    const templateParticle = byId.get(strand[position]!)!;
+    if (templateParticle.kind === undefined) continue;
+    const neededKind = COMPLEMENT[templateParticle.kind];
+    for (const freeParticle of free) {
+      if (freeParticle.kind !== neededKind) continue;
+      if (freeParticle.charge * templateParticle.charge >= 0) continue;
+      const energy = specificBondEnergy(templateParticle, freeParticle);
+      if (energy < 0) {
+        candidates.push({ position, templateParticle, freeParticle, strength: -energy });
+      }
+    }
+  }
+  candidates.sort((x, y) => y.strength - x.strength); // most bound first
+
+  const assignedPosition = new Set<number>();
+  const assignedParticle = new Set<number>();
+  const matches: TemplateMatch[] = [];
+  for (const c of candidates) {
+    if (assignedPosition.has(c.position) || assignedParticle.has(c.freeParticle.id)) continue;
+    assignedPosition.add(c.position);
+    assignedParticle.add(c.freeParticle.id);
+    matches.push({
+      position: c.position,
+      templateParticleId: c.templateParticle.id,
+      matchedParticleId: c.freeParticle.id,
+    });
+  }
+  return matches.sort((x, y) => x.position - y.position);
+}

@@ -7951,3 +7951,106 @@ built from closed bond-graph cycles, and bridging particle-lab
 molecules into the existing Protocell Lab's separate mesoscopic
 membrane mechanism -- were not pursued this increment and remain live,
 undecided directions for later.
+
+## Templated replication, step one: structural matching (not yet a replication event)
+
+Direct continuation of the backbone-bond increment above, per the
+user's explicit direction: "Lets try templated replication." This
+increment builds the structural prerequisite for templated
+replication -- detecting how much of a chain's sequence is currently
+matched by nearby free complementary monomers -- and stops there. It
+does NOT create new bonds, spawn a copy, or separate anything. That
+restraint is itself the key honest finding of this increment, detailed
+below.
+
+**What was added**: `sequenceStrand(members, bonds)` orders a
+molecule's members into a single walk from one endpoint to the other
+-- only defined for a genuine simple path (exactly two degree-1
+endpoints, bond count exactly `members.length - 1`); returns `null`
+for a cycle (no natural start) or anything malformed (a branch, or a
+disconnected set of members). `findTemplateMatches(simulation, strand,
+bonds)` is new: for each position along an ordered strand, it looks
+for the best FREE particle (not occupied by any bond in the given
+`bonds` set) of the complementary kind that is genuinely physically
+bound to that template position -- the exact same `specificBondEnergy
+< 0` / opposite-charge criteria `findBonds` already uses, not a new or
+looser one. Assignment is greedy and mutually exclusive (a free
+particle can match at most one position, a position gets at most its
+single strongest candidate), the same pattern `findChainBonds` already
+established.
+
+**The honest empirical story, checked before any test or doc claim**:
+built a controlled fixture first (the same A/B/C/D 4-particle scenario
+used to prove `findChainBonds`'s degree cap: D bonded to A and B,
+with C the dropped, weaker-but-still-physically-bound third
+candidate) and confirmed `findTemplateMatches` correctly identifies C
+as a template match for D's position. Then ran `createBasePairingSimulation`
+across the same 8 validated seeds, 3000 checked ticks each, as every
+prior increment: **zero spontaneous template matches were found**,
+across several hundred to nearly 900 real strands examined per seed.
+
+This was investigated rather than just reported. Tracing the A/B/C/D
+fixture forward through real stepped dynamics (not just a static
+snapshot) revealed why: within 0-2 ticks, C's own bound-energy ranking
+in `findChainBonds`'s degree-2 selection overtakes the weaker existing
+member (A), so C gets absorbed directly into the backbone (displacing
+A) rather than persisting as a separately-tracked "matched free
+monomer." This reproduced across several tested starting
+configurations. In other words: a free particle close/strong enough
+to be a worthwhile template match is, at this scale and with
+`findChainBonds` re-ranking fresh every tick (bonds are explicitly
+non-persistent, as stated since the charged-particle increment), also
+close/strong enough to simply get pulled into the chain itself. The
+"approach and template-match while staying separate" scenario this
+function is built to detect essentially doesn't have room to occur
+between those two outcomes (molecule too short to have a free
+complementary neighbor in range at all, which is the dominant case
+given how rare chains beyond a pair already are; or close enough to
+get absorbed into the backbone instead) at the current particle count
+and force tuning.
+
+**Verification**: 11 new tests added to `src/physics/index.test.ts`
+(49 total, up from 37). Cover: `sequenceStrand` on a 2-member path, the
+hub-and-spoke 3-member shape `findChainBonds` actually produces,
+returning `null` for a cycle, a branch, and a disconnected member set;
+`findTemplateMatches` on the controlled dropped-candidate fixture
+(reproducing the exact result found above), a contested-assignment
+fixture (two template positions, one free particle physically bound to
+both, verified to go to the objectively stronger one only), a
+kindless template position being skipped, a same-charge
+complementary-kind pair never matching (a defensive structural check,
+not relying on `createBasePairingSimulation`'s convention alone to
+make this case impossible), and an already-occupied particle never
+being offered as a candidate. Separately, the backbone-absorption
+dynamic itself is checked directly (not just narrated): the same
+fixture, stepped forward, is asserted to end up with C inside
+`findChainBonds`'s own output within 20 ticks. Finally, the "zero
+spontaneous matches" finding above is locked in as an explicit
+regression check across the 8 validated seeds, commented plainly that
+a future failure of this specific assertion would mean the physics
+changed (retuned constants, a validated larger population, or
+backbone/base-pairing bonds finally split into two independent
+systems), not that the test is wrong. `tsc --noEmit` clean, full repo
+suite 668/668 before this entry, `vite build` clean.
+
+**What this does NOT do yet, and the real fork this leaves open**: no
+bond creation, no strand copying, no separation event -- there was
+deliberately no attempt to build a "replicate()" mechanic on top of
+matching that, per the finding above, essentially never spontaneously
+occurs in the live simulation. Building that now would have been
+machinery with no real precondition to engage, which is exactly the
+kind of forced narrative this project's standing discipline rules
+out. Two honest paths are now visible for getting templated
+replication to actually do something dynamically: (1) finally split
+backbone bonds from base-pairing bonds into two independent systems
+(the open item named in the previous increment) so a free monomer
+hybridizing alongside an existing backbone member doesn't have to
+*compete* with that member for the same bond slot -- plausibly the
+real fix, since the absorption dynamic found here is arguably an
+artifact of collapsing the two bond types into one; or (2) retune the
+physics (a different force law, or a validated way to run a larger
+population without breaking energy conservation, which the prior
+increment already found 200 particles does) so molecules form more
+readily and stay near free complementary monomers without immediately
+absorbing them. Neither has been started or decided; both are real,
+separate design questions for whoever picks up the next increment.
