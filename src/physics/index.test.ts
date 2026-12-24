@@ -5,6 +5,7 @@ import {
   createChargedSimulation,
   createSimulation,
   diagnostics,
+  findBackboneBonds,
   findBonds,
   findChainBonds,
   findMolecules,
@@ -681,6 +682,178 @@ describe("templated replication building blocks", () => {
       }
       expect(totalStrandsChecked).toBeGreaterThan(0); // the check itself ran against real strands
       expect(totalMatchesFound).toBe(0); // the measured, current (and currently expected) finding
+    });
+  });
+});
+
+describe("findBackboneBonds (kind-agnostic, stateful backbone -- independent from base-pairing)", () => {
+  it("with no previous bonds, behaves like findChainBonds's own greedy strongest-first selection", () => {
+    const D = kindedParticle(3, 1, -1, 0);
+    const A = kindedParticle(0, 0, 1, 0.15);
+    const B = kindedParticle(1, 0, 1, -0.2);
+    const C = kindedParticle(2, 0, 1, 0.3);
+    const sim: Simulation = { time: 0, initialEnergy: 0, particles: [A, B, C, D] };
+    expect(findBackboneBonds(sim, [], 2)).toEqual(
+      expect.arrayContaining([{ a: 0, b: 3 }, { a: 1, b: 3 }]),
+    );
+    expect(findBackboneBonds(sim, [], 2).length).toBe(2);
+  });
+
+  it("is kind-agnostic: bonds an oppositely-charged pair even when their kinds are NOT complementary (where findBonds would refuse)", () => {
+    // kind 0 (+1) and kind 3 (-1): oppositely charged, but COMPLEMENT[0]
+    // is 1, not 3 -- findBonds's kind gate would reject this pair. A
+    // real polymer backbone doesn't care which base a monomer carries,
+    // so findBackboneBonds must not either.
+    const X = kindedParticle(0, 0, 1, 0);
+    const Y = kindedParticle(1, 3, -1, 0.15);
+    const sim: Simulation = { time: 0, initialEnergy: 0, particles: [X, Y] };
+    expect(findBonds(sim)).toEqual([]);
+    expect(findBackboneBonds(sim, [], 2)).toEqual([{ a: 0, b: 1 }]);
+  });
+
+  it("keeps an established bond across a step even though a new candidate now ranks higher, as long as the established bond is still physically bound", () => {
+    // The exact fixture used throughout this file to demonstrate the
+    // degree-cap: D bonded to A and B; C is farther/weaker at tick 0 but
+    // closes in on D as the system evolves. A stateless recomputation
+    // (findChainBonds) would swap C in as soon as it merely outranks A
+    // or B -- that re-ranking, not kind-gating, was the real mechanism
+    // behind the previous increment's "absorption" finding. Stickiness
+    // means A and B are kept here as long as they remain genuinely
+    // bound, regardless of C's current rank.
+    const D = kindedParticle(3, 1, -1, 0);
+    const A = kindedParticle(0, 0, 1, 0.15);
+    const B = kindedParticle(1, 0, 1, -0.2);
+    const C = kindedParticle(2, 0, 1, 0.3);
+    const sim: Simulation = { time: 0, initialEnergy: 0, particles: [A, B, C, D] };
+
+    let backbone = findBackboneBonds(sim, [], 2);
+    expect(backbone).toEqual(expect.arrayContaining([{ a: 0, b: 3 }, { a: 1, b: 3 }]));
+    stepSimulation(sim);
+    backbone = findBackboneBonds(sim, backbone, 2);
+    // Still A and B, NOT C, even one tick later -- this is the actual
+    // claim under test, not just "something is returned."
+    expect(backbone).toEqual(expect.arrayContaining([{ a: 0, b: 3 }, { a: 1, b: 3 }]));
+    expect(backbone.some((b) => b.a === C.id || b.b === C.id)).toBe(false);
+  });
+
+  it("releases a bond, and only then admits a new candidate into the freed slot, once the old bond genuinely stops being physically bound", () => {
+    // Direct continuation of the fixture above: by tick 2, A-D has
+    // actually become unbound (a real physical event, confirmed by
+    // specificBondEnergy, not an artifact of this function) -- only
+    // then does C take the freed slot.
+    const D = kindedParticle(3, 1, -1, 0);
+    const A = kindedParticle(0, 0, 1, 0.15);
+    const B = kindedParticle(1, 0, 1, -0.2);
+    const C = kindedParticle(2, 0, 1, 0.3);
+    const sim: Simulation = { time: 0, initialEnergy: 0, particles: [A, B, C, D] };
+
+    let backbone: Bond[] = [];
+    let cAdmittedAtTick = -1;
+    for (let i = 0; i < 5 && cAdmittedAtTick === -1; i++) {
+      backbone = findBackboneBonds(sim, backbone, 2);
+      if (backbone.some((b) => b.a === C.id || b.b === C.id)) cAdmittedAtTick = i;
+      stepSimulation(sim);
+    }
+    expect(cAdmittedAtTick).toBe(2); // measured directly, not assumed
+    // and once admitted, A is the one that was displaced (it had
+    // genuinely stopped being bound), not B:
+    expect(backbone.some((b) => b.a === A.id || b.b === A.id)).toBe(false);
+    expect(backbone.some((b) => b.a === B.id || b.b === B.id)).toBe(true);
+  });
+
+  it("rejects a non-positive or non-integer maxDegree", () => {
+    const sim = twoKindParticleSimulation(0, 1, 1, -1, 0.3, 0.01);
+    expect(() => findBackboneBonds(sim, [], 0)).toThrow(RangeError);
+    expect(() => findBackboneBonds(sim, [], -1)).toThrow(RangeError);
+    expect(() => findBackboneBonds(sim, [], 1.5)).toThrow(RangeError);
+  });
+
+  describe("combined with findTemplateMatches: a genuine free-but-matched window", () => {
+    it("a kind-complementary free monomer is detected as a template match WHILE still free of the backbone, before it is (correctly) absorbed once an existing bond genuinely breaks", () => {
+      // This is the actual payoff of splitting backbone from
+      // base-pairing: using findBackboneBonds (not findChainBonds) as
+      // findTemplateMatches's occupancy set, C is correctly found as a
+      // free match for D's position during the ticks before it's
+      // genuinely incorporated -- a state that was structurally
+      // impossible when backbone and base-pairing were the same bond
+      // type (the previous increment's findChainBonds-based end-to-end
+      // test measured zero such windows, ever, across 8 seeds).
+      const D = kindedParticle(3, 1, -1, 0);
+      const A = kindedParticle(0, 0, 1, 0.15);
+      const B = kindedParticle(1, 0, 1, -0.2);
+      const C = kindedParticle(2, 0, 1, 0.3);
+      const sim: Simulation = { time: 0, initialEnergy: 0, particles: [A, B, C, D] };
+
+      let backbone: Bond[] = [];
+      let matchedWhileFreeTicks = 0;
+      for (let i = 0; i < 5; i++) {
+        backbone = findBackboneBonds(sim, backbone, 2);
+        const sequence = sequenceStrand(
+          [...new Set(backbone.flatMap((b) => [b.a, b.b]))],
+          backbone,
+        );
+        if (sequence) {
+          const matches = findTemplateMatches(sim, sequence, backbone);
+          if (matches.some((m) => m.matchedParticleId === C.id)) matchedWhileFreeTicks++;
+        }
+        stepSimulation(sim);
+      }
+      expect(matchedWhileFreeTicks).toBe(2); // measured directly: ticks 0 and 1
+    });
+  });
+
+  describe("end-to-end in createBasePairingSimulation", () => {
+    it("across many seeds and ticks, degree is never exceeded even with stateful stickiness", () => {
+      for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
+        const simulation = createBasePairingSimulation(seed, 40);
+        let backbone: Bond[] = [];
+        for (let i = 0; i < 2000; i++) {
+          stepSimulation(simulation);
+          backbone = findBackboneBonds(simulation, backbone, 2);
+          if (i < 500) continue;
+          const degree = new Map<number, number>();
+          for (const b of backbone) {
+            degree.set(b.a, (degree.get(b.a) ?? 0) + 1);
+            degree.set(b.b, (degree.get(b.b) ?? 0) + 1);
+          }
+          for (const d of degree.values()) expect(d).toBeLessThanOrEqual(2);
+        }
+      }
+    });
+
+    it("honest finding: splitting backbone from base-pairing alone does not make spontaneous template matches common at this particle count -- rarity of 3+ mutually-close complementary particles, not bond-type conflation, is the remaining bottleneck", () => {
+      // This is a direct update of the previous increment's regression
+      // check, now using findBackboneBonds (stateful, kind-agnostic)
+      // instead of findChainBonds as findTemplateMatches's occupancy
+      // set -- i.e. the actual fix this increment makes. The result is
+      // still zero: the controlled fixture above proves the mechanism
+      // itself works (a 2-tick genuine matched-but-free window), but
+      // across real emergent dynamics at this validated particle
+      // count, that window's precondition (a third complementary
+      // particle happening to be close enough while two others are
+      // already backbone-bonded) remains too rare to observe. If this
+      // assertion starts failing, it means the physics changed for the
+      // better (larger validated population, retuned constants) -- not
+      // that this test is wrong.
+      let totalMatchesFound = 0;
+      let totalStrandsChecked = 0;
+      for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
+        const simulation = createBasePairingSimulation(seed, 40);
+        let backbone: Bond[] = [];
+        for (let i = 0; i < 2000; i++) {
+          stepSimulation(simulation);
+          backbone = findBackboneBonds(simulation, backbone, 2);
+          if (i < 500) continue;
+          for (const molecule of findMolecules(backbone)) {
+            const sequence = sequenceStrand(molecule.members, backbone);
+            if (!sequence) continue;
+            totalStrandsChecked++;
+            totalMatchesFound += findTemplateMatches(simulation, sequence, backbone).length;
+          }
+        }
+      }
+      expect(totalStrandsChecked).toBeGreaterThan(0);
+      expect(totalMatchesFound).toBe(0);
     });
   });
 });

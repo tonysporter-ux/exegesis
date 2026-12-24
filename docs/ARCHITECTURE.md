@@ -8054,3 +8054,157 @@ increment already found 200 particles does) so molecules form more
 readily and stay near free complementary monomers without immediately
 absorbing them. Neither has been started or decided; both are real,
 separate design questions for whoever picks up the next increment.
+
+## Splitting backbone from base-pairing into independent bond systems (plus a correctness fix found along the way)
+
+Direct continuation of the templated-replication increment above.
+User's explicit choice, from the two concrete options left open there
+("splitting backbone bonds from base-pairing bonds into independent
+systems" vs. "retune the physics/population"): "1" -- the independent
+bond systems. This entry covers two things: the independent-systems
+split itself, and a real correctness bug caught and fixed while
+re-reading this code in order to design it.
+
+### Correctness fix: specificBondEnergy's gravity term had the wrong sign
+
+Not part of the planned work -- found by re-reading `specificBondEnergy`
+closely enough to extend it. Its own doc comment claims to reuse the
+"two-body specific energy < 0 means bound" convention from
+`gravity/index.ts`'s own `bound` diagnostic, which is `0.5*speed2 -
+(star.mass+body.mass)/softened` (note the MINUS). This file's own
+`diagnostics()` similarly accumulates gravitational potential as `-=
+GRAVITY * massProduct / softened` (also negative, the standard
+attractive-potential convention). `specificBondEnergy` itself, however,
+had `+ GRAVITY * a.mass * b.mass` -- the wrong sign relative to BOTH of
+those, meaning gravity was fighting against bonding instead of helping
+it, backwards for an attractive force. Fixed to `- GRAVITY * a.mass *
+b.mass`, matching both conventions it was always supposed to match.
+
+Checked directly, not just reasoned about: with masses of 0.05 (so
+the GRAVITY contribution is ~0.0025) against charges of +-1 (COULOMB
+contribution ~0.05, about 20x larger), the wrong sign made the
+bonding threshold very slightly stricter than intended -- a real but
+small quantitative effect, not a qualitative one. Confirmed by
+re-running the full existing test suite (49 tests at the time, all
+from prior increments) immediately after the fix: all still passed
+unchanged. This has zero effect on the actual simulated
+forces/trajectories (`interactions()`, which drives `stepSimulation`,
+was never touched -- bonds are a pure read-only analysis layer with
+no feedback into the physics) and zero effect on the
+`COULOMB_CONSTANT` tuning (validated separately, against energy drift
+in the real forces, not against this function).
+
+### The independent-systems split
+
+**The real mechanism behind the previous increment's "absorption"
+finding, confirmed directly, not assumed**: it was NOT fundamentally
+caused by backbone and base-pairing sharing a bond type. It was that
+`findChainBonds` recomputes its degree-capped selection from scratch,
+with no memory, every single call -- so a free candidate merely has
+to rank higher than an existing bond RIGHT NOW to displace it, even if
+nothing about the existing bond actually changed. Checked by
+prototyping a kind-agnostic version of the degree cap with NO
+statefulness added: the exact same immediate displacement reproduced,
+proving the kind-gating itself was never the bottleneck -- the lack of
+memory was.
+
+**What was added**: `findBackboneBonds(simulation, previousBonds = [],
+maxDegree = 2)` -- a second, genuinely independent bond system,
+alongside (not replacing) `findBonds`/`findChainBonds`, which are left
+completely unchanged. Two real differences from `findChainBonds`:
+
+1. **Kind-agnostic.** Candidates only need to be oppositely charged and
+   physically bound (`specificBondEnergy < 0`) -- no kind-complementarity
+   check at all. A real polymer backbone connects whichever monomers
+   happen to be physically sequential, regardless of which base each
+   one carries; checked directly that this makes a real difference
+   (a kind-0/kind-3 pair, oppositely charged but NOT complementary
+   under COMPLEMENT, is refused by `findBonds` and accepted by
+   `findBackboneBonds`).
+2. **Stateful/sticky.** `previousBonds` is threaded in by the caller
+   (this module still stores no bond state of its own -- `Simulation`
+   stays a pure physics state, consistent with every prior increment).
+   A bond already in `previousBonds` is kept as long as it's STILL a
+   valid candidate (still physically bound), regardless of whether a
+   different candidate currently ranks higher. New bonds only fill
+   slots left over after every still-valid previous bond is kept,
+   chosen most-bound-first exactly as `findChainBonds` already does.
+   A bond is only ever displaced once it genuinely stops being
+   physically bound -- a real physical event, not tick-to-tick noise.
+
+**Named tradeoff, stated plainly**: this is real, deliberate
+hysteresis -- a genuine departure from `findBonds`/`findChainBonds`/
+`findMolecules`'s own stated "recomputed fresh every call, nothing
+persistent" simplification from the charged-particle increment.
+Backbone connectivity can now lag slightly behind what a stateless
+recomputation would show at any single instant. Accepted because,
+without it, nothing can ever coexist as a stable base-paired match
+alongside an existing backbone -- the entire reason this function
+exists.
+
+`findTemplateMatches`'s doc comment was updated (its code was not --
+nothing enforces which bond set callers pass) to say plainly that
+`bonds` should now be a `findBackboneBonds` result, not a
+`findChainBonds`/`findBonds` result: "occupied" should mean "already
+part of a strand's backbone," not "already base-paired to something."
+A particle can now be base-paired while still free of backbone, which
+is exactly the state a real replication mechanism needs to find.
+
+**Empirical result, checked before any claim was finalized**: on the
+controlled A/B/C/D fixture (the same one used throughout this and the
+prior increment to demonstrate the degree cap), this design produces
+a genuine, measured 2-tick window where C is found as a free template
+match for D's position while NOT part of the backbone -- something
+that was structurally impossible before (confirmed: the prior
+increment's equivalent check, using `findChainBonds`, found zero such
+windows ever, across 8 seeds). Backbone absorption of C still
+eventually happens at tick 2 in this fixture, but for a principled
+reason this time (A's own bond to D genuinely stops being physically
+bound at that point, verified directly) rather than mere transient
+re-ranking noise.
+
+**However**, re-running the full 8-seed/3000-tick sweep from
+`createBasePairingSimulation` with this corrected design still found
+**zero spontaneous template matches** -- unchanged from the previous
+increment's finding. This refines, rather than resolves, the open
+question: the bond-type conflation was real and worth fixing (and is
+now fixed, with a genuine demonstrated effect on the controlled
+fixture), but it was not the dominant bottleneck for observing this in
+the live simulation. The dominant bottleneck is still what earlier
+increments already found: at 40 particles, even forming a 3-member
+chain at all is rare (a handful of ticks out of 3000 in a few seeds),
+so the additional precondition of a 3+ complementary particle
+configuration persisting long enough to be sampled essentially never
+arises. The other option the user did not choose for this step --
+retuning the physics or finding a validated way to run a larger
+population without breaking energy conservation (200 particles was
+already found, in the backbone-bonds increment, to blow conservation
+to -52% drift) -- remains the live, unstarted path to making this
+observable in practice.
+
+**Verification**: 8 new tests added to `src/physics/index.test.ts` (57
+total, up from 49). Cover: `findBackboneBonds` with no previous bonds
+matching `findChainBonds`'s own greedy selection; the kind-agnostic
+bonding claim (direct, contrasted against `findBonds` on the identical
+pair); the stickiness claim across one real simulated step (A and B
+kept, C excluded, one tick after formation); the controlled release
+once a bond genuinely stops being bound (measured: happens at tick 2
+in this fixture, not assumed); `maxDegree` validation; the end-to-end
+2-tick free-but-matched window combining `findBackboneBonds` and
+`findTemplateMatches` on the controlled fixture; an end-to-end check
+across 8 seeds that the degree cap is never violated even with
+stateful stickiness; and the honest "still zero spontaneous matches"
+regression check, now against the corrected design, with its own
+comment explaining why this doesn't contradict the controlled-fixture
+result above. `tsc --noEmit` clean, full repo suite 680/680 before
+this entry, 688/688 after, `vite build` clean.
+
+**What remains open**: no replication event (copying, separation)
+still exists, for the same reason as before -- there is still no
+observed live precondition to build it on top of. The physics/
+population retuning path is now the clearer of the two remaining
+options, since the bond-architecture path has been tried and found
+insufficient alone. Whether to pursue that, or to treat the controlled
+fixture's demonstrated mechanism as sufficient proof of concept and
+move on to a different part of the project, is the user's call to make
+next, not assumed here.

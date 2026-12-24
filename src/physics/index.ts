@@ -379,7 +379,31 @@ export interface Bond {
  * why < 0 means bound). Factored out, rather than duplicated, so that
  * findChainBonds's strength-ranking uses the identical physics as the
  * bond criterion itself -- not a second, potentially inconsistent
- * notion of "how bonded" a pair is. */
+ * notion of "how bonded" a pair is.
+ *
+ * CORRECTNESS FIX (caught on re-reading this code while designing the
+ * backbone/base-pairing split below, not in the original increment):
+ * the gravitational term here was previously `+ GRAVITY * a.mass *
+ * b.mass`, with the WRONG sign relative to BOTH conventions this
+ * function's own doc comment claims to reuse -- this file's own
+ * `diagnostics()` accumulates gravitational potential as `-= GRAVITY *
+ * massProduct / softened` (negative, attractive), and
+ * gravity/index.ts's own `bound` diagnostic is `0.5*speed2 -
+ * (star.mass+body.mass)/softened` (also negative). The old `+` sign
+ * made gravity fight AGAINST bonding instead of help it -- backwards
+ * for an attractive force, and inconsistent with code this function
+ * explicitly claims to match. Practical impact was small but real:
+ * with masses of 0.05 (GRAVITY contribution ~0.0025) against charges
+ * of +-1 (COULOMB contribution ~0.05, about 20x larger), the wrong
+ * sign made the bonding threshold very slightly stricter than
+ * intended, rather than changing which pairs qualify in any
+ * qualitative way -- confirmed by re-running the full existing test
+ * suite after this fix with zero failures. This only affects which
+ * pairs this analysis-layer function calls "bound"; it has no effect
+ * on the actual simulated forces/trajectories (interactions() is
+ * untouched) or on the COULOMB_CONSTANT tuning (which was validated
+ * against energy drift in the real forces, not against this
+ * function). */
 function specificBondEnergy(a: Particle, b: Particle): number {
   const dx = b.position.x - a.position.x;
   const dy = b.position.y - a.position.y;
@@ -390,7 +414,7 @@ function specificBondEnergy(a: Particle, b: Particle): number {
   const dvz = b.velocity.z - a.velocity.z;
   const relativeSpeed2 = dvx * dvx + dvy * dvy + dvz * dvz;
   return 0.5 * relativeSpeed2
-    + (GRAVITY * a.mass * b.mass + COULOMB_CONSTANT * a.charge * b.charge) / softened;
+    + (-GRAVITY * a.mass * b.mass + COULOMB_CONSTANT * a.charge * b.charge) / softened;
 }
 
 export function findBonds(simulation: Simulation): Bond[] {
@@ -512,6 +536,107 @@ export function findChainBonds(simulation: Simulation, maxDegree = 2): Bond[] {
   return kept;
 }
 
+function bondKey(bond: Bond): string {
+  return `${bond.a}-${bond.b}`;
+}
+
+/**
+ * A real polymer backbone connects whichever monomers happen to be
+ * sequential neighbors, regardless of which base each one carries --
+ * unlike findChainBonds (and findBonds underneath it), this does NOT
+ * check kind-complementarity at all. A pair qualifies purely on the
+ * same physical grounds as findBonds minus the kind gate: oppositely
+ * charged and genuinely bound (specificBondEnergy < 0). This is a
+ * deliberately independent system from findBonds/findChainBonds (kept
+ * unchanged, not removed) -- the whole point, per the explicit
+ * decision to split backbone from base-pairing, is that a free
+ * monomer recognizing a template through kind-complementary
+ * base-pairing should not have to fight the template's own backbone
+ * neighbors for the same degree-capped slot, the way it did when both
+ * were the same bond type (see the prior increment's honest finding:
+ * a free, correctly-paired monomer got absorbed into the backbone
+ * within 0-2 ticks purely because findChainBonds recomputed its
+ * degree-capped selection from scratch, with no memory, every tick).
+ *
+ * CORRECTNESS FIX, not just a rename: findChainBonds (and anything
+ * else recomputed fresh every call) has no memory, so a transiently
+ * stronger candidate displaces an existing, still-perfectly-valid bond
+ * purely because it currently ranks higher -- that re-ranking, not the
+ * kind-gating itself, was the actual mechanism causing the absorption
+ * found in the prior increment (confirmed directly: dropping the kind
+ * gate alone, without this change, still reproduces the same
+ * immediate displacement, since the candidate pool for a node's 2
+ * slots was never the bottleneck -- the lack of memory was). So this
+ * function is explicitly STATEFUL: pass in the bond set from the
+ * previous call (`[]` for the first call) as `previousBonds`, and a
+ * bond already in it is kept as long as it is STILL a valid candidate
+ * (still physically bound), regardless of whether some other
+ * candidate would currently rank higher. New bonds are only added to
+ * fill slots left over after every still-valid previous bond is kept,
+ * chosen most-bound-first exactly as findChainBonds already does.
+ * This means a bond is only ever replaced when it genuinely stops
+ * being physically bound (a real, physically meaningful event, not
+ * tick-to-tick noise) -- confirmed directly in physics.test.ts via a
+ * controlled fixture stepped forward, not just asserted here.
+ *
+ * Named tradeoff: this is real, deliberate hysteresis, a genuine
+ * departure from findBonds/findChainBonds/findMolecules's own stated
+ * "recomputed fresh every call, nothing persistent" simplification.
+ * The cost is that backbone connectivity can now lag slightly behind
+ * what a stateless recomputation would show at any single instant --
+ * accepted here because without it, nothing can ever coexist as a
+ * stable base-paired match alongside an existing backbone, which is
+ * the entire reason this function exists.
+ */
+export function findBackboneBonds(
+  simulation: Simulation,
+  previousBonds: readonly Bond[] = [],
+  maxDegree = 2,
+): Bond[] {
+  if (!Number.isInteger(maxDegree) || maxDegree < 1) {
+    throw new RangeError(`maxDegree must be a positive integer, got ${maxDegree}`);
+  }
+  const { particles } = simulation;
+  const candidates: { bond: Bond; strength: number }[] = [];
+  for (let i = 0; i < particles.length; i++) {
+    const a = particles[i]!;
+    for (let j = i + 1; j < particles.length; j++) {
+      const b = particles[j]!;
+      if (a.charge * b.charge >= 0) continue; // not oppositely charged (or neutral) -- no kind check here
+      const energy = specificBondEnergy(a, b);
+      if (energy < 0) candidates.push({ bond: { a: a.id, b: b.id }, strength: -energy });
+    }
+  }
+  const candidateKeys = new Set(candidates.map((c) => bondKey(c.bond)));
+
+  const degree = new Map<number, number>();
+  const kept: Bond[] = [];
+  for (const prev of previousBonds) {
+    if (!candidateKeys.has(bondKey(prev))) continue; // no longer physically bound at all
+    const da = degree.get(prev.a) ?? 0;
+    const db = degree.get(prev.b) ?? 0;
+    if (da < maxDegree && db < maxDegree) {
+      kept.push(prev);
+      degree.set(prev.a, da + 1);
+      degree.set(prev.b, db + 1);
+    }
+  }
+  const keptKeys = new Set(kept.map(bondKey));
+  const remaining = candidates
+    .filter((c) => !keptKeys.has(bondKey(c.bond)))
+    .sort((x, y) => y.strength - x.strength); // most bound first, same as findChainBonds
+  for (const { bond } of remaining) {
+    const da = degree.get(bond.a) ?? 0;
+    const db = degree.get(bond.b) ?? 0;
+    if (da < maxDegree && db < maxDegree) {
+      kept.push(bond);
+      degree.set(bond.a, da + 1);
+      degree.set(bond.b, db + 1);
+    }
+  }
+  return kept;
+}
+
 /**
  * Orders a molecule's member ids into a single walk from one endpoint
  * to the other, given the bonds that connect them. Only defined for a
@@ -579,6 +704,18 @@ export interface TemplateMatch {
  * strand, the best free particle of the complementary kind that is
  * genuinely physically bound to it (the identical specificBondEnergy
  * < 0 criterion findBonds itself uses, not a new or looser one).
+ *
+ * Intended usage, after the backbone/base-pairing split:
+ * `bonds` here should be a BACKBONE bond set (findBackboneBonds), not
+ * the kind-gated findBonds/findChainBonds set. The whole point of that
+ * split is that "occupied" should mean "already incorporated into a
+ * strand's backbone," not "already base-paired to something" -- a
+ * particle can be base-paired (what this function detects) while still
+ * being free of backbone, and that is exactly the state a real
+ * replication mechanism would need to find and act on. Passing a
+ * kind-gated bond set here instead still works (nothing enforces which
+ * bond set is passed), but conflates the two again, which was the
+ * precise problem findBackboneBonds's doc comment names.
  *
  * This does NOT yet perform replication -- it does not create bonds,
  * spawn a new strand, or separate anything. It only answers "how much
