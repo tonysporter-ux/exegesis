@@ -6,9 +6,11 @@ import {
   createSimulation,
   diagnostics,
   findBonds,
+  findChainBonds,
   findMolecules,
   stepSimulation,
   type Bond,
+  type Molecule,
   type Particle,
   type Simulation,
 } from "./index";
@@ -382,6 +384,140 @@ describe("base pairing (kind-specific bonding, step one toward RNA-like pairing)
       // Confirms the assertions above actually ran against real bonds,
       // not vacuously against an empty set.
       expect(totalBondsChecked).toBeGreaterThan(0);
+    });
+  });
+});
+
+/** True iff `members`/`bonds` form a simple path or a single cycle: the
+ * only two shapes possible when every node has degree <= 2. A path has
+ * exactly two degree-1 endpoints and the rest degree 2; a cycle has
+ * every node at degree 2 and as many edges as nodes. */
+function isPathOrCycle(members: readonly number[], bonds: readonly Bond[]): boolean {
+  const memberSet = new Set(members);
+  const relevant = bonds.filter((b) => memberSet.has(b.a) && memberSet.has(b.b));
+  const degree = new Map<number, number>();
+  for (const m of members) degree.set(m, 0);
+  for (const b of relevant) {
+    degree.set(b.a, (degree.get(b.a) ?? 0) + 1);
+    degree.set(b.b, (degree.get(b.b) ?? 0) + 1);
+  }
+  const degrees = [...degree.values()];
+  if (degrees.some((d) => d > 2)) return false;
+  const degree1Count = degrees.filter((d) => d === 1).length;
+  const isPath = degree1Count === 2 && relevant.length === members.length - 1;
+  const isCycle = degree1Count === 0 && relevant.length === members.length && members.length >= 3;
+  return members.length === 1 || isPath || isCycle;
+}
+
+function kindedParticle(id: number, kind: number, charge: number, x: number): Particle {
+  return { id, mass: 0.05, charge, kind, position: { x, y: 0, z: 0 }, velocity: { x: 0, y: 0, z: 0 } };
+}
+
+describe("findChainBonds (degree-capped bonding, a backbone analogy)", () => {
+  it("keeps every candidate when no particle exceeds maxDegree", () => {
+    const sim = twoKindParticleSimulation(0, 1, 1, -1, 0.3, 0.01);
+    expect(findChainBonds(sim, 2)).toEqual(findBonds(sim));
+  });
+
+  it("drops the weakest-bound excess candidate when a particle has more qualifying partners than maxDegree allows", () => {
+    // D (kind 1) sits at the origin; A, B, C (kind 0, each complementary
+    // to D) are at increasing distance, so all three individually
+    // qualify under the unconstrained findBonds, but D can only keep
+    // maxDegree of them. The real claim under test: it's the WEAKEST
+    // (farthest) candidate that gets dropped, not an arbitrary one.
+    const D = kindedParticle(3, 1, -1, 0);
+    const A = kindedParticle(0, 0, 1, 0.15);
+    const B = kindedParticle(1, 0, 1, -0.25);
+    const C = kindedParticle(2, 0, 1, 0.35);
+    const sim: Simulation = { time: 0, initialEnergy: 0, particles: [A, B, C, D] };
+
+    const raw = findBonds(sim);
+    expect(raw).toEqual(
+      expect.arrayContaining([{ a: 0, b: 3 }, { a: 1, b: 3 }, { a: 2, b: 3 }]),
+    );
+    expect(raw.length).toBe(3); // all three candidates qualify unconstrained
+
+    expect(findChainBonds(sim, 2)).toEqual(
+      expect.arrayContaining([{ a: 0, b: 3 }, { a: 1, b: 3 }]),
+    );
+    expect(findChainBonds(sim, 2).length).toBe(2);
+    // the single farthest/weakest candidate (C-D) is the one dropped
+    expect(findChainBonds(sim, 2)).not.toEqual(expect.arrayContaining([{ a: 2, b: 3 }]));
+
+    // maxDegree=1 keeps only the single strongest candidate
+    expect(findChainBonds(sim, 1)).toEqual([{ a: 0, b: 3 }]);
+  });
+
+  it("never returns a bond that findBonds itself would not have returned", () => {
+    const D = kindedParticle(3, 1, -1, 0);
+    const A = kindedParticle(0, 0, 1, 0.15);
+    const B = kindedParticle(1, 0, 1, -0.25);
+    const C = kindedParticle(2, 0, 1, 0.35);
+    const sim: Simulation = { time: 0, initialEnergy: 0, particles: [A, B, C, D] };
+    const rawSet = new Set(findBonds(sim).map((b) => `${b.a}-${b.b}`));
+    for (const bond of findChainBonds(sim, 2)) {
+      expect(rawSet.has(`${bond.a}-${bond.b}`)).toBe(true);
+    }
+  });
+
+  it("rejects a non-positive or non-integer maxDegree", () => {
+    const sim = twoKindParticleSimulation(0, 1, 1, -1, 0.3, 0.01);
+    expect(() => findChainBonds(sim, 0)).toThrow(RangeError);
+    expect(() => findChainBonds(sim, -1)).toThrow(RangeError);
+    expect(() => findChainBonds(sim, 1.5)).toThrow(RangeError);
+  });
+
+  describe("end-to-end: degree-2 chains in createBasePairingSimulation", () => {
+    it("across many seeds and ticks, no particle ever exceeds degree 2, and every molecule found is a simple path or a single cycle", () => {
+      // Honest scope: this only proves the degree cap and path/cycle
+      // shape invariants hold. It does NOT claim long chains are
+      // common -- measured directly (see docs/ARCHITECTURE.md), most
+      // molecules found this way are simple pairs, with 3-member
+      // chains occurring occasionally in some seeds. Longer chains were
+      // not observed at this particle count; see the next test for the
+      // honest, narrower claim this increment actually supports.
+      let totalBondsChecked = 0;
+      let totalMoleculesChecked = 0;
+      for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
+        const simulation = createBasePairingSimulation(seed, 40);
+        for (let i = 0; i < 2000; i++) {
+          stepSimulation(simulation);
+          if (i < 500) continue;
+          const bonds = findChainBonds(simulation, 2);
+          const degree = new Map<number, number>();
+          for (const b of bonds) {
+            degree.set(b.a, (degree.get(b.a) ?? 0) + 1);
+            degree.set(b.b, (degree.get(b.b) ?? 0) + 1);
+          }
+          for (const d of degree.values()) {
+            totalBondsChecked++;
+            expect(d).toBeLessThanOrEqual(2);
+          }
+          const molecules: Molecule[] = findMolecules(bonds);
+          for (const molecule of molecules) {
+            totalMoleculesChecked++;
+            expect(isPathOrCycle(molecule.members, bonds)).toBe(true);
+          }
+        }
+      }
+      expect(totalBondsChecked).toBeGreaterThan(0);
+      expect(totalMoleculesChecked).toBeGreaterThan(0);
+    });
+
+    it("chains longer than a single pair (3+ members) occur in at least one seed, confirming the cap doesn't collapse everything to isolated pairs", () => {
+      let seedsWithLongerChains = 0;
+      for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
+        const simulation = createBasePairingSimulation(seed, 40);
+        let sawLongerChain = false;
+        for (let i = 0; i < 2000; i++) {
+          stepSimulation(simulation);
+          if (i < 500) continue;
+          const molecules = findMolecules(findChainBonds(simulation, 2));
+          if (molecules.some((m) => m.members.length >= 3)) sawLongerChain = true;
+        }
+        if (sawLongerChain) seedsWithLongerChains++;
+      }
+      expect(seedsWithLongerChains).toBeGreaterThan(0);
     });
   });
 });

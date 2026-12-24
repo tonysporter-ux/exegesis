@@ -374,6 +374,25 @@ export interface Bond {
  * createChargedSimulation), this gate is skipped entirely and bonding
  * is exactly the original charge-only rule.
  */
+/** The exact two-body specific-energy quantity findBonds thresholds at
+ * zero (see findBonds's own doc comment for why this convention, and
+ * why < 0 means bound). Factored out, rather than duplicated, so that
+ * findChainBonds's strength-ranking uses the identical physics as the
+ * bond criterion itself -- not a second, potentially inconsistent
+ * notion of "how bonded" a pair is. */
+function specificBondEnergy(a: Particle, b: Particle): number {
+  const dx = b.position.x - a.position.x;
+  const dy = b.position.y - a.position.y;
+  const dz = b.position.z - a.position.z;
+  const softened = Math.sqrt(dx * dx + dy * dy + dz * dz + SOFTENING * SOFTENING);
+  const dvx = b.velocity.x - a.velocity.x;
+  const dvy = b.velocity.y - a.velocity.y;
+  const dvz = b.velocity.z - a.velocity.z;
+  const relativeSpeed2 = dvx * dvx + dvy * dvy + dvz * dvz;
+  return 0.5 * relativeSpeed2
+    + (GRAVITY * a.mass * b.mass + COULOMB_CONSTANT * a.charge * b.charge) / softened;
+}
+
 export function findBonds(simulation: Simulation): Bond[] {
   const bonds: Bond[] = [];
   const { particles } = simulation;
@@ -384,17 +403,7 @@ export function findBonds(simulation: Simulation): Bond[] {
       if (a.kind !== undefined && b.kind !== undefined && COMPLEMENT[a.kind] !== b.kind) continue;
       const chargeProduct = a.charge * b.charge;
       if (chargeProduct >= 0) continue; // not oppositely charged (or at least one is neutral)
-      const dx = b.position.x - a.position.x;
-      const dy = b.position.y - a.position.y;
-      const dz = b.position.z - a.position.z;
-      const softened = Math.sqrt(dx * dx + dy * dy + dz * dz + SOFTENING * SOFTENING);
-      const dvx = b.velocity.x - a.velocity.x;
-      const dvy = b.velocity.y - a.velocity.y;
-      const dvz = b.velocity.z - a.velocity.z;
-      const relativeSpeed2 = dvx * dvx + dvy * dvy + dvz * dvz;
-      const specificEnergy = 0.5 * relativeSpeed2
-        + (GRAVITY * a.mass * b.mass + COULOMB_CONSTANT * chargeProduct) / softened;
-      if (specificEnergy < 0) bonds.push({ a: a.id, b: b.id });
+      if (specificBondEnergy(a, b) < 0) bonds.push({ a: a.id, b: b.id });
     }
   }
   return bonds;
@@ -441,4 +450,64 @@ export function findMolecules(bonds: readonly Bond[]): Molecule[] {
     molecules.push({ members: members.sort((x, y) => x - y) });
   }
   return molecules;
+}
+
+/**
+ * findBonds places no limit on how many partners one particle can bond
+ * to at once, so findMolecules's connected components can be
+ * arbitrary-degree blobs. A real polymer backbone (what a strand of
+ * RNA actually is) is different: each monomer has a small, fixed
+ * number of connection points to its neighbors in the chain. This is
+ * the first step toward that -- NOT a new bond type, just a cap on how
+ * many of findBonds's own candidate bonds any one particle is allowed
+ * to keep.
+ *
+ * Known, stated simplification: this does not yet distinguish a
+ * covalent "backbone" bond (which would always connect sequential
+ * monomers regardless of base identity) from a hydrogen-style
+ * "base-pairing" bond (which depends on kind-complementarity, what
+ * findBonds already models). Real nucleic acids have both, as two
+ * independent bond systems. Collapsing them into one degree-capped
+ * bond type is a deliberate, named simplification for this increment,
+ * not an oversight -- splitting them into two coexisting bond systems
+ * is a real, separate design question for a future increment.
+ *
+ * Selection is greedy, not a globally-optimal degree-constrained
+ * matching: candidate bonds are ranked by how bound they are (the same
+ * specificBondEnergy findBonds itself thresholds at zero -- more
+ * negative is more tightly bound) and kept most-bound-first, skipping
+ * any bond that would push either endpoint over maxDegree. This is a
+ * simple, deterministic, named choice, not a claim of optimality.
+ *
+ * With maxDegree = 2 (the default, and the backbone analogy this
+ * increment is for), basic graph theory guarantees every connected
+ * component of the result is either a simple path (a "linear strand")
+ * or a single cycle (a "closed loop") -- never a branch -- since no
+ * node can have more than two incident edges. This is checked directly
+ * in physics.test.ts, not just asserted here.
+ */
+export function findChainBonds(simulation: Simulation, maxDegree = 2): Bond[] {
+  if (!Number.isInteger(maxDegree) || maxDegree < 1) {
+    throw new RangeError(`maxDegree must be a positive integer, got ${maxDegree}`);
+  }
+  const byId = new Map(simulation.particles.map((p) => [p.id, p]));
+  const candidates = findBonds(simulation)
+    .map((bond) => ({
+      bond,
+      strength: -specificBondEnergy(byId.get(bond.a)!, byId.get(bond.b)!),
+    }))
+    .sort((x, y) => y.strength - x.strength); // most bound first
+
+  const degree = new Map<number, number>();
+  const kept: Bond[] = [];
+  for (const { bond } of candidates) {
+    const da = degree.get(bond.a) ?? 0;
+    const db = degree.get(bond.b) ?? 0;
+    if (da < maxDegree && db < maxDegree) {
+      kept.push(bond);
+      degree.set(bond.a, da + 1);
+      degree.set(bond.b, db + 1);
+    }
+  }
+  return kept;
 }

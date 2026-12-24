@@ -7847,3 +7847,107 @@ two copies. Both are genuine open next steps toward the user's stated
 "RNA function" goal, not yet designed or committed to in any specific
 form. Which existing lab(s) "molecular" and "cellular" concretely mean
 remains unresolved, as stated in the prior entry.
+
+## Degree-capped chain bonds: a backbone analogy for the particle lab
+
+Continuation of the base-pairing increment above. User's explicit
+direction for this step, chosen from three concrete options (grow a
+native enclosure/cell analogy directly, bridge into the existing
+Protocell Lab, or constrain bonding into linear chains first): "Lets
+see what that can grow into cellularly or analogy to it" -> backbone
+formation first, as the natural prerequisite before anything
+compartment-like, continuing the "RNA function before cells" ordering
+from the prior increment.
+
+**What was added**: `findBonds`'s internal bound-energy calculation was
+factored out into a shared `specificBondEnergy(a, b)` helper (verified,
+before adding anything new, that this refactor alone changes no
+behavior -- all 31 existing tests in this file still passed unchanged
+immediately after it). `findChainBonds(simulation, maxDegree = 2)` is
+new: takes the same physically-bound, kind-gated candidate bonds
+`findBonds` already computes, ranks them by how bound they are (the
+identical `specificBondEnergy`, not a second metric), and greedily
+keeps the most-bound candidates first, skipping any candidate that
+would push either endpoint's bond count over `maxDegree`. `findMolecules`
+is unchanged and works on `findChainBonds`'s output exactly as it does
+on `findBonds`'s.
+
+**Why this is the real backbone-analogy claim, not just a degree
+limit**: a real RNA/DNA backbone gives each monomer a small, fixed
+number of connection points to its chain neighbors. With
+`maxDegree = 2`, basic graph theory guarantees every connected
+component of the result is either a simple path (a linear strand) or a
+single cycle (a closed loop) -- never a branch, since no node can have
+more than two incident edges. This is checked directly (a
+`isPathOrCycle` helper in the test file, not merely asserted), not just
+implied by the degree cap.
+
+**Named, stated simplification (not an oversight)**: this does NOT yet
+distinguish a covalent backbone bond (which in real nucleic acids
+connects sequential monomers regardless of base identity) from a
+hydrogen-style base-pairing bond (which depends on kind-complementarity
+and is what `findBonds` already modeled on its own, generally pairing
+monomers across two separate strands, not within one). This increment
+collapses both into a single bond type, now additionally capped at
+degree 2. Splitting these into two independently-tracked bond systems
+-- a backbone that forms regardless of kind, plus a separate
+base-pairing system layered on top of it -- is a real, separate design
+question left open for a future increment, named here rather than
+glossed over.
+
+**Selection is greedy, not globally optimal**: ranking candidates by
+strength and keeping them greedily, most-bound-first, is a simple,
+deterministic choice, not a claim that it finds the maximum-weight
+degree-constrained subgraph. Stated plainly in the function's own doc
+comment.
+
+**Empirical finding, checked before writing any test or doc claim**:
+at the already-validated particle count (40, the only count this
+simulation's own energy-conservation tests cover), the degree cap and
+path/cycle shape guarantee hold with zero violations across 8 seeds x
+3000 checked ticks. Real chains longer than an isolated pair (3+
+members) occur in several (not most) of those seeds, occasionally.
+Longer chains were NOT reliably observed. Separately tried running
+`createBasePairingSimulation` at 200 particles, hoping a larger
+population would produce longer chains more often -- instead it broke
+energy conservation outright (drift up to -52% in one seed, far
+outside the <2% tolerance validated at count 40), so that count is
+simply not a valid regime for this physics as currently tuned, and was
+abandoned rather than used to inflate the chain-length claim. The
+honest claim this increment supports is narrower than "produces real
+polymer strands": it correctly constrains bonding to a backbone-shaped
+graph, and short chains beyond isolated pairs do occur, but reliably
+producing longer strands is not yet achieved and would need either a
+validated larger-population regime or a retuned/geometrically-directed
+force model -- both open, unstarted design questions, not quietly
+assumed solved.
+
+**Verification**: 6 new tests added to `src/physics/index.test.ts` (37
+total, up from 31). Cover: `findChainBonds` returning exactly
+`findBonds`'s own output when no particle exceeds `maxDegree`; a
+controlled 4-particle fixture (one kind-1 particle with three
+kind-0 partners at increasing distance, all individually qualifying
+under unconstrained `findBonds`) proving the cap keeps the two
+strongest (closest) candidates and drops the single weakest one, with
+`maxDegree = 1` narrowing that further to just the strongest; a direct
+check that `findChainBonds` never returns a bond `findBonds` itself
+would not have returned; `maxDegree` validation (rejects zero,
+negative, and non-integer values); an end-to-end test across 8 seeds
+and 3000 checked ticks confirming the degree cap is never violated and
+every molecule found is genuinely a path or a cycle; and a second,
+narrower end-to-end test confirming (not assuming) that 3+-member
+chains do occur in at least one seed, so the path/cycle guarantee
+isn't being checked only against trivial, always-length-2 molecules.
+`tsc --noEmit` clean, full repo suite 662/662 before this entry, 668/668
+after, `vite build` clean.
+
+**What this does NOT do yet**: no actual compartment, membrane, or
+cellular-boundary concept exists. No templated replication. No
+distinction between backbone and base-pairing bonds (named above).
+Which existing lab(s) "molecular" and "cellular" concretely mean
+remains unresolved, as stated in both prior entries. The user's other
+two considered options for this step -- a native enclosure analogy
+built from closed bond-graph cycles, and bridging particle-lab
+molecules into the existing Protocell Lab's separate mesoscopic
+membrane mechanism -- were not pursued this increment and remain live,
+undecided directions for later.
