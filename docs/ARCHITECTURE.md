@@ -8554,3 +8554,104 @@ probability -- a properly-rescaled larger population (not the naive
 rescaling that failed here), a softer early trajectory, or tuning
 initial trait variance down -- is open, explicitly deferred work, not
 quietly assumed solved.
+
+## A reductionist-cognition proof case (new src/npc/modelComparison.ts, src/npc/geneticInference.ts)
+
+This is the first increment answering a reframing raised directly in
+this project's design discussion: the real test of this engine isn't
+whether its world is literally simulated bottom-up, it's whether an
+NPC's model of the world can do REDUCTIONIST THEORIZING -- positing
+unobserved structure from indirect evidence, the way Mendel inferred
+discrete hereditary factors from pea-plant breeding ratios without ever
+seeing a chromosome. Genetics was chosen as the first, tractable target
+over chemistry/atoms specifically because the discrete-trait-inheritance
+machinery to generate real test data already exists and is already
+tested (`reproduction.ts`), so this increment could focus entirely on
+the inference side rather than also having to invent a new substrate.
+
+**The general engine** (`src/npc/modelComparison.ts`): given a small,
+hand-specified set of candidate hypotheses, each with its own
+log-likelihood function and parameter count, scores them by BIC (Schwarz
+1978: `-2*logLik + numParameters*ln(n)`) and returns whichever has the
+best (lowest) score. This is the honestly-scoped, tractable version of
+what this project's design discussion called Bayesian program induction
+(Tenenbaum, Goodman, Ullman) -- real program induction searches an
+unbounded hypothesis space; this searches a small, fixed set someone
+already wrote down. That's a genuine difference in scope, stated plainly
+in the module's own header rather than let slide as the same thing. What
+it still buys honestly: BIC's complexity penalty means an extra free
+parameter only wins when it earns back more likelihood than its own
+cost, so a hypothesis with a tunable parameter can't win by default just
+by having more freedom to fit noise -- verified directly with a test
+where two hypotheses have IDENTICAL log-likelihood and the one with more
+parameters is confirmed to lose.
+
+**The proof case** (`src/npc/geneticInference.ts`): generates real
+breeding records by calling the actual, already-tested `produceOffspring`
+-- never a reimplementation of its inheritance logic -- under one of
+reproduction.ts's three real coreSystem-inheritance regimes (deterministic
+larger-parent-wins; a size-weighted probabilistic draw with no mutation;
+the same draw plus an independent mutation-flip at a configurable rate).
+The inference side (`inferInheritanceMechanism`) is never told which
+regime, or what mutation rate, generated a given dataset -- only parent
+sizes/coreSystems and the resulting offspring coreSystem, filtered to
+crosses where the two parents' coreSystem actually disagree (only
+disagreeing crosses carry information about which rule is operating --
+the same reason real Mendelian crosses use visibly different phenotypes,
+not identical ones). Four candidate hypotheses are compared: deterministic-
+larger-wins, coin-flip (the null), size-weighted (0 parameters each), and
+size-weighted-with-mutation (1 parameter, the mutation rate, fit by a
+1-D grid-search MLE).
+
+**What was verified, run directly across multiple seeds, not assumed**:
+correctly identifies deterministic inheritance when that's the true
+mechanism; correctly identifies size-weighted inheritance with no spurious
+mutation rate when that's true; correctly detects a real hidden mutation
+rate of 0.1 or 0.3 and recovers it within a real, reported margin (not
+exact -- estimating from a finite noisy sample, honestly represented as
+such); and correctly, honestly DECLINES to posit a mutation rate when the
+true rate (0.02) is too small relative to sample size for the extra
+parameter to be statistically justified -- BIC's own penalty mechanism
+doing exactly the job it's supposed to, not a failure of the method.
+
+**A real bug found and fixed along the way, not glossed over**: an
+early version of the data generator showed the recovered mutation rate
+biased consistently upward (true 0.1 recovered as high as 0.19 at
+n=500, still ~0.11-0.12 at n=20000) even after the estimator itself was
+separately verified exact (checked against a from-scratch simulation of
+the identical closed-form process, and against `produceOffspring`
+directly at FIXED parent sizes, both unbiased). The cause, found by
+direct test rather than guessed at: deriving each observation's parent
+sizes and its breeding outcome as sibling `rng.child(...)` calls off the
+*same* parent stream, using the *same* numeric-suffix label pattern
+(`size-a-${i}`, `breed-${i}`) for both, produced a real, measurable
+correlation between the two for closely-related indexed labels sharing
+one root seed -- not a one-off fluke; confirmed to disappear both when
+using two genuinely independent root-seeded streams AND when splitting
+the one passed-in stream into two named children ONCE up front (`rng.
+child("sizes")`, `rng.child("breeding")`) rather than per-index. The
+fix (the latter, API-preserving version) is in place and documented
+directly in `generateBreedingDataset`'s own comment, flagged as a
+caution worth keeping in mind for any other code in this project
+deriving many same-shaped labels per index from one shared stream --
+that broader audit was not undertaken here, and is called out as
+follow-up, not silently assumed unnecessary.
+
+**Verification**: 17 new tests across `modelComparison.test.ts` (8) and
+`geneticInference.test.ts` (9) -- including the exact scenario the RNG
+bug was caught in, locked in as a regression test with the margin set
+from the real recovered values, not picked to make the test pass.
+`tsc --noEmit` clean, full suite passing, `vite build` clean.
+
+**What this does and doesn't establish**: it establishes that this
+engine's substrate supports genuine reductionist inference -- recovering
+both qualitative structure (which mechanism) and a quantitative hidden
+parameter (a mutation rate) from indirect behavioral evidence alone, with
+honest uncertainty where the evidence doesn't support a confident answer.
+It does NOT establish this for chemistry/atoms (deliberately deferred,
+genetics was chosen as the tractable first case for a reason), does NOT
+give an NPC itself the ability to run this inference autonomously inside
+the simulation (this is a standalone module exercised by tests, not yet
+wired into Npc/GroundedNpc or Knot), and does NOT generalize beyond a
+hand-specified hypothesis set to anything resembling open-ended program
+search -- all three are natural next steps, not assumed solved here.
