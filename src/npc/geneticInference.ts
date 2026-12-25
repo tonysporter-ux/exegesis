@@ -115,24 +115,25 @@ export function breedOne(
  * apart.
  */
 export function generateBreedingDataset(count: number, mode: InheritanceMode, rng: RngStream): BreedingObservation[] {
-  // Two named children split off ONCE, not per-index -- found necessary
-  // by direct test, not assumed. An earlier version derived each
-  // per-observation size and each per-observation breeding draw as
-  // siblings of the same parent sharing the same numeric-suffix label
-  // (`size-a-${i}`, `breed-${i}`, ...): that measurably biased the
-  // recovered mutation rate upward (e.g. true 0.1 recovered as high as
-  // 0.19 at n=500, still ~0.11-0.12 at n=20000) even though the
-  // estimator and the closed-form formula it fits were separately
-  // verified exact (checked against produceOffspring directly at fixed
-  // parent sizes, and against a from-scratch simulation of the same
-  // closed form). Splitting the weight-generating process and the
-  // breeding-outcome process into two streams named ONCE up front, each
-  // then indexed independently inside itself, removed the bias in the
-  // same direct test. This looks like a real, if subtle, correlation in
-  // this RNG's child(label) derivation for closely-related numeric-
-  // suffix labels drawn from one shared parent, not a one-off fluke --
-  // worth keeping in mind for any other code deriving many same-shaped
-  // labels per index from one stream.
+  // CORRECTED (see docs/ARCHITECTURE.md's retraction entry): two named
+  // children split off ONCE, not per-index. This was originally
+  // written up as a confirmed fix for a real RNG child-derivation
+  // correlation bug, based on a 3-seed comparison where this
+  // construction's recovered mutation rate looked less biased than an
+  // alternative that derived each per-observation size and breeding
+  // draw as siblings of the same parent sharing the same numeric-
+  // suffix label (`size-a-${i}`, `breed-${i}`). A properly powered
+  // re-test (100 seeds, paired by seed, n=2000) found NO significant
+  // difference between the two constructions (mean paired difference
+  // in recovered mu = 0.0019, SE = 0.0035, t = 0.54) -- the original
+  // 3-seed comparison was almost certainly ordinary small-sample noise
+  // in a known-noisy estimator (see fitMutationRate's own docs on
+  // sample-size-dependent detection), not a structural RNG defect.
+  // This two-stream split is kept anyway as a harmless labeling
+  // convention (one less path where two different purposes could ever
+  // collide on the same index-derived label), NOT as a confirmed bug
+  // fix -- stated honestly rather than left to imply a defect that
+  // didn't hold up under more scrutiny.
   const sizes = rng.child("sizes");
   const breeding = rng.child("breeding");
   const records: BreedingObservation[] = [];

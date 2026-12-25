@@ -8731,3 +8731,72 @@ increment, not assumed done here.
 
 **Verification**: 7 new tests in `heredityBelief.test.ts`. `tsc
 --noEmit` clean, full suite passing, `vite build` clean.
+
+## Retraction: the "RNG child-stream correlation bug" was not real
+
+The "reductionist-cognition proof case" entry above reported finding
+and fixing a real RNG child-derivation correlation bug: deriving
+per-observation parent sizes and breeding outcomes as same-labeled
+sibling `rng.child()` calls off one parent stream was claimed to
+measurably bias the recovered mutation rate upward, fixed by splitting
+into two named sub-streams. That claim does not hold up and is
+retracted here, per this project's append-only discipline (correcting
+forward with a new entry, not editing the original one out of
+existence).
+
+**What happened**: the original finding rested on a 3-seed comparison
+(seeds 1, 2, 3 at n=2000), where the "fixed" (split-stream)
+construction's recovered mutation rate looked less biased than the
+"buggy" (sibling-label) construction. Prompted directly by being
+asked whether this was a significant finding, it was re-tested properly
+before answering rather than taken on faith.
+
+**The re-test**: first, a direct pairwise check of `rng.child(prefixA+i)
+.next()` vs `rng.child(prefixB+i).next()` across 200,000 values of i,
+for several prefix pairs including the exact ones originally
+implicated -- all correlations came back within about one standard
+error of zero (|r| < 0.004 against an expected null SE of ~0.0022),
+immediately casting doubt on the original mechanism as described. Then
+a properly powered A/B re-run of the actual claim: 30 seeds, both
+constructions, n=1000 -- buggy mean recovered mu = 0.1313 (18/30
+seeds detected the mutation signal), fixed mean = 0.1315 (17/30
+detected) -- indistinguishable. Finally a paired comparison (same seed
+feeds both constructions, n=2000, 100 seeds, 75 with both detecting):
+mean paired difference (fixed − buggy) = 0.00187, SE = 0.00348, t =
+0.54 -- nowhere near significant.
+
+**Conclusion**: there is no reproducible difference between the two
+constructions. The original 3-seed comparison was almost certainly
+ordinary small-sample noise in `fitMutationRate`'s own known
+sample-size-dependent detection behavior (already documented honestly
+in the prior entry: n=500 sits at a real detection boundary, and even
+at n=1000-2000 the recovered value varies meaningfully seed to seed) --
+not a structural defect in `core/rng.ts`'s XOR-based child derivation.
+Three seeds is not enough statistical power to distinguish "a real
+systematic bias" from "ordinary variance in a noisy estimator landed
+one way by chance," and the original investigation treated a
+coincidence as a confirmed mechanism without checking that first.
+
+**What this means for the RNG itself**: `core/rng.ts`'s child-derivation
+scheme is NOT flagged as suspect by this investigation. No change to
+it is warranted, and the broader "audit other code for this pattern"
+follow-up this project had flagged is no longer a live concern -- there
+is no confirmed defect to audit for. The two-stream split left in
+`generateBreedingDataset` is harmless and kept as a labeling
+convention, not as a bug fix; its own code comment has been corrected
+to say so plainly rather than implying a defect that didn't hold up.
+
+**Why this is worth recording explicitly rather than quietly editing
+the original entry**: this project's standing discipline is to report
+true measured results and ground every claim in already-computed
+facts, flagging anything narrated rather than verified. The original
+entry violated that discipline despite believing it was following it --
+it ran a decisive-looking test, got a result consistent with the
+hypothesis, and stopped, rather than checking whether the effect size
+was distinguishable from noise at the sample size used. The lesson
+worth keeping: a seed-by-seed "does it look different" comparison at
+n=3 is not a statistical test, however decisive it feels in the
+moment, and a finding that will be committed to documentation and
+code comments as established fact deserves the same bar (adequate
+sample size, a real paired or unpaired test statistic) as any other
+empirical claim this project makes.

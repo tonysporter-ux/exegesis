@@ -29,9 +29,12 @@ describe("breedOne / generateBreedingDataset", () => {
 // dataset recover which one it was, purely from breeding outcomes --
 // and, where relevant, a genuinely hidden free parameter (the mutation
 // rate)? Every scenario below was independently verified (see
-// docs/ARCHITECTURE.md) before being locked in as a test, including
-// diagnosing and fixing a real RNG child-stream correlation bug that
-// was producing a spurious upward bias in the recovered mutation rate.
+// docs/ARCHITECTURE.md) before being locked in as a test. An earlier
+// version of this comment claimed a confirmed RNG child-stream
+// correlation bug was found and fixed here; a larger, properly
+// powered re-test (see ARCHITECTURE.md's retraction entry) found no
+// such effect -- the original claim was retracted, not just
+// generateBreedingDataset's own implementation comment.
 describe("inferInheritanceMechanism", () => {
   it("identifies deterministic (default) inheritance correctly, across seeds", () => {
     for (const seed of [1, 2, 3]) {
