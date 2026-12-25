@@ -8655,3 +8655,79 @@ the simulation (this is a standalone module exercised by tests, not yet
 wired into Npc/GroundedNpc or Knot), and does NOT generalize beyond a
 hand-specified hypothesis set to anything resembling open-ended program
 search -- all three are natural next steps, not assumed solved here.
+
+## Wiring the reductionist-cognition proof case into an actual Npc (new src/npc/heredityBelief.ts)
+
+The previous increment (model comparison + genetic inference) was
+exercised only by tests on synthetic data -- a standalone proof that
+the inference is POSSIBLE, not yet something a real Npc could do. This
+increment wires it into an actual Npc, using the one real substrate
+that already fits: Knot. core/types.ts already defines Knot as "the
+game's objective record of one NPC's interactions" -- a cross an NPC
+witnesses (two parents' size/coreSystem, the resulting offspring's
+coreSystem) is exactly that kind of fact, so it's recorded through the
+same `recordEvent` every other real NPC event in this project goes
+through, not through new parallel state.
+
+The NPC's BELIEF about which inheritance mechanism is operating is a
+pure, on-demand projection of its own knot (`currentHeredityBelief`),
+never cached -- exactly the precedent `Disposition` already set
+(computed fresh from an organism's real state, never stored
+redundantly). `recordHeredityObservation` mirrors `updateDisposition`'s
+own before/after-compare-then-record pattern exactly: the witnessed
+cross is appended to the knot unconditionally (it happened, whether or
+not it changes any belief), then a SECOND, separate
+`heredity-belief-shift` event is recorded if and only if the
+best-supported hypothesis's identity actually changed -- never on every
+observation, never on an invented magnitude threshold.
+
+**What was verified, not assumed**: a from-scratch unit (no belief yet
+for a fresh npc; unrelated knot events correctly ignored; no
+belief-shift recorded for a non-informative/agreeing cross; a
+belief-shift correctly recorded with `from: undefined` the first time a
+belief becomes possible; extra fields of a wider Npc subtype like
+GroundedNpc are preserved through the generic `<N extends Npc>`
+signature) plus one real end-to-end test: an Npc witnesses 1000 real
+`produceOffspring`-backed crosses (via geneticInference.ts's own
+`breedOne`, not hand-built data) ONE AT A TIME, exactly as a real
+in-world npc would experience them, and correctly converges on
+`size-weighted-with-mutation` as its belief, with at least one genuine
+belief-shift event recorded in its own objective history along the
+way -- the reductionist-cognition act actually happening as an in-world
+act, not only as an offline analysis.
+
+**An honest sample-size finding surfaced while writing this test, not
+smoothed over**: a direct check across seeds found n=500 sits right at
+this mechanism's detection boundary for mu=0.1 (some seeds correctly
+detect the mutation signal at n=500, some honestly fall back to
+"size-weighted," the same "not enough evidence yet" behavior the prior
+increment's mu=0.02 test already exercises) -- n=1000 was the smallest
+size that detected it reliably across the seeds checked, so that's what
+the end-to-end test uses, chosen from that check rather than picked to
+make an assertion pass. The end-to-end test runs one seed only
+(deliberately): it exists to verify the WIRING (the knot really
+accumulates one observation at a time, shift events really fire, the
+final belief is reachable by replaying real history), not to re-prove
+statistical reliability across seeds -- that reliability claim is
+already covered, with proper seed looping, by geneticInference.test.ts
+itself. Recomputing the full belief from scratch on every single
+witnessed cross is realistic (a real npc updates incrementally) but
+O(n^2) over the growing history, so running it across several seeds at
+n=1000 would add real CI time for no additional honesty here.
+
+**What this does and does NOT establish, stated plainly**: it
+establishes that an Npc can carry and update a genuine, evidence-
+grounded reductionist belief through its own existing, already-tested
+memory substrate (Knot), with the belief's update visible as a real
+event in that same objective history. It does NOT hook into any live
+simulation loop that decides which NPCs witness which real-world
+crosses -- no such loop exists yet (npc/index.ts's own header already
+says there is no Settlement/Location substrate and `simulateDay` is
+still a no-op). This Npc is handed observations by a caller that
+already has them, the same way `updateDisposition` is already handed
+an organism/drive it doesn't go looking for itself -- closing that gap
+(an actual world loop deciding who witnesses what) is a separate, later
+increment, not assumed done here.
+
+**Verification**: 7 new tests in `heredityBelief.test.ts`. `tsc
+--noEmit` clean, full suite passing, `vite build` clean.
