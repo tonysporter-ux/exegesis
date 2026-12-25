@@ -8994,3 +8994,91 @@ foragingTradition.test.ts (objective recording, the shift-on-identity-
 change pattern, and attemptImitation's no-op/fires/misimitation/
 dilution behavior). tsc --noEmit clean, full suite passing, vite build
 clean.
+
+## Costly signaling: a real risk of failure, and a separate status reward
+
+A second increment on the foraging/tradition proof case above, prompted
+by a real scholarly question: is there documented evidence that humans
+show a drive toward risky meat-getting that ISN'T fully explained by
+nutrient return? Yes -- the costly signaling / "show-off hypothesis" in
+human behavioral ecology (Hawkes, "Showing off: tests of an hypothesis
+about men's foraging goals," 1991; Hawkes & Bliege Bird, "Showing Off,
+Handicap Signaling, and the Evolution of Men's Work," 2002; Bliege
+Bird, Smith & Bird, "The hunting handicap," 2001) documents hunters
+pursuing large, risky game with a WORSE average caloric return than
+safer alternatives, sharing the proceeds widely -- explained via
+Zahavi's handicap principle: a successful risky catch is an honest
+signal of quality precisely because a weaker forager couldn't fake it.
+Stated plainly: this is a real, actively-debated hypothesis (against
+the Family Provisioning account), not settled consensus.
+
+**What changed**: "prey" previously had no real failure mode -- every
+attempt returned some non-negative energy, just noisier than "plant".
+It now has a genuine Bernoulli success/failure draw, using the exact
+same Holling-rate-based catch-probability convention
+individualModel.ts's own predators already use (scaled by
+`attemptDuration`, mirroring that module's `dt`), plus a pursuit cost
+paid on every attempt regardless of outcome (mirroring
+predatorPursuitCostCoefficient's "cost always, reward only on success"
+structure). "Plant" is unchanged: safe, continuous, always non-negative,
+no risk, no signal. On a successful prey catch only, a SEPARATE signal-
+value channel is generated: `1 - catchProbability` (the less likely the
+catch, the more it signals -- Zahavi's actual claim, an explicit,
+invented functional form, not fit to data). `ForagingBelief` now tracks
+energy and signal as two parallel running estimates, combined into a
+`dominant` target only via an explicit `statusWeight` free parameter
+(`estimate + statusWeight * signalEstimate`) -- statusWeight=0 recovers
+the first increment's nutrient-only behavior exactly, by construction.
+
+**Caught before being committed**: the very first version of the
+catch-probability math used the raw Holling rate directly as a
+probability without `attemptDuration` scaling, producing a
+"probability" over 1 -- a silently deterministic, zero-variance success
+every time, which would have made the whole signaling mechanism inert
+(constant outcomes can't demonstrate anything). Caught by a direct
+sweep before any of this was written into committed code (the
+first-run numbers were suspiciously identical across every seed and
+every statusWeight -- the same kind of tell the RNG-bug retraction
+relied on), fixed by scaling the rate the same way individualModel.ts
+already does.
+
+**Verified by direct sweep, then re-verified end-to-end through the
+real committed functions** (not an illustrative script -- see this
+project's own established lesson from the imitation-weighting finding
+above): with a prey target whose raw expected ENERGY return is
+genuinely worse than plant's (checked: roughly -0.19 vs 0.81 per
+attempt at the swept parameters), an Npc using `recordForagingAttempt`/
+`chooseExploitationTarget` reliably favors plant at statusWeight=0
+(30/30 seeds, both in the standalone sweep and re-run through the real
+Npc-wiring functions) -- the nutrient-rational, regression-safe
+baseline. Past a real, checked threshold (statusWeight around 5-6 at
+these parameters), the same functions reliably favor prey instead
+(29/30 seeds at statusWeight=8) DESPITE its worse raw energy return --
+reproducing the actual empirical puzzle the costly-signaling literature
+describes, not just asserting that the code could in principle do so.
+Near the threshold itself, convergence is genuinely noisy (reported
+honestly, not smoothed over).
+
+**What this does and does NOT establish**: it establishes that a
+single, explicit free parameter can shift an NPC from nutrient-rational
+to status-seeking behavior in a way that quantitatively reproduces a
+real, documented empirical pattern from human behavioral ecology. It
+does NOT establish that `statusWeight` itself should vary by NPC,
+culture, or circumstance (it is a plain caller-supplied number here,
+not derived from anything else in the simulation), and it does NOT wire
+the signal value to anything OTHER NPCs actually perceive or respond to
+(no reputation, alliance, or mate-choice substrate exists yet -- same
+category of gap as every prior proof case's "no live simulation loop"
+caveat). `attemptImitation` now copies both the energy and signal
+estimates for whatever target it transmits, using the PUPIL's own
+statusWeight to decide what that copied belief implies -- a teacher and
+a pupil can value prestige differently.
+
+**Verification**: foragingStrategy.test.ts and foragingTradition.test.ts
+both substantially extended and re-run (26 tests total across the two
+files, up from 19), including explicit checks that a worse-energy
+target is NOT dominant at statusWeight=0 but becomes dominant at a high
+enough statusWeight, that the prey catch probability is correctly
+clamped to [0, 1], and that the pursuit cost is paid on every attempt
+regardless of outcome. tsc --noEmit clean, full suite passing, vite
+build clean.
