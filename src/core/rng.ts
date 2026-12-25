@@ -52,6 +52,20 @@ function hashLabel(label: string): number {
   return h >>> 0;
 }
 
+/** Box-Muller transform: one standard-normal (mean 0, variance 1) sample
+ * from a uniform [0,1) stream. Guards against next() returning exactly 0
+ * (log(0) is -Infinity), which mulberry32 can produce. Shared here so
+ * every module that needs Gaussian-distributed variation (colored noise,
+ * inherited trait variance, ...) draws from the one tested
+ * implementation rather than each re-deriving its own. */
+export function gaussian(rng: Pick<RngStream, "next">): number {
+  let u = 0;
+  let v = 0;
+  while (u === 0) u = rng.next();
+  while (v === 0) v = rng.next();
+  return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+}
+
 export function createRng(seed: Seed): RngStream {
   const next = mulberry32(seed);
 

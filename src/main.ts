@@ -4,6 +4,7 @@ import "./style.css";
 const labs = [
   ["Physical", ""], ["Gravity", "gravity"], ["Matrix", "matrix"],
   ["Geometric", "geometric"], ["Internal Geometry", "internal-geometry"],
+  ["Chemical Field", "chemical-field"], ["Compartment", "compartment"],
   ["Chemistry", "chemistry"], ["Planet", "planet"],
   ["Protocell", "protocell"], ["Collision", "collision"], ["Surface", "surface"],
 ] as const;
@@ -32,6 +33,10 @@ if (experiment === "gravity") {
   void import("./geometric/view");
 } else if (experiment === "internal-geometry") {
   void import("./geometric/internal-lab");
+} else if (experiment === "chemical-field") {
+  void import("./geometric/chemical-field-lab");
+} else if (experiment === "compartment") {
+  void import("./geometric/compartment-lab");
 } else if (experiment === "chemistry") {
   void import("./chemistry/view");
 } else if (experiment === "planet") {

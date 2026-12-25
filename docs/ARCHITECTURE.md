@@ -5452,3 +5452,3105 @@ unmatched-but-previously-alive organism's true fate is still never
 resolved, only frozen; rings and moons emergent from real orbital
 mechanics remain the last unstarted stage from the original
 gravity-lab plan.
+
+## Chemical Field Lab: construction-gated exploitation of a diffusing background medium
+
+**What prompted this:** asked whether the recently-merged Geometric
+Chemistry / Internal Geometry labs could be used to simulate "cells
+developing in liquid." Read both in full first. Found, and said
+plainly before building anything: neither has real liquid physics.
+Geometric Chemistry (`src/geometric/model.ts`) has no medium concept
+at all. The Internal Geometry Lab's "Provisional aqueous gradient"
+option is cosmetic only -- its own UI text says so twice ("provisional
+visualization only", and a diagnostics row reading "Aqueous chemistry:
+Visual placeholder only"); the draw code confirms it's a static CSS
+gradient never read by `step()`. Clarified with the user what "liquid"
+should actually do (a diffusing field of distinct chemicals a circle
+can only exploit depending on its own construction) and which base to
+build on (a new standalone lab over the existing Geometric Chemistry
+circles, not the live biology/planet pipeline) before writing anything.
+
+**What this adds:** two new modules, neither modifying `model.ts`.
+
+- `src/geometric/chemical-field.ts` (pure, fully tested): a
+  multi-species (`NUM_SPECIES = 3`, flavor-labeled `carbon`,
+  `nitrogen`, `sulfur`) concentration field over the same bounded hex
+  lattice circles already live on. Each species has exactly one
+  "receptor" chord (`RECEPTOR_PAIRS`, an evenly-spaced invented
+  convention -- one diametric chord per species) -- a circle can only
+  draw energy from a species if its own real chord graph currently has
+  that exact chord, via `model.ts`'s own real `grow`/`mutate`. Nothing
+  else about a circle's position, bonding, or history matters to
+  uptake -- only its present construction.
+- `src/geometric/chemical-field-lab.ts`: a new standalone route
+  (`?experiment=chemical-field`, "Chemical Field Lab") that steps
+  `model.ts`'s own `step()` (every existing circle rule, unmodified)
+  alongside `stepChemicalField`/`exploitField` each frame, and draws
+  the field as a translucent per-cell RGB hex tint (one channel per
+  species) with each circle's grown receptor chords picked out in that
+  species' color, so which circles can exploit which chemicals is
+  visible at a glance.
+
+**Design choices stated plainly, as invented/simplifying conventions:**
+- Species names are arbitrary flavor labels for otherwise-interchangeable
+  numeric channels -- no stoichiometry, no reaction network, no claim
+  about real carbon/nitrogen/sulfur chemistry.
+- `RECEPTOR_PAIRS`' one-chord-per-species mapping is a deliberately
+  simple, evenly-spaced invented convention, independent of
+  `model.ts`'s own motif/bonding rules.
+- Diffusion is ordinary pairwise-flux relaxation at one global
+  `DIFFUSION_RATE`, not a real PDE solve -- no viscosity, temperature,
+  or turbulence.
+- Uptake is capped at `UPTAKE_RATE` per circle per species per tick,
+  and routed through `model.ts`'s own `state.injected` counter -- the
+  same counter its existing flat energy-reservoir input uses -- so the
+  field is modeled as a second, spatially distributed,
+  construction-gated input source, and `model.ts`'s own
+  `energy()`/`diagnostics()` closed-ledger check keeps balancing
+  exactly rather than needing a second, disconnected accounting system.
+  The lab turns `model.ts`'s own flat reservoir off (`state.rate = 0`)
+  so the field is the circles' only real energy input, but the two
+  mechanisms are otherwise independent and could run together.
+
+**A real bug found and fixed during this work, not just a test fix:**
+the first `stepChemicalField` implementation mutated cells in place
+while iterating the field's own `Map`, so a cell's diffusion result
+depended on Map iteration order within the same tick (effectively
+Gauss-Seidel) -- inconsistent with `model.ts`'s own explicitly stated
+discipline ("every step is evaluated against an immutable copy of the
+previous state"). Fixed by computing every flux from a frozen
+pre-tick snapshot and only then applying deltas to the live cells,
+matching that same discipline. A single-pair isolation test (flagged
+this exact bug on first run: 6.31 instead of the predicted 7.5)
+confirmed the fix produces the closed-form-exact result once properly
+isolated from the rest of the (randomly seeded) field.
+
+**Stated limitations:**
+- No cell division, growth of new circles, or shedding -- out of
+  scope for this change; `model.ts`'s own existing `fragment` rule
+  (total integrity collapse) is the only population-shrinking
+  mechanism, inherited unmodified.
+- `chemical-field-lab.ts` itself (the DOM-wiring view) has no
+  automated test coverage, consistent with this project's existing
+  convention for other lab view files (`internal-lab.ts`, Geometric
+  Chemistry's own `view.ts`) -- only the underlying pure model logic
+  (`chemical-field.ts`) is unit tested.
+- The field only exists over `AREA_RADIUS_FIELD` (kept numerically
+  equal to, but not imported from, `model.ts`'s own `AREA_RADIUS` --
+  cross-checked by a dedicated test so the two can't silently drift
+  apart without failing).
+
+**Verification:**
+- `src/geometric/chemical-field.test.ts`: 10 new tests -- the field's
+  own area radius matches model.ts's real one; every in-area cell is
+  seeded, deterministically, within the stated bounds; exactly
+  `NUM_SPECIES` distinct valid receptor chords exist; diffusion exactly
+  conserves each species' total quantity across the whole field over
+  many ticks; an isolated single-pair spike produces the exact
+  predicted flux (this is the test that caught the ordering bug above);
+  a circle with none of the receptor chords absorbs nothing and leaves
+  the field untouched; a circle with exactly one receptor chord
+  absorbs only that species, crediting its own energy and the field's
+  `totalAbsorbed` by the identical amount; uptake is capped at
+  `UPTAKE_RATE` even when the cell holds far more; uptake never draws
+  more than a near-empty cell actually holds; uptake correctly keeps
+  `model.ts`'s own real `energy()` ledger balanced end to end
+  (circles boosted via its own real `mutate()`, rebaselined the same
+  way `model.ts`'s own tests rebaseline a hand-built `State`).
+- Full project suite: **500/500 passing across 37 files** (up from
+  490/36) -- zero regressions. `npx tsc --noEmit` and `npx vite build`
+  both clean.
+- Live-browser verification was not attempted: this session's client
+  had no reachable browser tool again this turn (Claude in Chrome
+  reported not connected), stated plainly rather than left unclear,
+  same as the tree-of-life entry above.
+
+**Still outstanding:** cell division/shedding tied to accumulated
+species-specific resources, if that's wanted next; a genuine
+visual/screenshot check of this lab too, next time a reachable browser
+tool is available; everything listed as still outstanding in the
+entries above this one, unchanged.
+
+## Chemical Field Lab: natural limits (metabolic upkeep and starvation)
+
+Follow-up to the Chemical Field Lab entry above, prompted by the user's
+own framing: "Natural limits to cells next so they have to do
+something to continue." Before this change, a circle in that lab could
+sit forever with no receptor chord at all and never pay any price for
+it -- exploiting the field was strictly optional. This adds a real
+cost to existing, so a circle has to actually do something (grow and
+keep a receptor chord, over a cell that still has something in it) or
+face a real consequence, not just a missed opportunity.
+
+**Design, in `src/geometric/chemical-field.ts`:**
+- `UPKEEP_RATE = 0.3` -- a flat per-tick energy charge against every
+  circle, regardless of what it did that tick. Invented and tunable,
+  like every other constant in this file; deliberately kept modest
+  relative to `UPTAKE_RATE = 0.5` so one well-maintained receptor over
+  a reasonably stocked cell clears it with a small real margin, but
+  idling earns no slack.
+- `applyUpkeep(state)` debits `UPKEEP_RATE` from every circle's
+  `energy` and credits the identical amount to `state.heat` -- the
+  same ledger convention `model.ts`'s own (unexported) `spend()` uses
+  for every cost it charges, read directly from that file before
+  writing this, so `model.ts`'s own closed-ledger check
+  (`diagnostics().energyError`) keeps balancing exactly even though
+  this cost never passes through `model.ts`'s own code at all.
+- Design precedent: `src/biology/metabolism.ts`'s own header comment,
+  which describes a flat per-tick upkeep where reaching zero from cost
+  alone is starvation -- read and cited as the model for this, not
+  shared code (the two modules' data shapes are unrelated).
+- `starve(state, circle)` -- triggered the instant a circle's energy
+  goes negative from upkeep. Produces the exact same real consequence
+  `model.ts`'s own `fragment` rule produces under structural
+  load -- built from `model.ts`'s own exported helpers (`edgeCount`,
+  `emptyGraph`, `MAX_INTEGRITY`) without editing `model.ts` itself,
+  per the choice to keep this a standalone lab: every chord the circle
+  had grown is shed back to its own `reserve` (material-conserving --
+  the lost `edgeCount` is added back 1:1, nothing vanishes), its graph
+  goes empty, its integrity resets to full, and every bond naming it
+  is released from `state.bonds`.
+- The clamp: a starved circle's negative energy is absorbed into
+  `state.heat` (`state.heat += circle.energy; circle.energy = 0;`)
+  rather than silently discarded or left negative -- keeping
+  `energy(s)` exactly conserved through a starvation event too, not
+  just through ordinary upkeep.
+- Logged via a new `logStarvation()` helper under the existing
+  `"fragment"` rule label and `state.counts.fragment` counter --
+  deliberately not a new rule category, since this is stated to be,
+  and is built to be, the exact same visible consequence as a
+  structural collapse, just under a new cause (unmet upkeep instead of
+  unsupported bond load). `state.events` gets a `"starved (unmet
+  metabolic upkeep); N chords shed and all bonds released"` entry,
+  same 200-entry trim `model.ts`'s own private `event()` uses.
+
+**Wired into `chemical-field-lab.ts`:** `applyUpkeep(state)` runs every
+frame, after `exploitField`, so a circle's income (if any) is credited
+before its flat cost is charged that same tick. The diagnostics panel
+now surfaces `UPKEEP_RATE` and the shared `state.counts.fragment`
+collapse counter (structural and starved collapses aren't
+distinguished in this single counter -- both are the same rule, by
+design, so the lab doesn't claim a distinction the model doesn't
+make). The lab's own intro copy now states the mechanic in plain
+language.
+
+**Honest limitations:**
+- `state.counts.fragment` does not separate starvation-caused
+  collapses from structural-load ones; this is intentional (same rule,
+  same consequence) but means the UI can't currently answer "how many
+  circles starved specifically," only "how many collapsed, for any
+  reason."
+- No cell division, growth-from-surplus, or reproduction yet --
+  this entry only adds a downside for *not* exploiting the field, not
+  an upside for exploiting it well beyond staying alive. Still
+  outstanding, as before.
+- Live-browser verification was not attempted: no reachable browser
+  tool this turn either, stated plainly rather than left unclear, same
+  as every prior entry in this doc.
+
+**Verification:**
+- `src/geometric/chemical-field.test.ts`: 6 new tests (16/16 in this
+  file, up from 10) -- `applyUpkeep` charges every circle and credits
+  `state.heat` the identical total; a circle with enough energy keeps
+  its chords and integrity; a circle driven negative starves (chords
+  to reserve, graph emptied, integrity restored, bonds released,
+  energy clamped to exactly 0); a starvation event is logged under the
+  `"fragment"` rule and bumps `state.counts.fragment`; landing at
+  exactly 0 after upkeep does NOT starve (boundary case); a mixed
+  scatter population run through 5 ticks of upkeep keeps both
+  `energyError` and `materialError` at exactly 0 (rebaselining
+  `state.initialEnergy`/`state.initialMaterial` after manual circle
+  mutation, the same precedent the pre-existing `exploitField` ledger
+  test uses).
+- Full project suite: **506/506 passing across 37 files** (up from
+  500/37) -- zero regressions. `npx tsc --noEmit` and `npx vite build`
+  both clean.
+- One real bug was caught and fixed in the course of writing these
+  tests (not implementation code): the first starvation test assumed
+  `create(2, "cluster")` pre-forms bonds between the center circle and
+  its neighbors; it doesn't -- `create()` never forms bonds itself,
+  only a real `step()`'s own `adhere` roll does. Fixed by manually
+  pushing a bond, consistent with this project's established
+  plain-mutable-data test convention.
+
+**Still outstanding:** everything listed as still outstanding in the
+Chemical Field Lab entry above, unchanged, plus the two limitations
+named just above (no starvation-specific counter; no upside mechanic
+yet, only a downside for neglect).
+
+## Chemical Field Lab: reward side (division), separate counters, irregular circle bodies
+
+Follow-up to the natural-limits entry above, requested directly: break
+the shared starvation/structural-collapse counter apart so the lab can
+report starvation specifically, give circles that keep ahead of
+upkeep an actual benefit instead of only avoiding collapse, and make
+the circles visually irregular.
+
+**Separate counters (`chemical-field.ts`):** `ChemicalField` gained
+two own counters, `starved` and `divided`. Both `starve()` and the new
+`attemptDivision()` (below) still log under one of model.ts's own
+existing rule labels ("fragment" / "grow" respectively) so model.ts's
+shared `state.counts` stay meaningful and consistent with the
+precedent set in the prior entry -- but each also increments its own
+dedicated field counter, so the diagnostics panel can now show, side
+by side, the shared count and the lab-specific cause within it
+("Collapse events, structural or starved (shared counter)" next to
+"...of which starved specifically").
+
+**Division, the reward side (`attemptDivision`, `DIVISION_THRESHOLD =
+12`):** a circle whose energy reaches the threshold -- a sustained
+surplus well above both `UPKEEP_RATE` and `UPTAKE_RATE`, not one lucky
+tick -- buds off a new circle onto an adjacent empty lattice cell, if
+one exists this tick. The parent's own energy and reserve are each
+split exactly in half between parent and child (`Math.floor` on the
+integer `reserve` split keeps the remainder with the parent, so
+nothing is lost even on an odd number); nothing is created or
+destroyed, so model.ts's own `energy()`/`material()` ledgers stay
+closed through a division exactly as they do through upkeep and
+starvation, with no need to touch `state.heat` or `state.injected` at
+all -- a division is a pure transfer, not a cost. The child starts
+with an empty chord graph at full integrity: it inherits a stake of
+energy and reserve but no structure, the same as a freshly `create()`-d
+circle except costed from its parent instead of free. A circle with no
+empty neighboring cell keeps its surplus and can try again next tick;
+division is never forced onto an occupied cell. Logged under the
+existing "grow" rule label, the same precedent `starve()` set for
+"fragment": new growth in the population sense, not a new rule
+category model.ts doesn't have.
+
+**Irregular circle bodies (`chemical-field-lab.ts`, visual only, per
+the user's own explicit choice):** each circle's drawn body is now a
+smooth, deterministic "blob" (16 points around the circle, radius
+perturbed by two low-order sine harmonics seeded from the circle's own
+id, joined by quadratic curves through each pair's midpoint) instead
+of a perfect `ctx.arc`. Seeded from `id` alone, so it's stable frame to
+frame -- no flicker as a circle moves or changes. This is skin only:
+`point()`, which places chord/receptor sites on the RADIUS*0.88
+circle, is untouched, so every structural line drawn on top of a body
+still lands exactly where the real chord graph says it should.
+Verified synthetically (no live browser available) that the radius
+factor stays in [0.83, 1.17] across 500 sampled ids -- always
+positive, close enough to 1 that the shape stays a simple, convex-ish
+blob with no self-intersection risk from the two low harmonics
+involved.
+
+**Honest limitations:**
+- Division only transfers existing energy/reserve; it adds no new
+  capacity to the system (no new reservoir/field input), so a
+  population can grow its circle *count* this way but not create new
+  net resources -- growth is still bounded by what the field and the
+  (now disabled, `state.rate = 0`) flat reservoir actually provide.
+- No upper bound on population growth yet beyond running out of empty
+  adjacent cells and the field itself running dry under more mouths to
+  feed; whether this settles into an equilibrium, oscillates, or simply
+  stalls once the lattice fills has not been observed or characterized
+  here -- that would need an actual run, which wasn't done this round.
+- Live-browser verification of the blob rendering was not attempted:
+  no reachable browser tool this turn (Claude in Chrome reported not
+  connected), checked synthetically instead and stated plainly, same
+  as every prior entry in this doc.
+
+**Verification:**
+- `src/geometric/chemical-field.test.ts`: 5 new tests (21/21 in this
+  file, up from 16) -- a circle below `DIVISION_THRESHOLD` never
+  divides; a circle at or above it with an empty neighbor buds off a
+  child with energy and reserve split exactly in half, an empty graph,
+  and full integrity; a circle with no empty neighboring cell (cluster
+  mode's center circle, surrounded by all 6) keeps its surplus instead
+  of being forced to split onto an occupied cell; a division event
+  logs under "grow" and leaves `field.starved` untouched; a division
+  keeps `energy()` and `material()` exactly balanced.
+- Full project suite: **511/511 passing across 37 files** (up from
+  506/37) -- zero regressions. `npx tsc --noEmit` and `npx vite build`
+  both clean.
+
+**Still outstanding:** everything listed as still outstanding in the
+entries above, unchanged, plus the two limitations named just above
+(division doesn't add new net resources; long-run population dynamics
+unobserved).
+
+## Chemical Field Lab: actually running it -- a real deadlock found and fixed, and an honest look at division
+
+Follow-up to the division/separate-counters/irregular-bodies entry
+above, prompted directly: "Run it." Previously, no one had actually
+run this lab for any length of time; everything about its long-run
+behavior was reasoning, not measurement. This entry is what came from
+doing that, with a real headless script running the exact same
+per-tick sequence `chemical-field-lab.ts`'s own `advance()` uses
+(`step` -> `stepChemicalField` -> `exploitField` -> `applyUpkeep` ->
+`attemptDivision`), for tens of thousands of ticks, across multiple
+seeds (a scratch script, not committed -- see the repeated note on
+`scripts/` elsewhere in this doc).
+
+**A real bug, found by running it: permanent population lockup.**
+The very first run (2,000-5,000 ticks, 3 seeds) showed something
+alarming: population held steady, but `field.starved` climbed by
+roughly the full population size *every single tick*, forever, after
+about tick 20 -- and mean energy settled at exactly 0.00 and stayed
+there. Deeper instrumentation (tracking which circles still held a
+receptor chord, and how many had positive energy) showed the actual
+mechanism: once a circle starves, it loses every chord, including any
+receptor, and its energy is clamped to 0. But in this lab `state.rate
+= 0` (the field is the only other income, by original design), and
+regrowing *any* chord -- via model.ts's own real `grow` rule, or the
+operator `mutate` -- costs `GROW_COST` (2), which a circle holding
+exactly 0 energy can never afford. A chordless circle therefore can
+never earn again under any path: no receptor means no field income,
+and no energy means it can't grow a new receptor either. Every circle
+in every run hit this within about 20 ticks and never recovered --
+the "natural limit" as first built wasn't an ongoing pressure a circle
+could act against, it was a one-way trap for the entire population,
+directly contradicting the stated goal ("so they have to do something
+to continue").
+
+**The fix:** `starve()` now pulls a small bootstrap, capped at
+`GROW_COST`, back out of `state.heat` and credits it to the circle.
+This is not fabricated energy -- `state.heat` is the same closed pool
+`spend()` (and this very starvation clamp) pay into, so pulling a
+little back out and crediting the circle keeps `energy(s)` exactly
+conserved, verified by two new dedicated tests (one with heat
+plentiful, confirming the bootstrap is capped at exactly
+`GROW_COST`; one with heat scarce, confirming it never manufactures
+more than what's actually banked). Construction is still gated by real
+chance afterward -- this only gives a starved circle one real shot at
+regrowing *some* chord, same odds as any other circle, nothing targets
+a receptor specifically. Re-running after the fix: population holds
+steady (24, never fewer -- model.ts never removes a circle, only
+resets it), mean energy stabilizes into a steady, non-collapsing band
+(~1.0-1.3) indefinitely across 100,000 ticks x 3 seeds, and
+`energy()`/`material()` stay exactly closed throughout.
+
+**Division's honest reality, also found only by running it.** With
+the deadlock fixed, `DIVISION_THRESHOLD` was tried at several values
+(12, 8, 6, 5, 4) against the actual running lab. The first attempt to
+tune this went wrong in an instructive way: lowering the threshold to
+4 produced real divisions -- but tracing them down showed they weren't
+earned at all. `INITIAL_ENERGY` (model.ts's own starting value per
+circle) is 6, and by the time a fresh circle's first `applyUpkeep`
+runs it's already at 5.7 -- so any threshold at or below roughly 6
+triggers on the population's own starting deposit as it drains, not
+on anything a circle did. That's a different mechanic (a one-time
+initial thinning of the starting population) than what was asked for
+(a reward for sustained play), so it was reverted.
+
+The real, measured ceiling from genuine ongoing field exploitation
+alone (excluding the first ~50 ticks' initial-deposit transient) was
+then measured directly: across 100,000 ticks, no circle's energy ever
+exceeded **~2.6** from honest, sustained exploitation -- receptor
+chords are rare to grow by chance in the first place, and easily lost
+again to a random prune/rearrange roll or to a fresh starvation event,
+so a circle essentially never holds one long enough to climb far
+above its own upkeep. That leaves no value for `DIVISION_THRESHOLD`
+that is simultaneously safely above the ~6 initial-deposit floor
+(required, or division becomes the fluke described above) and within
+the ~2.6 genuinely-reachable ceiling (required, or division is dead
+code). `DIVISION_THRESHOLD` was left at 12 -- safely above the floor,
+so the fluke can't happen -- rather than lowered into a range where it
+would only look like it worked. Division is therefore, honestly,
+essentially unreachable under the current balance of `UPKEEP_RATE`,
+`UPTAKE_RATE`, and receptor rarity; the code for it is real, tested in
+isolation, and conservation-correct, but a 100,000-tick x 3-seed run of
+the actual lab produced zero division events.
+
+**What it would actually take to make division reachable (not done
+here -- a real design fork, not a bug fix):** some combination of
+raising `UPTAKE_RATE` relative to `UPKEEP_RATE` so a held receptor nets
+more per tick, lowering `UPKEEP_RATE` itself, or protecting a grown
+receptor chord from the random prune/rearrange rolls that currently
+dislodge it before it can accumulate anything -- any of which changes
+the lab's whole balance, not just one constant, and was left as an
+open question rather than guessed at.
+
+**Verification:**
+- `src/geometric/chemical-field.test.ts`: 2 new tests for the
+  bootstrap (23/23 in this file, up from 21); the two prior division
+  tests continue to pass unchanged at the reverted `DIVISION_THRESHOLD
+  = 12`.
+- Full project suite: **513/513 passing across 37 files** (up from
+  511/37) -- zero regressions. `npx tsc --noEmit` and `npx vite build`
+  both clean.
+- The headless scratch run itself (not part of the committed suite,
+  but the actual basis for every claim in this entry): 100,000 ticks x
+  3 seeds, post-fix, zero extinctions, zero ledger drift, zero
+  divisions, population steady at the 24 each run started with.
+
+**Still outstanding:** everything listed above, unchanged, plus:
+whether/how to retune the lab so division is actually reachable
+through play rather than honestly dead code at current constants; a
+real division child, once one does occur, has never been observed
+living long enough to itself divide or starve, since none has occurred
+in any run so far.
+
+## Chemical Field Lab: making division real
+
+Direct follow-up to "Real division" -- the prior entry left division
+honestly unreachable (correct code, zero events in a 100,000-tick x
+3-seed run) rather than fake it working. This entry is the actual
+rebalance, verified the same way: by running it, not by reasoning
+about it.
+
+**What was actually keeping division unreachable, isolated by
+scanning the real mechanics with a scratch script:** a grown receptor
+chord is rare to land (model.ts's own real `grow` rule picks a
+uniformly random absent edge; only 3 of 66 possible edges are any
+species' receptor) and short-lived once grown (model.ts's own random
+`prune`/`rearrange` rolls knock a single-chord circle's only chord
+loose roughly 30% of the time per tick it's up). At the original
+`UPTAKE_RATE` (0.5), a receptor's typical ~3-tick lifespan nets only a
+small fraction of an energy unit before it's gone again -- nowhere
+near enough to ever clear a threshold safely above the ~6
+initial-deposit floor (see the prior entry).
+
+**The fix: `UPTAKE_RATE` raised from 0.5 to 1.5.** Found by scanning
+candidate values (0.5, 1, 1.5, 2, 3, 4) against the real running lab
+(step -> stepChemicalField -> exploit -> upkeep -> division, 50,000
+ticks x 3 seeds each): 0.5 and 1 never produced a division; 1.5 was
+the lowest value that reliably did, from genuine sustained
+exploitation, well after the initial-deposit transient. `UPKEEP_RATE`
+(0.3) was left untouched -- the margin a held receptor nets per tick
+was the thing that needed to grow, not the baseline cost.
+`DIVISION_THRESHOLD` was also left at 12 (unchanged): the fix was
+making the reward reachable, not making the bar lower.
+
+**Verified with the actual committed code, not the scratch scan:**
+100,000 ticks x 3 seeds. Real, earned divisions now occur -- 3, 5, and
+9 respectively, population growing from the starting 24 to 27, 29, and
+33 -- nearly all within the first ~10,000 ticks, then a stable plateau
+for the rest of each run (no further divisions once empty neighboring
+cells and well-stocked field cells both grow scarce in the settled
+population). `energy()`/`material()` stayed exactly closed throughout
+every run. This is genuinely earned, not the initial-deposit fluke
+from the prior entry's first (reverted) attempt: these divisions
+happen at scattered points across the run, well past the point where
+any circle's starting deposit could still account for them, and the
+module-level comments on `UPTAKE_RATE` and `DIVISION_THRESHOLD` were
+rewritten to state this new, measured reality plainly rather than
+leave the prior entry's "essentially unreachable" conclusion stale and
+wrong.
+
+**Honest limits, still true:** division is rare (a few events per
+24-circle population per 100,000 ticks) and self-limiting by design --
+this is a working, earned mechanic, not a tuned-for-guaranteed-growth
+one. No division child, once born, has been observed surviving long
+enough to itself divide in any run so far (worth checking specifically
+if that's ever wanted). The three honest limitations named in the
+"division (the reward side)" entry above (division only transfers
+existing resources, adds no new net capacity to the system; long-run
+population dynamics beyond the observed 100,000-tick plateau are
+unobserved) still stand unchanged.
+
+**Verification:**
+- `src/geometric/chemical-field.test.ts`: all 23 tests still pass
+  unmodified at the new `UPTAKE_RATE` -- the two division tests set
+  circle energy explicitly (20, 50), well clear of the change, and the
+  module's own conservation tests are rate-agnostic by construction.
+- Full project suite: **513/513 passing across 37 files**, unchanged
+  from the prior entry -- zero regressions. `npx tsc --noEmit` and
+  `npx vite build` both clean.
+- The headless scratch run (not part of the committed suite, but the
+  actual basis for every number in this entry): 100,000 ticks x 3
+  seeds with the real committed `chemical-field.ts`/`-lab.ts` code,
+  confirming 3/5/9 real divisions and zero ledger drift.
+
+## Chemical Field Lab: do division's children ever divide again? (investigation, no code change)
+
+Checked directly, as asked, rather than assumed: across the prior
+entry's runs, has any circle born from division ever itself lived to
+divide again (true multi-generational growth, not just a single wave)?
+
+**Method:** a scratch script traced parentage by diffing `state.circles`
+before/after each `attemptDivision()` call (a new id appearing is a
+child; its parent is whichever pre-existing circle's energy dropped to
+almost exactly half what it held a moment before -- division's own
+exact split makes this unambiguous) across 15 seeds x 150,000 ticks of
+the real, committed lab sequence.
+
+**Result: no, not once.** 84 total divisions across the 15 runs, 0 of
+them from a circle that was itself born via division -- every single
+parent was an original starting circle. This is not simply "too little
+data": separately tracking every child's full lifetime showed that 46
+of the 84 children (more than half) DID manage to grow and hold a real
+receptor chord at some point, several drawing genuine field income and
+climbing close to the threshold -- observed peaks up to ~10.1 against
+`DIVISION_THRESHOLD`'s 12 -- genuine near-misses, not nothing. But none
+crossed it. The other 38 children were born with `reserve = 0`
+(`Math.floor(parent.reserve / 2)` when the parent's own reserve was 0
+or 1 at the moment of division) and so could never grow any chord at
+all, by model.ts's own real `grow` rule requiring `reserve >= 1` --
+structurally stuck from birth, a real and so-far-undocumented edge
+case of the division split itself.
+
+**Why children seem to fare worse than originals is not yet pinned
+down.** A plausible but unverified hypothesis: a child is born next to
+its parent, in a patch of the field its own parent was just drawing
+down to reach the threshold in the first place, so its local
+starting concentration may be measurably below the lattice average --
+this was not directly measured and is flagged as a guess, not a
+finding. Two confirmed, measured contributors: (1) the reserve=0 edge
+case above removes close to half of all children from contention
+outright, and (2) the sample is still fairly small (46 children that
+could even try) relative to how rare a receptor-to-threshold climb
+already is for original circles.
+
+**No code changed by this investigation.** It's recorded here because
+it bears directly on `DIVISION_THRESHOLD`/`UPTAKE_RATE` tuning
+decisions and because the reserve=0 case is a real, previously
+undocumented gap in the division design worth fixing if multi-
+generational growth is wanted: e.g. guaranteeing a child reserve of at
+least 1 (at the parent's cost) rather than letting `Math.floor` zero
+it out, so every child at least has a chance rather than being born
+already structurally locked out.
+
+## Chemical Field Lab: fixing the reserve=0 birth defect (still no multi-generational division observed)
+
+Direct follow-up to the investigation above, applying the fix it
+flagged.
+
+**The fix:** `attemptDivision`'s reserve split was `Math.floor(circle.reserve
+/ 2)`, which rounds a parent reserve of 0 or 1 down to a child reserve
+of exactly 0 -- and model.ts's own real `grow` rule requires `reserve
+>= 1`, so such a child could never grow any chord, ever, for its entire
+life. Measured as affecting 38 of 84 children (45%) in the prior
+entry's sample. Now: when the floor would round to 0 but the parent
+has at least 1 reserve, the child is guaranteed exactly 1 instead --
+still paid for by the parent (`circle.reserve -= reserveShare` uses the
+same, now-possibly-bumped, `reserveShare`), never fabricated, so
+`material()` stays exactly closed. A parent with 0 reserve of its own
+genuinely has nothing to give; that narrower edge case is left as is
+rather than manufacturing reserve from nowhere. Two new tests cover
+both paths (parent reserve 1 -> child gets 1, parent pays 1; parent
+reserve 0 -> child still gets 0, nothing fabricated).
+
+**Re-ran the same lineage check after the fix (15 seeds x 150,000
+ticks, real committed code): still zero multi-generational
+divisions.** 75 divisions this run (vs. 84 before the fix -- expected
+noise, not a regression: giving children a real chance to grow changes
+what they do, which cascades through the same shared, deterministic
+random-number stream every other circle also draws from that tick,
+shifting later outcomes for unrelated circles too). So the reserve=0
+defect was real and worth fixing on its own terms, but it was not the
+single thing standing between children and ever dividing again --
+removing it didn't produce a multi-generational event in this sample
+either.
+
+**A further measurement, to ground the leading hypothesis rather than
+leave it a guess:** sampled the chemical field's own concentration at
+each of the 75 birth sites, at the moment of birth, against the
+lattice-wide average at that same tick. Result: a child's own birth
+cell averaged **87% of the lattice average** (3.68 vs 4.23, averaged
+per species) -- measurably depleted, as guessed, but only mildly, not
+dramatically. This confirms the direction of the "born into a patch
+the parent just drew down" hypothesis but shows it's a modest handicap
+(roughly an 13% reduction in available concentration), not nearly
+enough on its own to explain zero-for-121 (84 + the 75 from this run)
+multi-generational attempts. The more likely dominant factor, by
+elimination: division-to-threshold is already rare for *any* circle
+(original circles only managed it 121 times across roughly 230 circle-
+runs x 150,000-250,000 ticks each in total across both lineage-check
+batches), and the pool of children that even get a real chance to try
+is small (dozens, not hundreds) -- consistent with simply not having
+observed the rare event yet, rather than a hard structural wall.
+
+**Verification:**
+- `src/geometric/chemical-field.test.ts`: 2 new tests (25/25 in this
+  file, up from 23).
+- Full project suite: **515/515 passing across 37 files** (up from
+  513/37) -- zero regressions. `npx tsc --noEmit` and `npx vite build`
+  both clean.
+- Two scratch scripts (not committed): the lineage re-check (75
+  divisions, 0 multi-gen, confirmed via the same before/after-energy
+  parentage trace as the prior entry) and the field-depletion sample
+  (87% ratio, above).
+
+**Still outstanding:** multi-generational division has still never
+been directly observed. The reserve=0 fix is a correct, real
+improvement in its own right (removes an unearned structural penalty)
+but did not, by itself, produce the event -- whether it ever will
+without a further rebalance (e.g. a longer run, more seeds, or raising
+UPTAKE_RATE further) is still open.
+
+## Chemical Field Lab: multi-generational division, actually achieved
+
+Direct continuation of "chase it" -- raised `UPTAKE_RATE` again, the
+same lever that first made division real, and this time verified
+multi-generational growth actually happens with the real, committed
+code, not just a scratch approximation.
+
+**What changed:** `UPTAKE_RATE` raised from 1.5 to 2. Found by
+scanning (1.5, 2, 2.5, 3) against the real lab mechanics, tracing
+parentage the same way as the prior two investigations: 1.5 produced
+zero multi-generational divisions across an 8-seed sample; 2 produced
+2; 2.5 produced 3; 3 produced 8 -- a clean monotonic trend. Picked 2,
+the smallest tried value that actually crosses the line, rather than
+over-tuning further than needed. `UPKEEP_RATE`, `DIVISION_THRESHOLD`,
+and the reserve-guarantee fix from the prior entry were all left
+untouched.
+
+**Verified with the real, committed code (not the scan script): 20
+seeds x 150,000 ticks, 191 total divisions, 7 of them
+multi-generational**, spread across 6 of the 20 seeds -- not a fluke
+of one lucky seed. One lineage (seed 13) went a full generation
+further still: an original circle's child (circle 26, born at tick 6)
+itself divided at tick 383 and again at tick 1851, producing two
+grandchildren of the starting population. Another (seed 16) showed a
+child (circle 25) producing two children of its own in quick
+succession (ticks 138 and 143) -- a real branching lineage, not just a
+single extra link. Final populations in the multi-gen seeds ranged
+31-35, up from the starting 24.
+
+**Verification:**
+- No new unit tests added for this entry -- `UPTAKE_RATE` is already
+  exercised symbolically throughout `chemical-field.test.ts` (no test
+  hardcodes its old value), and multi-generational division is an
+  emergent, population-scale outcome of existing, already-tested
+  mechanics (division, upkeep, starvation, the reserve guarantee) at a
+  new parameter value, not new code needing its own unit tests.
+- Full project suite: **515/515 passing across 37 files**, unchanged
+  from the prior entry -- zero regressions. `npx tsc --noEmit` and
+  `npx vite build` both clean.
+- The headless lineage-tracing script (not committed; see the
+  repeated note on `scripts/` elsewhere in this doc): 20 seeds x
+  150,000 ticks against the real committed `chemical-field.ts`,
+  confirming 7 real multi-generational lineages, several seeds showing
+  it more than once, one branching, one three generations deep.
+
+**Still outstanding:** division remains rare and population growth
+self-limiting (plateaus once empty neighboring cells and well-stocked
+field cells grow scarce), both by design; this entry made a third
+generation and branching lineages reachable, it did not make division
+common or remove the self-limiting plateau. Deeper lineages (four
+generations or more) have not been looked for specifically.
+
+## Chemical Field Lab: why generation depth caps at 2 -- the field never refills (investigation, no code change)
+
+Following up on "deeper lineages (four generations or more) have not
+been looked for specifically": chased generation depth directly.
+
+**First attempt: raise `UPTAKE_RATE` further.** A scratch script
+(matching the real committed `exploitField`/`applyUpkeep`/
+`attemptDivision` logic, including the reserve-guarantee fix) scanned
+`UPTAKE_RATE` at 2, 2.5, 3, 4, and 5 against 10 seeds x 150,000 ticks
+each, tracing real parentage to find the deepest lineage at each
+value:
+
+```
+UPTAKE_RATE=2:   max generation depth = 2, total divisions = 88
+UPTAKE_RATE=2.5: max generation depth = 2, total divisions = 109
+UPTAKE_RATE=3:   max generation depth = 2, total divisions = 137
+UPTAKE_RATE=4:   max generation depth = 2, total divisions = 148
+UPTAKE_RATE=5:   max generation depth = 2, total divisions = 147
+```
+
+Raising the uptake rate 2.5x past its shipped value increases total
+divisions but never once unlocks generation 3 -- the lever that made
+generation 1 and generation 2 reachable stops working here. That is
+a real, measured result, not a guess.
+
+**Second attempt: check whether grandchildren are blocked by
+crowding or simply never earn enough.** A diagnostic against the real
+committed code tracked, for every generation->=2 circle, its peak-ever
+energy and whether it ever reached `DIVISION_THRESHOLD` (12) at all.
+Across the seeds sampled, grandchildren's peak-ever energy topped out
+around 6.3-6.4 -- roughly half the threshold -- and zero of them ever
+reached 12, whether or not an empty neighboring cell was available.
+Lattice crowding is not the bottleneck; grandchildren simply never
+accumulate enough energy to approach division in the first place.
+
+**Root cause, confirmed directly: the chemical field is a one-time,
+non-renewing resource, and it is almost entirely consumed within the
+first ~10-20% of any run.** Instrumented a direct measurement of
+total remaining field quantity (summed across all species and cells)
+over a full 150,000-tick run:
+
+```
+initial total field quantity (all species): 1798.52
+t=15000  remaining=87.00  (4.8% of initial)  totalAbsorbed=1711.52
+t=30000  remaining=20.32  (1.1% of initial)  totalAbsorbed=1778.20
+t=45000  remaining=4.68   (0.3% of initial)  totalAbsorbed=1793.84
+t=60000  remaining=0.94   (0.1% of initial)  totalAbsorbed=1797.58
+t=90000  remaining=0.05   (0.0% of initial)  totalAbsorbed=1798.47
+t=150000 remaining=0.00   (0.0% of initial)  totalAbsorbed=1798.52
+```
+
+The field has no regeneration mechanism (`createChemicalField` seeds
+it once; `stepChemicalField` only diffuses existing material, never
+adds any); `totalAbsorbed` converges on the full initial deposit and
+then everything goes flat. Population (30 circles here) stops
+changing once the field is dry, because nobody can earn fresh energy
+from it anymore -- diffusion just keeps redistributing dust. In other
+words, every division event this lab has ever produced, across every
+prior entry in this log, happened inside a brief "gold rush" window
+covering roughly the first 15,000-30,000 ticks of a 150,000-tick run
+-- the remaining 80-90% of every long run we've been using to hunt
+for deeper lineages was pure, confirmed stasis. Raising `UPTAKE_RATE`
+only makes the gold rush shorter (the same fixed pie gets consumed
+faster), which is exactly why it stopped moving the needle on depth:
+there was never more total resource to divide up, no matter how fast
+any one circle could draw on it.
+
+**Implication, not yet acted on:** generation-3+ lineages are gated
+by the total one-time resource budget divided among a growing
+population, not by any per-tick rate. Unlocking them would mean
+changing the field's resource budget itself (a bigger initial
+deposit, to extend the gold-rush window and give more generations a
+chance to cycle through it before the well runs dry) or introducing
+genuine regeneration (a structurally bigger change, and one that cuts
+against this lab's deliberate design so far: the field has been a
+strictly finite, non-renewing quantity, matching the project's
+closed-ledger conservation ethos used everywhere else in Geometric
+Circle Chemistry). A scan of `INITIAL_CONCENTRATION_MAX` (the one
+knob that controls the size of the initial deposit without changing
+its finite nature) is in progress to check the cheaper option before
+considering the bigger one.
+
+## Chemical Field Lab x Compartment Permeability Lab: checked for a real hook, found none yet (investigation, no code change)
+
+A second, separate lab landed on `main` (PRs #18/#19): a standalone
+Compartment Permeability experiment (`src/geometric/compartment-lab.ts`,
+explicitly its own "independent reduced-order experiment... not the
+existing cell engine") -- flowing chemical field, two chambers with
+a tunable permeable opening, excess accumulation causing swelling and
+rupture. Checked whether this lab's "permeability bounds exchange,
+overload ruptures" idea has a real, already-computed hook into the
+Chemical Field Lab's circles, rather than assuming one.
+
+**Hook 1: tie uptake rate to `integrity` (model.ts's own bond-load
+stress stat), as a permeability dial.** Measured directly: across 5
+seeds x 150,000 ticks, sampled every 1,000 ticks (24,000 samples),
+`integrity` never once dropped below `MAX_INTEGRITY`, and zero bonds
+ever formed. This lab runs circles in `"scatter"` mode and nothing in
+its tick sequence causes adjacent circles to bond, so `integrity` is
+a dead stat here -- reusing it would be a no-op, not a real hook.
+
+**Hook 2: give a circle a rupture consequence when it's stuck at/above
+`DIVISION_THRESHOLD` with no empty neighbor to divide into** (the
+already-possible but currently inert branch in `attemptDivision`:
+`if (!spot) continue;`) -- the direct analog of the Compartment Lab's
+"transfer keeps happening, nothing relieves it until rupture."
+Measured directly against the real committed code: across 8 seeds x
+150,000 ticks, checked every tick (1.2 million checks), a circle sat
+blocked at/above threshold only 3 times total, peaking at 13.99
+before a neighboring cell opened back up. The lattice has enough
+room relative to population that landlocked overload practically
+never happens -- building a rupture mechanic on this hook would be
+dead code, the same mistake as the earlier `DIVISION_THRESHOLD=4`
+false positive.
+
+**Conclusion:** the two labs are honestly exploring different pieces
+of the same larger puzzle (construction-gated resource exploitation
+vs. boundary permeability and catastrophic overload), but at current
+population densities there is no real mechanical intersection point
+between them to wire together without inventing a scenario that
+doesn't actually arise in either lab's real dynamics. No code
+changed. A genuine wire-up would need a deliberate, larger change to
+population density or lattice crowding first (not attempted here, and
+not requested) -- or acceptance that these stay separate experiments
+until a real need to combine them appears.
+
+## Chemical Field Lab: lattice size doesn't unlock deeper lineages either (investigation, no code change)
+
+Following the `INITIAL_CONCENTRATION_MAX` finding (scarcity was real,
+fixing it jumped max generation depth from 2 to 3-4 and divisions
+from ~31 to ~324-412 before plateauing against the lattice's own
+fixed size), tested the other half of that plateau directly: does a
+bigger lattice (`AREA_RADIUS` in model.ts, mirrored as
+`AREA_RADIUS_FIELD` in chemical-field.ts) unlock deeper lineages,
+now that chemical scarcity is no longer the bottleneck?
+
+Tested against the real `create`/`step`/`inArea` from model.ts (not a
+scratch duplicate) by temporarily widening `AREA_RADIUS` in-place,
+running the real logic, then reverting via `git checkout` before the
+next value -- never committed. `INITIAL_CONCENTRATION_MAX` held fixed
+at 30 (the confirmed-good value). 4 seeds x 100,000 ticks per value
+(reduced sample, matching the equal-footing comparison used for the
+concentration scan, chosen for reliability against this environment's
+repeated mid-run restarts):
+
+```
+AREA_RADIUS=6:  max generation depth = 4, total divisions = 324
+AREA_RADIUS=9:  max generation depth = 3, total divisions = 609
+AREA_RADIUS=12: max generation depth = 3, total divisions = 930
+```
+
+Total divisions scale up cleanly with lattice area (more room, more
+parallel lineages existing at once) -- but max generation depth does
+not climb with it; if anything it's flat-to-lower, well within the
+noise of a 4-seed sample for a rare event. Combined with the earlier
+`UPTAKE_RATE` scan (2 through 5, depth flat at 2) and the
+`INITIAL_CONCENTRATION_MAX` scan (10 through 200, depth peaking at
+3-4 and not climbing further), three independent levers have now
+been tried -- uptake speed, total chemical supply, and physical room
+to divide into -- and none of them push generation depth past roughly
+3-4. All three increase how MANY lineages can exist in parallel; none
+increase how DEEP any single lineage can go.
+
+**Conclusion:** depth is not resource- or space-constrained. It looks
+structurally capped by the per-lineage mechanics themselves: a child
+inherits exactly half its parent's energy at division and starts with
+an empty chord graph, so every generation has to independently climb
+from roughly half of 12 back up to 12 again, at the same fixed
+per-tick uptake rate, regardless of how much total chemical or room
+exists elsewhere in the world. More parallel space just means more
+lineages get to attempt that same fixed climb, not that any one
+climb gets easier. Reaching deeper generations on purpose would mean
+changing that per-lineage math itself (a different inheritance split,
+or a different division threshold now that the bootstrap and
+reserve-guarantee fixes are in place -- both of which could behave
+differently from when `DIVISION_THRESHOLD=4` was tried and reverted
+as a false positive, since that was tested before several of these
+fixes existed) -- not anything tried in this entry. No code changed.
+
+## Chemical Field Lab: DIVISION_THRESHOLD scan -- a fourth lever, same ceiling (investigation, no code change)
+
+Chased the remaining per-lineage-math candidate from the previous
+entry: lower `DIVISION_THRESHOLD` now that the bootstrap and
+reserve-guarantee fixes exist (it was only tried and reverted at 4
+before those fixes, and before `INITIAL_CONCENTRATION_MAX` was raised
+to 30). Scanned 7 through 12 against the real `exploitField`/
+`applyUpkeep`/division logic, `INITIAL_CONCENTRATION_MAX` held at 30,
+4 seeds x 100,000 ticks:
+
+```
+THRESHOLD=7:  depth=3, divisions=411, earliest division at tick 1
+THRESHOLD=8:  depth=3, divisions=411, earliest division at tick 2
+THRESHOLD=9:  depth=4, divisions=389, earliest division at tick 3
+THRESHOLD=10: depth=4, divisions=383, earliest division at tick 3
+THRESHOLD=11: depth=3, divisions=292, earliest division at tick 6
+THRESHOLD=12: depth=4, divisions=324, earliest division at tick 6 (shipped value)
+```
+
+Checked the suspiciously early "earliest division" ticks against the
+earlier `DIVISION_THRESHOLD=4` false-positive precedent before trusting
+these numbers: that false positive was specifically about a circle
+dividing with **zero** real field exploitation, purely off its
+draining `INITIAL_ENERGY` deposit. That isn't what's happening here --
+`state.rate` is 0 (the field is the only energy source in this lab, as
+always), so any energy gain *must* come through `exploitField`. The
+fast early divisions instead trace to `motif()` in model.ts: a
+newly-created circle's starting chord graph isn't empty, it's one of
+five pre-built motifs (3-6 edges, randomly rotated) -- so some of the
+24 initial scattered circles start already holding one of the three
+receptor pairs by chance, and can exploit the field from tick 1. That's
+real field consumption, just unusually fast for a few lucky starting
+circles; it is categorically different from the old deposit-draining
+false positive and doesn't invalidate these numbers. (Only the initial
+population gets a motif graph -- every child from `attemptDivision`
+still starts from `emptyGraph()`, so this head start can only ever
+affect a first-generation division, never a deeper one.)
+
+With that cleared up, the real reading of the scan: no threshold from
+7 to 12 pushes max generation depth above 4, and several (7, 8, 11)
+land at 3. This is a fourth independent lever -- after `UPTAKE_RATE`,
+`INITIAL_CONCENTRATION_MAX`, and `AREA_RADIUS` -- that changes total
+division count substantially without changing the depth ceiling.
+
+**Updated conclusion:** every tunable constant in this system has now
+been scanned across a wide range, and all four point the same way.
+The ceiling isn't a constant waiting to be found -- it's the
+inheritance rule itself: a child always gets exactly half its
+parent's energy and an empty chord graph (`energyShare =
+circle.energy / 2`, in `attemptDivision`), so every generation
+restarts the same climb regardless of how the surrounding economy is
+tuned. Moving the ceiling further would mean changing that rule (a
+less punishing split, a graph the child doesn't have to regrow from
+scratch, or similar) -- a change to the mechanic itself, not a
+constant, and a bigger decision than anything tuned in this chase so
+far. Not attempted here. No code changed.
+
+## Chemical Field Lab: chord inheritance -- the real fix for generation depth, verified
+
+Shipped the fix the previous four entries converged on: the ceiling
+wasn't any constant (`UPTAKE_RATE`, `INITIAL_CONCENTRATION_MAX`,
+`AREA_RADIUS`, `DIVISION_THRESHOLD` had all been scanned across wide
+ranges with no effect on max depth), it was the division rule itself
+-- every child restarted from a completely empty chord graph,
+regardless of what its parent had built.
+
+**The change:** `attemptDivision` now has the child inherit one chord
+from its parent instead of starting empty -- a receptor-pair chord if
+the parent holds one (the most useful thing to inherit, letting the
+child feed immediately instead of waiting on a lucky `grow` roll),
+otherwise any chord it holds, otherwise none if the parent has none.
+The parent gives the chord up (`setEdge(parent, ..., false)` paired
+with `setEdge(child, ..., true)`) rather than the child getting a free
+copy, so the chord moves rather than being duplicated -- model.ts's
+own `material()` ledger (reserve + edgeCount) stays exactly closed
+through this, the same discipline as every other change in this lab.
+
+Also raised `INITIAL_CONCENTRATION_MAX` from 10 to 30, the clear win
+identified in the scan two entries back, before the lattice-size
+plateau set in.
+
+**Verified the two are complementary, not redundant, before shipping
+either alone:** at the original `INITIAL_CONCENTRATION_MAX=10`, chord
+inheritance by itself still capped at depth 2 -- there isn't enough
+chemical for an inherited chord to matter if the field runs dry in the
+first few thousand ticks regardless. At `INITIAL_CONCENTRATION_MAX=30`
+without chord inheritance, depth capped at 4 (324 divisions). With
+both together: depth 8 (424 divisions), an 8-seed x 100,000-tick
+sample.
+
+**Verified against the real committed code after shipping, not just the
+scratch duplicate used to find it** (real `create`/`step`/
+`exploitField`/`applyUpkeep`/`attemptDivision`, parentage traced by the
+established before/after-energy-diffing technique): 424 total
+divisions across 8 seeds -- exactly matching the scratch prediction --
+with max generation depth reaching 8 (seed 6), final populations
+growing from the starting 24 to 69-87 per seed (up from ~30 at the
+original parameters). Individual seeds: depths of 3, 4, 4, 4, 5, 5, 5,
+and 8.
+
+Added three new tests to `chemical-field.test.ts` (25 -> 28): a parent
+holding a receptor chord hands it to the child and loses it itself; a
+parent holding only a non-receptor chord hands that one down instead;
+and model.ts's own `energy()`/`material()` ledgers stay exactly closed
+through a division where a chord is handed down. The existing
+"buds off a child" test was adjusted to explicitly start the parent
+from an empty graph, isolating what it was actually testing (the
+energy/reserve split) from the new chord-inheritance behavior, which
+now has its own dedicated coverage.
+
+Full project suite: **518/518 passing across 37 files** (up from
+515 -- the 3 new tests, zero regressions). `npx tsc --noEmit` and
+`npx vite build` both clean (a pre-existing, unrelated `tsc` failure
+in `compartment-lab.ts` -- from the separately-merged Compartment
+Permeability Lab, PRs #18/#19 -- predates this change and isn't gated
+by CI, which runs `npm test` and `npm run build`, not `tsc` directly).
+
+**Still outstanding:** depth 8 is what this specific scan happened to
+find, not a proven new ceiling -- a dedicated depth-scan the way the
+four earlier levers were each scanned hasn't been run against this
+fix yet. The lattice-size plateau from two entries back (divisions
+capping at a fixed-area board regardless of chemical abundance) still
+applies on top of this change and hasn't been revisited together with
+it.
+
+## Chemical Field Lab: chord inheritance, scanned at scale -- depth is a distribution, not a guarantee
+
+The previous entry's depth-8 result came from an 8-seed sample and
+was flagged as "not a proven new ceiling." Scanned properly at the
+same scale used for the original multi-generational verification: 20
+seeds x 150,000 ticks, real committed code, parentage traced by the
+established before/after-energy-diffing technique.
+
+```
+Per-seed max generation: 5,5,4,3,4,8,5,4,4,6,4,5,4,5,4,6,5,5,4,4
+Total divisions: 1028 across 20 seeds (mean ~51/seed)
+```
+
+Max observed depth across the full sample is still 8 (seed 6 only) --
+it wasn't a fluke of the smaller sample, it reappears. But it's the
+outlier, not the typical outcome: the distribution clusters at 4-6,
+median 4-5. Before chord inheritance, the strict maximum across every
+seed and every one of the four previously-scanned levers never
+exceeded 4. Now 4 is roughly the floor of the typical range, not the
+ceiling -- a real, repeatable improvement, not a guarantee that any
+given run reaches depth 8. Some lineages still die out around
+generation 4-6; which ones go deeper looks like it depends on
+specifics of a run (which cells stay well-stocked, which direction a
+lineage happens to spread) rather than anything systematically
+different about seed 6 in particular.
+
+No code changed in this entry -- confirms the shipped fix at proper
+scale rather than introducing anything new.
+
+## Chemical Field Lab: ambient regeneration -- making multi-chord bodies economically viable
+
+The user's longer-term goal is real metabolic chambers: free-floating
+shaped particles, chord-graph lines marking openings between them,
+reactive chord surfaces transforming particles on contact, cross-
+feeding between circles. Investigated this session and found blocked
+on a clean, measurable prerequisite -- circles essentially never
+sustain 2+ simultaneous chords (99.92% of sampled circles hold zero
+chords at any moment; 2+ held in only 8 of 76,093 samples across a
+5-seed x 100,000-tick scan). Chambers need multiple crossing chords to
+exist at all, so this had to be fixed first.
+
+**Diagnosis, in order of what was ruled out:**
+
+1. Measured WHERE chords are lost (before/after `edgeCount` diffing
+   around each phase, 5 seeds x 100,000 ticks, real code): 861,401
+   grown via model.ts's own `grow` rule; only 2,414 lost to model.ts's
+   own `prune` rule; 859,460 lost to `starve()` wiping the whole
+   graph; 273 given away to children at division. starve() dominates,
+   prune is nearly negligible in aggregate.
+
+2. Prototyped graduated starvation (lose one chord, not the whole
+   graph, on a negative-energy tick): 2+-chord samples rose from 8-in-
+   76,093 to 33-in-109,762 (roughly 4x) but stayed under 0.1% of the
+   population. A real improvement, nowhere near sufficient alone.
+
+3. Checked reserve scarcity as a possible separate blocker: not it.
+   86.7% of sampled circles hold reserve>=1, and even restricted to
+   circles already holding a chord, only 34.7% were reserve-starved.
+
+4. Directly measured the race a 1-chord circle faces (does it grow a
+   second chord before losing the one it has, before/after `edgeCount`
+   diffing per circle per tick, 5 seeds x 100,000 ticks): only a
+   12.9-14% win rate (904 wins vs 6,105 losses in the first measurement).
+   Grow-wins and strip-losses resolve at nearly identical speed (median
+   3 ticks either way) -- this is not a latency problem, it is a
+   frequency problem: losses vastly outnumber wins regardless of how
+   fast either resolves.
+
+5. Split that race by whether the held chord was a receptor pair:
+   13.81% win rate for receptor-holders vs 8.44% for non-receptor --
+   real but small, ruling out "which specific chord" as the dominant
+   factor (if income from the field were the deciding factor, the gap
+   should have been far larger).
+
+6. Split the same race by tick (first 20,000 vs the remaining 80,000
+   of a 100,000-tick run): 904-of-904 wins and 6,075-of-6,105 losses
+   happened in the first 20,000 ticks; the remaining 80,000 ticks
+   produced almost no activity (30 losses, 0 wins) -- directly
+   confirming the field-depletion finding from earlier in this
+   project (one-time deposit, down to ~0% by tick 90,000) as the
+   deciding constraint: the system has a brief productive window, then
+   goes dormant.
+
+7. Scanned UPKEEP_RATE down by 6x (0.3 -> 0.05): win rate barely moved
+   (13.97% -> 16.80%), 2+-chord share stayed flat at 0.03-0.06%. Ruled
+   out the upkeep tax's magnitude, within any realistic range, as the
+   lever.
+
+8. One more check at the extreme: UPKEEP_RATE scanned all the way to
+   exactly 0 (0.3, 0.01, 0.001, 0). The result was not a continuation
+   of the gradual trend -- 0.01 and 0.001 only inched up (27%, 29%
+   win rate; 0.14%, 0.86% 2+-chord share), but exactly 0 jumped to a
+   78.4% 2+-chord share. A sharp threshold, not a smooth curve: against
+   a one-time depleting pool, ANY nonzero constant tax guarantees
+   eventual starvation once local supply runs dry -- a matter of when,
+   not if. Zero upkeep "fixes" it only by removing the survival
+   pressure entirely, defeating the point of the metabolic-upkeep
+   feature (a circle, once established, would never need income
+   again).
+
+9. Tested combining graduated starvation with protecting a circle's
+   last chord from `prune` (letting prune only fire when chords.length
+   >= 2): no improvement over graduated starvation alone (0.020% vs
+   0.030%) once correctly implemented. (A first attempt at this
+   measured 0.013% -- WORSE than graduated-starve alone -- because the
+   scratch "undo" only reversed the chord removal and reserve credit,
+   not the STEP_COST energy `prune` had already spent inside the real
+   `step()`, making it strictly worse than either real outcome. Fixed
+   by also refunding the spent energy/heat before concluding anything.)
+
+10. Tested biasing `grow`'s target toward filling a missing receptor
+    pair instead of model.ts's own uniform-random choice among all 66
+    possible edges (only 3 of which are receptor pairs): no improvement
+    (10-in-187,838 vs the unmodified baseline's 8-in-76,093, within
+    noise either way). This targets the wrong layer -- it only matters
+    once a circle already has 2+ chords, which is the rare event being
+    chased in the first place.
+
+**The fix:** make the field a renewable resource instead of a one-time
+deposit -- a slow, constant, unlimited inflow, not a bigger pile.
+Added `regenerateField` (new function, separate from
+`stepChemicalField` so diffusion's own "exactly conserves total
+quantity" test stays testing only diffusion): every cell below
+`REGEN_CAP` for a species moves up toward it by `REGEN_RATE` each
+tick. Deliberately only ever raises a concentration, never lowers one
+already above the cap (an earlier version used a plain `Math.min(cap,
+c + rate)`, which looks equivalent but silently clamps DOWN any cell
+that started above the cap -- freshly seeded cells legitimately can,
+since `INITIAL_CONCENTRATION_MAX=30 > REGEN_CAP=20` -- destroying real
+concentration rather than just capping future growth; caught by a
+dedicated test before this shipped).
+
+Scanned RATE (0.05, 0.1, 0.2) and CAP (10, 20) in scratch against the
+real `step()`/chord-inheritance/division code (8 seeds x 100,000
+ticks except where noted): RATE=0.05/CAP=10 lifted the 2+-chord share
+from the one-time-pool baseline's 0.01% to 0.37% overall, and
+critically the LATE-window share (last third of a 150,000-tick run)
+came out higher than the overall average (0.48% vs 0.37%) -- unlike
+every one-time-pool variant tried, which always decays toward zero in
+the run's back half, this trends toward a sustained state instead.
+RATE=0.1 was nearly identical to 0.05 at the same cap (already
+saturating against the ambient ceiling); CAP=20 vs 10 at RATE=0.1
+added a further, smaller improvement (0.43%/0.65%). Diminishing
+returns in both directions, no further hidden threshold found.
+
+Shipped `REGEN_RATE=0.1`, `REGEN_CAP=20` -- deliberately modest (well
+below `INITIAL_CONCENTRATION_MAX=30`) to keep real scarcity rather
+than trivialize the economy toward the degenerate zero-upkeep case.
+Verified against the real shipped code (not a scratch duplicate, same
+parentage-tracing technique used throughout this project, 5 seeds x
+150,000 ticks): 0.33% overall / 0.34% late-window 2+-chord share, max
+chord count observed 10, max generation depth 6, 515 total divisions
+-- consistent with the scratch prediction, no longer decaying to zero
+over a run's back half.
+
+This is a genuine, if modest, fix to the right mechanism (confirmed
+root cause: income can never outlast a one-time pool against ANY
+nonzero ongoing cost), not a guarantee that multi-chord bodies are now
+routine -- 0.33% is a large improvement over 0.01% but still a small
+minority of the population at any sampled moment. Whether this is
+enough headroom to build openings/chambers/particle chemistry on top
+of, or whether REGEN_RATE/REGEN_CAP need further tuning once that work
+is underway, is an open question for the next stage, not something
+this entry claims to have settled.
+
+The extended conservation invariant (`totalField(field) +
+field.totalAbsorbed - field.totalRegenerated` per species) is now
+tracked and tested in place of the old two-term version, since the
+field is no longer a closed system on its own -- `totalRegenerated` is
+the new, explicit accounting for the deliberate external inflow.
+
+## Chamber/metabolism roadmap, stage 2: openings from site degree
+
+Stage 1 (ambient regeneration, previous entry) made multi-chord bodies
+possible, not routine. Stage 2 doesn't depend on that getting better:
+it's the opposite kind of work -- pure geometry over a chord graph,
+provable against hand-constructed graphs, with no dependency on how
+often the live population actually holds multiple chords at once.
+That empirical question stays open; this doesn't need it answered to
+proceed.
+
+Added `src/geometric/openings.ts`, reusing model.ts's own existing
+`degree(graph, site)` (already used internally by the `rotate` rule,
+already has incidental test coverage) rather than reimplementing
+anything. New, not reused: the mapping from a site's degree to an
+opening classification -- the user's own description was "different
+number of lines meeting at that point might change the size or shape
+of the opening." Stated plainly as an invented convention (nothing in
+model.ts or chemical-field.ts implies it): degree 0 is not an opening
+at all (solid perimeter, omitted from the output rather than returned
+as a zero-size entry); degree 1 is "narrow"; degree 2 is "wide"; 3 or
+more is "complex". Three tiers rather than one per possible degree
+value (degree can run up to SITES-1=11) because nothing downstream
+yet (no particle shapes, no reactive surfaces -- stages 4-5) gives a
+reason to distinguish degree 3 from degree 7 more finely than
+"complex" -- revisit once those stages exist and actually need it,
+rather than inventing granularity nothing yet consumes.
+
+Does not touch model.ts, chemical-field.ts, or the lab's own tick
+loop -- not wired into the live simulation yet, deliberately: the next
+real question (stage 3, chambers from chord-crossing geometry) needs
+this piece to exist and be trustworthy first, same incremental
+discipline as every other stage so far.
+
+## Chamber/metabolism roadmap, stage 3: chambers from chord-crossing geometry
+
+Added `src/geometric/chambers.ts` (`chamberCount(graph)`), counting how
+many interior regions a chord graph divides the disk into -- per the
+user's own description, "if the cell has one line bisecting it then it
+is split into two chambers." Unlike stage 2's opening-kind mapping,
+this is not an invented convention -- it's real planar geometry,
+exactly correct for any input, not a judgment call.
+
+The naive formula (`1 + chords + crossing pairs`) silently assumes no
+three chords ever meet at exactly the same interior point. Checked
+computationally before trusting that assumption, rather than after:
+it's false for this circle's own geometry. chemical-field.ts's
+RECEPTOR_PAIRS are explicitly diametric chords, and for these 12
+evenly-spaced sites, all 6 possible diameters are concurrent at the
+exact dead center simultaneously (one point where 15 = C(6,2) pairwise
+crossings coincide) -- and scanning every triple of non-adjacent
+diagonals found 108 FURTHER "accidental" concurrences scattered
+elsewhere (points where 3 or 4 chords meet, not just 2), a real,
+under-known property of regular even-sided polygons' diagonals. Since
+the circles this roadmap cares about most are exactly the ones holding
+multiple receptor chords -- i.e. multiple diameters -- this isn't an
+edge case to shrug off, it's the central case: a naive count would
+overcount regions at precisely the configurations the whole roadmap
+exists to make more common.
+
+Fixed by building the actual planar graph (12 fixed boundary sites
+plus one vertex per distinct interior crossing point, with numerically
+coincident crossings clustered into a single shared vertex rather than
+counted separately) and reading off the region count via Euler's
+formula. Clustering epsilon (1e-6) was chosen by checking, not
+assuming: real crossings among this site set's diagonals cluster into
+clean, exactly-integer-sized groups (15, 6, 6, ...) matching C(k,2) for
+whole numbers of concurrent chords, never an ambiguous in-between
+distance -- no genuine near-miss cases found to confuse the clustering.
+
+Every hardcoded expected value in chambers.test.ts (0 chords -> 1; one
+chord -> 2; two non-crossing -> 3; two ordinary crossing -> 4; the
+three-diameter case -> 6, not 7; a genuinely non-concurrent triple,
+found by explicit search rather than assumed -> 7; a 4-way accidental
+concurrency not involving any diameter -> 8, not 11; all 6 diameters
+at once -> 12) was cross-checked against an independent Python
+re-implementation of the same approach before being trusted, so a
+TS-specific translation bug wouldn't share an error with the arithmetic
+used to derive the expected number.
+
+Does not touch model.ts, chemical-field.ts, or openings.ts, and is not
+wired into the Chemical Field Lab's tick loop yet. Stage 4 (particles
+with shape-classes) is next.
+
+## Chamber/metabolism roadmap, stage 4: particles with shape-classes
+
+Added `src/geometric/particles.ts`: a `Particle` is a `{ species,
+shape }` pair, where `shape` is a `ShapeClass`, and `fitsOpening(particle,
+opening)` is the one rule this stage needed -- can a particle of this
+shape-class physically pass a given opening at all.
+
+The one real design decision: shape-class reuses stage 2's own
+`OpeningKind` (narrow/wide/complex) directly, rather than inventing a
+second taxonomy for particles. The whole reason a particle needs a
+shape-class is so a future reactive surface can ask whether it fits a
+given opening; two separately-maintained scales would need an ad hoc
+cross-reference table between them for no reason, invented out of
+nothing. Sharing one ordered scale turns fit into a plain size
+comparison against that one order (narrow < wide < complex, read off
+`OPENING_KINDS` itself, not re-hardcoded) -- a narrow particle passes
+any opening, a complex particle only a complex one, matching the
+user's own image of a single bisecting line making a plain opening
+versus several lines converging making a more permissive one.
+
+Scoped deliberately narrow, same discipline as stages 2 and 3: this is
+pure classification and a fit predicate, not a conversion of
+chemical-field.ts's scalar per-cell concentrations into discrete
+floating particle objects (the user's full vision), and not reactive
+chord surfaces, in-chamber transformation, or cross-feeding uptake --
+all explicitly stage 5. Converting the field's data representation is
+real, separate work with its own tested invariants to re-derive, not
+something to fold into "add a type and a comparison."
+
+8 new tests (shape-fit in each direction, order-independence from
+species, filtering a mixed opening list, empty-result and
+order-preservation edge cases). Does not touch model.ts,
+chemical-field.ts, openings.ts, or chambers.ts, and is not wired into
+the live lab. Stage 5 (reactive chord surfaces + in-chamber
+transformation + cross-feeding uptake) is next -- the last stage of
+this roadmap.
+
+## Chamber/metabolism roadmap, stage 5 (final): reactive chord surfaces, transformation, cross-feeding
+
+Added `src/geometric/metabolism.ts`, completing the roadmap. Ties
+stages 2-4 (openings, chambers, particle shape-classes) into the
+mechanism the whole roadmap was aimed at: `reactAtOpening(particle,
+opening)` transforms a particle crossing a given opening, and
+`attemptCrossFeed(particle, via, into)` tests whether the transformed
+result can then enter a DIFFERENT circle's openings -- basic emergent
+metabolism from shape-matching geometry, per the user's original
+description.
+
+The transform (the one new invented rule) reads both halves off data
+an opening already carries, rather than a new per-chord id invented
+from nothing: species index advances by `(site + degree) mod
+NUM_SPECIES`, and shape-class becomes the opening's own kind. Using
+both site and degree (not just kind) means two openings of the same
+kind at different sites react differently -- "distinct reactive
+properties" per opening, not one of only three possible transforms.
+Shape takeover (the particle becomes whatever shape it just reacted
+with) is what lets `reactThroughPath` compose a sequence of crossings
+cleanly: each step reads only from the opening it's at, no hidden
+carried state beyond the particle itself.
+
+Scoped the same as every other stage: pure functions, tested against
+hand-built openings AND a real model.ts chord graph (`enterableOpenings`
+against chords (0,6)/(0,3)/(1,4): one wide, four narrow openings,
+checked that a narrow particle enters all five, a wide particle only
+the one wide opening, a complex particle none). 12 new tests, 557/557
+overall, `tsc`/build clean.
+
+This finishes the GEOMETRIC half of the roadmap -- what a particle
+becomes crossing a given chord surface, and whether the result fits
+another circle. It does NOT replace chemical-field.ts's scalar
+per-cell concentrations with real discrete particles flowing through
+the live tick loop, and does not route a particle through a specific
+circle's actual chambers (chambers.ts counts regions, it does not yet
+expose which openings border which chamber) -- both explicitly
+flagged as separate future work in stages 4 and 5's own header
+comments, not silently assumed done. The five-stage roadmap itself
+(multi-chord viability -> openings -> chambers -> particle shapes ->
+reactive transformation/cross-feeding) is complete as geometry;
+wiring it into the running Chemical Field Lab as the field's actual
+particle economy is a distinct next decision.
+
+## Chamber/metabolism roadmap: wiring cross-feeding into the live lab
+
+Stages 1-5 built the geometry (field regeneration, openings, chambers,
+particle shape-classes, reactive transformation/cross-feeding) as pure
+modules, each explicitly NOT wired into the running Chemical Field
+Lab. This closes that gap: added `src/geometric/cross-feeding.ts` and
+called its `crossFeedAdjacentCircles` from `chemical-field-lab.ts`'s
+own tick loop, right after `attemptDivision`.
+
+MEASURED, NOT ASSUMED, TRIGGER CONDITION: the two literal candidates
+for "when should two circles cross-feed" were both measured against
+the real running lab first (cluster start, multiple seeds, real
+`step()`/field economy together) and found to be dead code at this
+population's actual dynamics:
+- Gating on model.ts's own real BOND relationship: only 20 of 100,000
+  ticks (one seed) had ANY bond at all; the adhere count stopped
+  climbing almost immediately once the population grew past its
+  starting cluster.
+- Gating on the EXACT site facing a given neighbor (the same geometry
+  model.ts's own `adhere`/`transfer` already use): 223 of 112,020,005
+  adjacent-pair-tick samples (5 seeds x 100,000 ticks) -- 0.00%. Most
+  circles hold at most one or two chords, and the odds that one of
+  them happens to touch the ONE specific site (of 12) facing a
+  PARTICULAR neighbor compound on top of that existing chord rarity --
+  the same "correct but dead code" trap chemical-field.ts's own
+  UPTAKE_RATE history already went through once.
+
+Shipped instead on mere lattice ADJACENCY (reusing model.ts's own
+DIRS/cellKey occupancy check, the same cheap test `step()` already
+runs for its own pair proposals) paired with each circle's own
+strongest (highest-degree) opening, rather than specifically whichever
+one faces that neighbor -- measured at 533 of 993,736 samples (3 seeds
+x 20,000 ticks), 0.054%, about 250x more frequent than the exact-
+facing-site condition, and genuinely selective once triggered: 81.6%
+fit one direction, 79.9% the other, both at once only 61.5% -- not a
+degenerate always-succeeds case.
+
+STATED PLAINLY: using a circle's own best opening regardless of which
+neighbor it actually faces is a deliberate simplification, not a claim
+about real geometric alignment -- chosen the same way ambient
+regeneration (stage 1) was chosen over a bigger one-time pool, because
+the literal alternative was measured to be vanishingly rare. Routing
+this through a specific chamber/opening pairing instead is future work
+chambers.ts does not yet support (it counts regions, not which
+openings border which side of a circle).
+
+THE REAL CONSEQUENCE: CROSS_FEED_AMOUNT (1, the same flat magnitude as
+model.ts's own existing bonded-pair `transfer` rule) moves from one
+circle's own energy to the other's, independently in each direction,
+only when `reactAtOpening` (stage 5) composed with `fitsOpening`
+(stage 4) says the donor's transformed particle -- synthesized fresh
+each tick from whichever species holds the highest concentration at
+its own field cell, a read-only snapshot, never a debit -- fits the
+receiver's own best opening. Guarded against going negative exactly as
+model.ts's own `transfer` guards itself. Logged under model.ts's own
+"transfer" rule label (field.crossFed is this module's own dedicated
+counter, same pattern as field.starved/field.divided).
+
+VERIFIED: 15 new tests (bestOpening incl. a tie-break case,
+dominantSpecies incl. its out-of-area fallback, and
+crossFeedAdjacentCircles's hand-verified asymmetric scenario -- a
+"narrow" opening facing a "complex" one transfers one direction but
+not the other, exact energies checked, guarded against negative
+energy, inert for non-adjacent circles, conserves total energy
+exactly). Full suite green. A real 50,000-tick run (3 seeds) with
+cross-feeding active confirmed model.ts's own energy/material ledgers
+stay closed (`diagnostics().energyError`/`materialError` unaffected --
+cross-feeding only moves energy between two circles' own `energy`
+fields, the same quantity that ledger already sums). This finishes the
+chamber/metabolism roadmap end to end: five geometric stages, now
+actually running in the live simulation, with every invented
+convention and every measured frequency stated plainly rather than
+assumed.
+
+## Tuning the live cross-feed economy: a real design bug found by measurement, and the fix
+
+Having wired cross-feeding into the live Chemical Field Lab (previous
+entry), the next step -- asked for explicitly -- was to actually
+measure what it does to population behavior at scale, rather than
+assume the roadmap's stated intent ("basic emergent metabolism") was
+automatically delivered by making the mechanism run.
+
+**Method.** A real on/off comparison: the lab's own default mode
+("scatter"), 3 seeds, 50,000 ticks each, run twice per seed (cross-
+feeding enabled vs. disabled), everything else identical. Tracked:
+final population, real division count (`field.divided`, NOT model.ts's
+shared `state.counts.grow`, which also counts unrelated chord-
+growth/pruning churn and was caught inflating an early draft of this
+measurement to ~100,000+ "divisions" per seed before being traced to
+the wrong counter), starvation count, max realized generation depth,
+mean final chord count, and the fraction of circles holding 2+ chords.
+
+**First result: cross-feeding made chord diversity WORSE, not
+better.** With the originally shipped mechanism (CROSS_FEED_AMOUNT
+moved from the donor circle's own ENERGY to the receiver's, modeled on
+model.ts's bonded-pair `transfer` rule), the 3-seed average showed
+mean chord count at 0.0210 with cross-feeding off vs. 0.0105 with it
+on, and the 2+-chord fraction at 0.52% off vs. 0.26% on -- roughly
+halved in both cases. The cause, once looked for: `bestOpening`
+requires at least one chord to return anything, so only a circle that
+has ALREADY grown a chord can ever be selected as a donor. A circle
+with no chords pays nothing and can still receive. The mechanism was,
+in effect, an extra metabolic tax that fell specifically on circles
+for having grown structure -- the opposite of what five stages of this
+roadmap were built to encourage, and exactly the kind of thing this
+project's own discipline (measure before concluding) exists to catch
+rather than ship on the strength of the roadmap's stated intent alone.
+
+**The fix: source the transfer from the donor's own FIELD CELL, not
+the donor's stored energy.** This mirrors `exploitField`'s own
+accounting exactly (draw from a cell, credit `state.injected` and
+`field.totalAbsorbed`, capped at what the cell actually holds) --
+the only change is that the credited energy goes to a NEIGHBOR circle
+instead of the reader's own. The donor's own energy is now never
+touched, so holding a matching opening next to a shape-compatible
+neighbor can only ever help a circle, never cost it anything beyond
+the usual flat upkeep every circle already pays regardless.
+`CROSS_FEED_AMOUNT` was changed from 1 (model.ts's own bonded-pair
+`transfer` magnitude, borrowed without reconsideration) to 2 (matching
+`UPTAKE_RATE`, since this is now the same kind of quantity: a capped
+draw from a field cell, not a circle-to-circle debit).
+
+**Re-measured after the fix, same 3-seed/50,000-tick/scatter
+comparison:**
+
+| | OFF | ON |
+|---|---|---|
+| final population | 127.0 | 127.0 |
+| real divisions | 103.0 | 103.0 |
+| starved | 860707.7 | 704407.0 |
+| crossFed events | -- | 1,312,542.7 |
+| max generation depth | 1.00 | 1.00 |
+| mean chord count | 0.0210 | 0.6273 |
+| fraction with 2+ chords | 0.52% | 14.96% |
+
+Mean chord count rose about 30x and the 2+-chord fraction about 29x,
+consistently across all three seeds (not just in the average) --
+cross-feeding now measurably helps chord diversity rather than
+suppressing it. Starvation also fell by about 18%, consistent with
+circles gaining a second, construction-gated energy source the same
+way `exploitField`'s own receptor-gated channel already works. Final
+population and real division count are unchanged, as expected: division
+is gated purely by whether an empty adjacent lattice cell exists, not
+by energy or chord count, and this population saturates the full
+127-cell lattice regardless of cross-feeding. Generation depth stayed
+flat at 1.00 in both conditions across all three seeds -- plausibly
+because the lattice fills (and with it, further division becomes
+impossible) well before cross-feeding's slower structural effect has
+time to compound across more than one real generation at this tick
+budget; not investigated further, since it was not the metric the
+roadmap's stated intent was actually about.
+
+**Ledger check on the fixed version**, same real 50,000-tick/3-seed
+run: `diagnostics(state).energyError` stayed within [0.000141,
+0.000143] (floating-point noise against roughly 1.3 million real
+cross-feed events per seed, not a leak), and the field's own extended
+ledger (`totalField(field) + field.totalAbsorbed -
+field.totalRegenerated`, exactly the invariant chemical-field.ts's own
+header comment states) closed to within [0.000227, 0.000228] over the
+same runs -- both confirm the redesigned mechanism still never creates
+or destroys energy or material, same as every other mechanism in this
+roadmap.
+
+**Tests**: `cross-feeding.test.ts` was rewritten for the new semantics
+(11 tests, all passing) -- the donor's own energy is now asserted to
+be untouched by a successful cross-feed, the receiver's energy gain is
+asserted to come from, and exactly match, the amount drawn from the
+donor's own field cell (capped at what the cell holds, mirroring
+`exploitField`'s own cap discipline), and a dedicated conservation test
+checks the extended ledger (field total, `state.injected`,
+`field.totalAbsorbed`) directly rather than the old circle-to-circle
+"one's loss is the other's gain" check, which no longer applies to the
+new design.
+
+This is the kind of finding the project's standing discipline is
+built to surface: the first version of a new mechanism, built on a
+plausible-sounding analogy (treat it like model.ts's existing bonded-
+pair transfer), measurably undermined the very thing it was supposed
+to help, and only a real before/after measurement against the live
+simulation -- not the roadmap's own stated intent, and not a read of
+the code -- caught it.
+
+## Extending chambers: real opening-to-chamber routing
+
+Chambers.ts's own header comment flagged a real limitation from the
+start: it counts how many interior regions a chord graph divides its
+disk into (via a carefully-verified Euler's-formula computation, see
+its own entry above), but never exposed WHICH region lies behind which
+boundary opening, or WHICH regions border each other -- just a number.
+This entry closes that gap with a new sibling module,
+`chamber-topology.ts`, that builds the real planar subdivision instead
+of only counting its faces.
+
+**Refactor first**: chambers.ts's own crossing-detection and
+numerical-clustering logic (the part that correctly handles this
+circle's real concurrent-diameter geometry -- see its own entry) was
+factored out into an exported `interiorVertices(graph)`, reused by
+both `chamberCount` (unchanged behavior, confirmed by its own existing
+test suite passing unmodified) and the new module, rather than
+recomputing crossings a second way and risking the two disagreeing.
+
+**Method**: a standard half-edge (DCEL-style) planar face trace.
+Vertices are the SITES boundary sites plus every distinct interior
+crossing cluster; edges are the SITES boundary arcs plus every chord
+split into its real straight sub-segments by whatever interior
+crossings lie on it. At each vertex, half-edges are sorted by
+departure angle and faces are traced by always stepping to "the next
+outgoing half-edge after this one's reverse" -- producing every face,
+the unbounded outer one included.
+
+**A real bug the fuzz test caught, not assumed away**: the first
+version sorted a boundary arc half-edge's departure angle the same
+way as a chord's -- straight-line direction to the destination vertex.
+This is wrong for a genuinely possible, real graph: a chord drawn
+between two ADJACENT sites is a true multi-edge with the boundary arc
+between those same two sites, and its straight-line direction nearly
+(and, for the sort comparator, sometimes exactly) coincides with that
+arc's own direction, making the two indistinguishable to the sort and
+breaking face-tracing. Fixed by giving arc half-edges their real
+circular TANGENT direction at the departure vertex instead of a
+straight-line approximation. A second, related bug then surfaced: with
+the outer face identified by signed-area sign (the first approach,
+which works for ordinary graphs), the thin sliver chamber a chord
+between adjacent sites creates came out with exactly zero computed
+area (since this module represents a boundary arc as a straight
+segment for vertex-loop purposes, and a straight sliver between two
+nearly-identical straight segments has no area), landing in neither
+the positive nor negative bucket and breaking outer-face detection a
+second way. Fixed by abandoning area-sign entirely in favor of a
+fully general, curvature-independent test: the outer face is the
+unique face that borders all SITES boundary arcs at least once (a real
+fact true of the exterior regardless of how many chords exist, since
+chords never touch the outside of the circle), with a documented,
+narrow tie-break by area sign only for the one genuinely ambiguous
+case (a chordless graph, where exactly 2 faces exist and both trivially
+touch all SITES arcs).
+
+**Verification**: 4 hand-computed cases (no chords: 1 chamber;
+one diameter: 2 chambers split cleanly; two ordinary crossing chords:
+4 chambers in a 4-cycle, confirming opposite wedges that meet only at
+the single crossing point are correctly NOT adjacent; three concurrent
+diameters: 6 chambers in a 6-cycle, the hardest real case this
+geometry presents); then two large fuzz runs cross-checking this
+module's own `chamberCount` against chambers.ts's already-trusted one
+across 20,000 random graphs (0-9 chords) and 50,000 denser random
+graphs (0-14 chords, up to MAX_CHORDS) -- zero mismatches, zero
+errors, after the two fixes above. A further 50,000-trial run confirmed
+no chamber is ever reported adjacent to itself and every arc is always
+assigned to exactly one in-range chamber. All of this is now encoded
+as the permanent `chamber-topology.test.ts` suite (10 tests).
+
+**What this exposes, stated plainly as what it is and isn't**:
+`arcChamber` gives, for every one of the SITES boundary arcs, the one
+bounded chamber lying just inside it -- unambiguous for every arc,
+always. `openingChambers` reads off, for every site, the (often equal,
+sometimes genuinely different) chamber behind its two neighboring
+arcs. The real subtlety this surfaces rather than hides: a site with
+several chords touching it is a vertex of degree (chordDegree + 2) in
+this planar graph, generically dividing its local neighborhood into
+that many separate wedges -- there is no single honest "the chamber"
+for a high-degree opening, only the (up to two) chambers behind its
+two IMMEDIATE boundary arcs, which is what `openingChambers` actually
+returns; any remaining wedges are reachable only through a chord, which
+is what `chamberAdjacency` is for instead -- every pair of chambers
+connected by a shared chord wall, tagged by chord index (and
+implicitly by sub-segment, since a chord split by interior crossings
+can border a different chamber pair along each of its pieces).
+
+Not wired into cross-feeding, metabolism, or the live Chemical Field
+Lab yet -- same incremental discipline as every other stage: build and
+prove the real geometric capability in isolation first, wire it into
+the live economy as its own separate, explicitly-decided step.
+
+## Chamber-aware cross-feed routing
+
+`chamber-topology.ts`'s `arcChamber`/`openingChambers`/`chamberAdjacency`
+were built and proven in isolation (previous entry) but left unwired.
+Cross-feeding's own `bestOpening` was already flagged, in its own header
+comment, as a known simplification: it picks a circle's single
+best-shaped opening regardless of which direction a neighbor actually
+sits in, with no notion of geometric closeness through the circle's own
+interior. This entry wires the real capability in to replace it.
+
+**First design, found vacuous before shipping**: the obvious fix looked
+like gating `bestOpening`'s candidates on whether their chamber is
+*reachable at all* (via BFS over `chamberAdjacency`) from the side
+facing the neighbor -- reusing the same reachability idea an earlier
+stage's `reachableChambers` helper already established. Before wiring
+this in, it was fuzz-tested on its own terms: 30,000 random graphs,
+checking whether `chamberAdjacency` is ever disconnected. Zero were.
+Every chord's two endpoints sit on the same shared boundary circle, so
+the bounded-chamber adjacency graph this geometry produces is *always*
+fully connected -- which means a reachability gate is provably
+identical to no gate at all. It would have looked like a real
+improvement (code wired in, tests passing) while changing nothing.
+Caught by testing the premise, not just the implementation, and
+reported as a dead end rather than shipped.
+
+**Real fix: route by hop-distance, not reachability.** `facingOpening`
+(cross-feeding.ts) picks, for a given hex direction, the circle's
+closest-by-chord-wall-hops opening to that side -- using a new
+`chamberDistances` BFS (hop count over `chamberAdjacency` from the two
+chambers bordering the facing site) as the actual discriminator, with
+degree as a tie-break. This is non-vacuous: confirmed directly
+(`/tmp/debug_facing.ts`, kept informal since it's a one-off sanity
+check, not a permanent fixture) that a circle with a degree-3
+"complex" opening and a degree-1 "narrow" opening correctly prefers
+whichever is geometrically closer to the facing side, not always the
+higher-degree one. `crossFeedAdjacentCircles` now calls
+`facingOpening` instead of `bestOpening`, with topology computed once
+per circle per tick via a small cache (`topologyOf`), not once per
+neighbor direction. `bestOpening` itself is left in place, unused by
+the live path, as the direction-blind baseline this was measured
+against -- not dead code, the control arm of the comparison below.
+
+**Measurement, including a harness bug caught along the way.** A
+head-to-head OLD (`bestOpening`-routed) vs. NEW (`facingOpening`-routed)
+scatter-mode comparison was run multiple times while chasing an honest
+read on what this change actually does at population scale:
+
+- A first 3-seed/20,000-tick run showed `crossFed` up ~17% under NEW
+  (more successful transfers), `starved` flat, but `meanChords`/
+  `frac2+` down a modest ~7-9% and `genDepth` collapsing hard and
+  perfectly consistently, 3 (OLD) vs. 1 (NEW), in every single seed.
+  That exact-looking invariant was suspicious enough to chase before
+  trusting it.
+- The suspicion was right, but not for the reason expected at first.
+  `genDepth` in the comparison script was reconstructed by scanning
+  `state.events` each tick for "budded circle" text -- but
+  `state.events` is a single *shared*, hard-capped (200-entry,
+  FIFO-shifting) ring buffer that every rule writes into: real chord
+  growth, starvation, division, *and* cross-feed transfers, all mixed
+  together (see `model.ts`'s own `logEvent`, reused by
+  `chemical-field.ts` and `cross-feeding.ts`). Because NEW fires
+  materially more transfer events than OLD, NEW's shared buffer fills
+  and starts evicting older entries sooner -- including, within the
+  same tick, a division's own just-pushed "grow" event, if enough
+  transfer events land after it before the measurement script's
+  end-of-tick harvest. This is a measurement-harness artifact, not a
+  simulation difference: the fix was to harvest each tick's division
+  events immediately after `attemptDivision`'s own call (by diffing
+  `state.circles` ids and reading the still-fresh event it just
+  pushed), *before* `crossFeedAdjacentCircles` runs and can evict them
+  within that same tick. Re-run with the fix: `genDepth` 8 vs. 7 and 6
+  vs. 8 across two seeds at 50,000 ticks -- indistinguishable, exactly
+  as the underlying mechanism (routing only affects *which* opening is
+  used for a transfer, not division eligibility) predicts.
+- With the harness fixed, a 2-seed/50,000-tick run (the longer,
+  previously-established horizon) told a different and clearer story
+  than the short 20,000-tick run had: `meanChords` 0.61 vs. 0.46 and
+  `frac2+` 16.9% vs. 10.6%, *both higher* under NEW, the opposite
+  direction from the 20,000-tick comparison -- confirming the earlier
+  apparent decrease was short-horizon seed noise, not a real cost of
+  the routing change. `crossFed` stayed up ~15-17% under NEW across
+  every seed and both tick budgets. `starved` and division/population
+  counts were flat, as expected (division is gated on energy and an
+  empty neighboring cell, untouched by which opening a transfer uses).
+
+**Honest conclusion**: chamber-aware routing is a real, measured
+improvement over the direction-blind baseline -- more transfers
+succeed, and at a realistic tick horizon the population ends up with
+*more* structural complexity (higher mean chord count, higher fraction
+of circles with 2+ chords), not less, with no cost to starvation or
+growth. `genDepth` shows no meaningful difference between routings
+once measured correctly; it was never actually about the opening-
+selection change, and the harness bug that made it look otherwise has
+been fixed in the standing comparison script's pattern (per-tick
+diff-based harvesting around `attemptDivision`, not end-of-tick
+scanning of a shared capped event log) for future measurements of this
+kind.
+
+## Real opening-to-opening path routing within a circle
+
+`metabolism.ts`'s `reactThroughPath` composes a particle's reaction
+across a caller-supplied sequence of openings, but its own header
+comment had flagged, since stage 5, that there was no real source for
+such a sequence: "chambers.ts only counts regions, it does not yet
+expose which openings border which chamber, so routing a path through
+a circle's actual geometry is future work." That gap closed with
+chamber-topology.ts's own `openingChambers`/`chamberAdjacency`
+(previous entry), but nothing had used it to build an actual path
+yet -- this entry does.
+
+**`chamberPath(topo, from, to)`**: the real shortest sequence of
+chambers (not just a hop count, which cross-feeding.ts's own
+`chamberDistances` already gives `facingOpening`) connecting two
+chambers via `chamberAdjacency`, via a parent-pointer BFS.
+
+**`openingPath(graph, fromSite, toSite)`**: the real geometric sequence
+of a circle's OWN boundary openings lying along the shortest route
+between two named ones. A real subtlety, caught before it became a
+bug rather than after: the obvious approach -- when a chamber-hop's
+edge is tagged with a chord index, use that chord's own two original
+endpoints as "the opening here" -- is wrong whenever a chord is split
+by an interior crossing (the ordinary case once 2+ chords exist, e.g.
+the three-concurrent-diameters case this geometry already has a
+hand-verified case for). A split chord's individual wall sub-segments
+each touch at most ONE of the chord's own two endpoints, the other end
+landing on the interior crossing vertex instead -- so naively using
+"the chord's far endpoint" would put a site on the path that the real
+route never passes anywhere near. Fixed by extending
+`ChamberAdjacencyEdge` with a new `boundarySites` field, computed
+directly from each wall sub-segment's own two vertex indices (0, 1, or
+2 of them a real boundary site, the rest landing on interior crossing
+vertices) at the point `chamberTopology` already builds the adjacency
+list -- `openingPath` reads real per-hop boundary sites off this,
+never a chord's nominal endpoints.
+
+**Verification**: hand-checked against the three-concurrent-diameters
+hexagonal-ring case already established in chamber-topology.test.ts --
+`openingPath(g, 0, 4)` (two wedges apart) correctly returns `[0, 2,
+4]`, with site 2's real intermediate opening showing up exactly where
+the geometry puts one; `openingPath(g, 0, 10)` (one wedge apart,
+directly chamber-adjacent) correctly returns `[0, 10]` with no
+intermediate, since no other opening lies on a single-hop route; a
+single uncut diameter's two endpoints route to each other directly
+with no intermediate, as expected since that chord is its own whole
+wall. Then fuzzed (5,000 trials each): `chamberPath`'s length always
+matches a real BFS hop count and every consecutive pair is a genuine
+`chamberAdjacency` edge; `openingPath` never repeats a site, always
+starts and ends at the two requested openings, and every site it
+reports in between is confirmed to be a real opening of that graph (a
+site some chord actually touches), not a boundary vertex dragged in by
+a stale chord-endpoint assumption.
+
+**Scope, stated plainly**: this only answers "which of a circle's own
+openings lie along its real shortest interior route between these
+two," using the chord-wall structure chambers/chamber-topology already
+model. It does not give a bare chord wall any reactive property of its
+own (only a boundary SITE has the degree/kind `reactiveShift` reads
+from) -- a hop whose wall touches no boundary site at all contributes
+nothing, which is a true geometric fact, not a limitation to fix. Not
+wired into `reactThroughPath`'s only current caller (there is none
+live yet) or the live cross-feed tick loop: whether a particle's
+current single-reaction-then-fit model should become a multi-step
+reaction across several of a circle's own openings before ever
+reaching a neighbor is a real design decision, not yet made, and is
+left as the next explicit choice rather than guessed at here.
+
+## Wiring multi-step routing into the live cross-feed
+
+The previous entry built `chamberPath`/`openingPath` but left them
+unused -- `reactThroughPath`'s only caller was its own test file, and
+whether the live cross-feed tick loop should actually use a real
+multi-opening path, instead of today's single reaction-then-fit, was
+explicitly left as an open design decision rather than guessed at.
+This entry makes that decision and wires it in.
+
+**The model**: `tryDirection`'s particle now starts at the donor's own
+best (direction-blind) opening -- `bestOpening`, previously kept only
+as an unused baseline, now has a real job -- and travels the real
+geometric route (`openingPath`) to the direction-aware opening actually
+facing the neighbor, reacting at every opening along the way
+(`reactThroughPath`) rather than reacting once at the facing opening
+alone with no modeled entry point.
+
+**A real performance bug caught before it was measured, not after**:
+the first version of this wiring called `openingPath(graph, ...)`
+inside `tryDirection`, which computed its own fresh `chamberTopology`
+internally (twice, in fact -- once directly and once again via
+`openingChambers`) on every single call, completely ignoring the
+`topologyCache` `crossFeedAdjacentCircles` already built for exactly
+this. A live timing check (not just unit tests passing) caught this:
+a 20,000-tick run that should have taken on the order of the already-
+established ~4.4ms/tick baseline instead looked hung. Fixed by giving
+`openingPath` an explicit `topo: ChamberTopology` parameter instead of
+taking the graph alone and recomputing -- `chamberPath`'s own exported
+signature already took a topology this way, `openingPath` just hadn't
+followed it. Re-measured after the fix: ~11.3ms/tick (20,000-tick
+scatter run, population saturated at 127) -- about 2.6x the single-
+step baseline, still comfortably inside a 60fps interactive budget,
+but real and worth recording rather than treating as free.
+
+**Verification**: the existing hand-verified `crossFeedAdjacentCircles`
+scenario kept its exact same numbers after this change -- confirmed,
+by hand, to be a genuine coincidence of that specific graph's
+arithmetic (both of B's intermediate reactions along its real route
+happen to shift species by 0 mod 3 for this graph), not evidence the
+new code path is inert. A separate, independently constructed graph
+(chords `(0,10),(1,4),(1,9),(3,5),(4,5),(4,9)`) was found and hand-
+verified to produce a genuinely different final species under multi-
+step routing than a single reaction at the exit opening alone would
+give (nitrogen->sulfur vs. carbon, both still fitting the same exit
+opening) -- confirming the mechanism does real work, encoded as its
+own permanent test. Full suite: 589/589 passing, `tsc`/build clean.
+
+**Population-level measurement, 3 seeds x 50,000 ticks (scatter),
+single-step vs. multi-step**:
+
+| metric | single-step (old) | multi-step (new) | consistent across all 3 seeds? |
+|---|---|---|---|
+| division/population | 103 / 127 | 103 / 127 | yes (identical, as expected -- division is gated on energy/empty cell, untouched by which opening a transfer uses) |
+| starved | 702,390 | 688,468 | mostly (down in 2 of 3) |
+| crossFed | 1,545,020 | 1,616,103 | no -- up in seeds 1 and 3, down in seed 2 |
+| genDepth | 7.67 | 7.00 | no (already an established noisy metric at this scale) |
+| meanChords | 0.591 | 0.601 | no -- down in seed 1, up in seeds 2 and 3 |
+| frac2+ | 15.49% | 14.17% | no -- down in seeds 1 and 2, up in seed 3 |
+
+**Honest conclusion, stated plainly rather than spun either way**: this
+is a real, verified mechanism -- it genuinely changes which species a
+transfer carries whenever the entry opening's own reaction isn't a
+no-op shift, confirmed by hand and by fuzzing -- but at the population
+level, across random scatter dynamics, its net effect is statistical
+noise, not a measurable win or regression. This is a materially
+different result from the previous entry's chamber-routing change,
+which showed the same-direction effect across every seed and both
+tick budgets tried. A second seed had briefly suggested a consistent
+frac2+ decrease; a third seed reversed that, which is exactly the
+discipline this project applies throughout -- a 2-seed read is not
+trusted as a conclusion, and here it would have been wrong. No further
+tuning is proposed on the strength of this measurement alone; if the
+2.6x per-tick cost or the lack of a measured benefit matters for where
+this goes next, that is a call for whoever is deciding, not an
+assumption to bake in here.
+
+## First real NPC increment: Disposition, grounded in already-computed organism state
+
+`src/npc/index.ts` has described its intended design since early in this
+project -- "fixed fear of death driving many motivations, competing
+desires where one pulls ahead at a time" -- but was a pure stub:
+`createNpc(id)` built empty knot/braid/lens and nothing else, with no
+path from any real biology-layer organism to an Npc at all.
+
+Before writing anything new, checked whether either half of that
+description already existed somewhere in the codebase rather than
+assuming it needed inventing from scratch -- it did, one layer down,
+already real and already tested:
+
+- "fixed fear of death driving many motivations" is exactly
+  `metabolism.ts`'s `hungerMultiplier`: an organism's entire drive gets
+  scaled up (1x full reserve .. 2x empty), computed from its own real
+  tracked `energy`/`energyCapacity`.
+- "competing desires where one pulls ahead at a time" is exactly
+  `drives.ts`'s `Drive.components` (sustenance/integrity/social/
+  light), each independently inspectable with its own `magnitude`,
+  already built to be compared against each other.
+
+So this increment (`src/npc/disposition.ts`, `createNpcFromOrganism` in
+`src/npc/index.ts`) is a thin, honest projection of those two
+already-computed facts onto an Npc -- not a second, independently
+invented psychology:
+
+- `deathFear` is read directly as `hungerMultiplier(organism) - 1`
+  (algebraically exactly `1 - energyFraction`, metabolism.ts's own
+  private quantity, reused through the one function it already
+  exports rather than re-deriving or duplicating it).
+- `dominant` is whichever of the organism's own present Drive
+  components (sustenance/integrity/social/light -- each absent-by-
+  default, never defaulted to a present zero, matching Drive's own
+  discipline) has the largest magnitude right now.
+
+No new simulation state, no new tunable constants, no invented scale.
+`createNpc` (the ungrounded case -- no organism to build from) is kept
+as-is, not deprecated: a world with no sapient lineage yet, or a test,
+legitimately has no organism to ground an Npc in, the same way every
+earlier rung in this project leaves "doesn't qualify" as a valid,
+un-special-cased outcome rather than a case to route around.
+
+**Verification**: 13 new hand-written tests (`disposition.test.ts`,
+`index.test.ts`) check deathFear at full/empty/half/zero-capacity
+reserves against metabolism.ts's own already-documented boundary
+convention (`energyCapacity <= 0` => fraction 1, i.e. deathFear 0, not
+NaN or a spurious fear signal); that dominant desire tracks whichever
+input is actually largest (not hardcoded, not defaulting an absent
+component to a false win, not overridden by deathFear); and that
+`createNpcFromOrganism` builds on exactly the same knot/braid/lens
+`createNpc` already produces rather than a second, divergent shape.
+`tsc --noEmit` clean, full repo suite 602/602 passing (589 before this
+entry), `vite build` clean.
+
+**What this explicitly does NOT do**: nothing here produces testimony,
+daily behavior, subterfuge, or politics -- those remain exactly as
+stubbed as before. This is the Npc <-> Organism wiring and the first
+real Disposition value, nothing more. The npc/index.ts module comment
+describes a substantial remaining design space (testimony from the
+knot/lens stack, ~10 small deeds a day, language, CAF/culture) that
+this entry does not touch.
+
+**Context this was built against**: a separate, much larger Lovable-
+built prototype of the same EXEGESIS concept (a full-stack React app,
+not this project's offline TS library) has gone considerably further
+on NPC conversation/personality design (persona, repertoire, discourse
+tracking, a from-scratch master-myth/word-web/encyclopedia system for
+in-world knowledge) -- investigated and found to be of real value as
+design reference, but not as portable code: it's built on a completely
+different, population-genetics-style simulation model, versus this
+project's static field-geometry classification, with no shared state
+(no oxygen, predator-population, or diffusion-rate concepts in this
+project's OriginField) to hang its specific findings on. Its NPC design
+documents remain useful future reading once this project's own NPC
+layer is developed further, but nothing from it was copied here --
+this increment is grounded entirely in what this project's own
+drives.ts/metabolism.ts already compute.
+
+## Second real NPC increment: connecting Disposition to Knot (not "deeds")
+
+The obvious next line of npc/index.ts's own stub comment after
+Disposition was "~10 small deeds a day." Checked before building it:
+a deed needs something to act on or with (an object, a neighbor, a
+place), and this project has no location/settlement/object substrate
+anywhere yet -- `core/types.ts` has no `Settlement`, `Location`, or
+`Faction` type at all, despite `world/index.ts`'s own header naming
+them as planned. Building "~10 small deeds" now would mean inventing
+both a taxonomy of actions AND the substrate for them to act on, with
+nothing real to ground either in -- exactly the kind of ungrounded
+mechanism this project has flagged and walked back before (leca.ts's
+EXPERIMENTAL `compatibilityAllele`/`lightMetabolism` fields, kept
+explicitly labeled as invented pending an empirical test of whether
+they do anything). Declined to force it.
+
+What WAS real and available: Disposition (previous entry) and Knot's
+own `recordEvent` (built from the start of this project, already
+tested, never actually called by anything until now) had never been
+connected, despite this module's own header already saying testimony
+must come from the knot/lens stack.
+
+`updateDisposition` (src/npc/index.ts) re-grounds a `GroundedNpc` in a
+fresh organism/drive snapshot -- always refreshing `disposition` to
+the newly computed value -- and records a real `KnotEvent` (kind
+`"disposition-shift"`) if and only if the npc's own dominant desire
+changed IDENTITY (its name), never on a magnitude threshold (which
+would need an invented constant this project has no basis for
+choosing) and never on every call regardless of change. A transition
+to or from "no dominant desire at all" counts as a real change too,
+compared the same way any other value is. This is a real, if small,
+step toward testimony -- an NPC's knot now actually accumulates a true
+record of its own motivational history -- not "deeds" under a
+different name.
+
+**Verification**: 6 new hand-written tests cover: disposition always
+refreshing even with no knot change; zero events recorded across
+repeated calls with an unchanged dominant name; a real event recorded
+with the correct kind/tick/participant/detail on an actual change;
+a transition to/from "no dominant desire" counting as a real change;
+repeated calls accumulating multiple events rather than overwriting
+the knot. `tsc --noEmit` clean, full repo suite 608/608 (602 before
+this entry), `vite build` clean.
+
+**What this still does NOT do**: no deeds, no testimony content, no
+language, no CAF/culture. Those remain exactly as stubbed as before,
+and still require a location/settlement/object substrate this project
+doesn't have yet -- building that substrate, not more disposition
+plumbing, is most likely the actual next real increment on this path.
+
+## Bridging a specific planet's real chemistry into biology: `individuatePlanetField`
+
+Follows from the user's own redirect on the "substrate" question (what
+should ground NPC deeds/settlements): rather than inventing a new
+tick-based world-simulation loop from scratch, the user pointed at
+labs this project had already built for exactly this purpose --
+`src/cosmos/chemical-bodies.ts` (real N-body orbital mechanics,
+collisions as true mass/momentum-conserving merges, each planet
+carrying its own `generateOriginField` chemistry, merged chemistries
+re-simulated via `mergeOriginFields`, all built and documented in
+"Planet chemistry merging" above) and `src/chemistry/` (the
+interactive browser-lab wiring around it) -- plus IAS's own glob
+function as "part of the chemistry."
+
+**The gap, found by grep, not assumption**: `src/biology/` imports
+exclusively from `@ias`, never from `@cosmos`, `@gravity`, or
+`@chemistry`. So this already-built, real, dynamic, collision-evolving
+per-planet chemistry system was not feeding the biology ladder at all
+-- biology only ever consumed a single freshly-generated, one-shot
+`OriginField` from `sim/index.ts`'s `createWorld`, with no connection
+to any specific orbiting, possibly-merged planet.
+
+**Why no direct plug existed already**: `ChemicalBody.chemistry` is
+typed as `MergeableField` (`{channels, paramsA, paramsB, mass}`) --
+deliberately stripped of `globs`/`world`/`live`, since
+`mergeOriginFields`'s own doc comment says those aren't meaningful
+merge inputs. Every time a planet is generated or merged, its globs
+ARE computed internally (inside `generateOriginField`'s own tail, or
+`mergeOriginFields`'s own call to `individuateChannels`), then
+discarded the moment the result narrows down to a bare `ChemicalBody`
+for orbital bookkeeping. Nothing downstream ever needed them again
+until now.
+
+**What was built**: `src/cosmos/planet-field.ts`, exporting
+`individuatePlanetField(body: ChemicalBody, options)`. Rather than try
+to carry stale globs forward across however many orbital ticks and
+merges a planet has been through, it RE-individuates fresh, right now,
+against the planet's actual current chemistry -- which is also the
+more honest choice: globs should reflect what a planet's chemistry IS
+today, not a cached snapshot from whenever it last happened to be
+merged. Concretely: reconstructs a steppable `GrayScottState` pair
+from the body's current flat channels (`density`/`energy` <->
+systemA.u/v, `cohesion`/`volatility` <-> systemB.u/v -- read directly
+off `generateOriginField`'s own channel-assignment lines, not
+reinvented), steps forward `persistenceCheckSteps` (default: IAS's own
+exported `PERSISTENCE_CHECK_STEPS`, the identical constant a freshly
+generated world is judged by) using the exact same exported step
+functions (`stepAWithInterference`, `step`) `generateOriginField`
+itself uses, then calls the exact same exported `individuateChannels`
+function `generateOriginField`'s own tail calls -- reusing the
+identical "friction -> region-finding -> persistence-weighted summary"
+pipeline, so no second, parallel definition of "glob" can silently
+diverge from the one a whole world is judged by. Returns a real
+`OriginField` (the body's current channels, not the stepped-forward
+ones -- confirmed by reading `generateOriginField`'s own tail, which
+does the identical thing: the forward steps exist only to test
+persistence, never to replace what's reported as "the field"; a
+planet's current chemistry already reflects everything that's
+happened to it via orbital ticks and prior merges).
+
+**Stated plainly, not hidden**: `mutualCoupling`/`interferenceKind`
+aren't carried on `ChemicalBody` anywhere, so this function takes them
+as explicit options (defaulting to `generateOriginField`'s own
+defaults: `false`/`"feed"`) rather than silently assuming them --
+checked that this project's one existing planet-generating caller
+(`chemistry/index.ts`'s `generateChemistry`) never sets either, so
+every planet built so far really was generated under these defaults,
+but a future caller that generated a planet differently must say so
+here. Resolution isn't carried on `MergeableField` either (just flat
+`Float64Array`s); recovered from `channel.length` via
+`Math.round(Math.sqrt(...))`, with an explicit thrown error (not a
+silent wrong guess) if a channel's length isn't a perfect square.
+
+**Verification**: 8 new hand-written tests (`src/cosmos/planet-field.test.ts`),
+reusing the exact same `chemicalBodyFor` fixture pattern
+`chemical-bodies.test.ts` already established. Cover: correct
+resolution recovery; the caller's `world` label is used, not the
+body's original generation seed; full determinism for identical
+inputs; the body's own chemistry channels are never mutated (copied,
+not aliased); two differently-seeded planets individuate into
+different fields; the returned channels equal (in value, distinct in
+object identity) the body's pre-individuation chemistry, matching
+`generateOriginField`'s own convention of returning the detection-time
+snapshot rather than the post-persistence-check one (an earlier draft
+of this test wrongly expected the opposite and caught nothing until
+it failed honestly -- corrected once `generateOriginField`'s own tail
+was re-read to confirm which convention is real); and, most
+importantly, that `persistenceCheckSteps` actually changes the
+resulting globs (ruling out a wiring bug that would feed
+`individuateChannels` the same snapshot twice, which would trivially
+score every region as maximally persistent regardless of how far it
+stepped). `tsc --noEmit` clean, full repo suite 616/616 (608 before
+this entry), `vite build` clean.
+
+**What this does NOT do yet**: `individuatePlanetField` is a pure
+function that CAN turn a specific planet's chemistry into something
+biology's rung functions can consume -- nothing yet actually calls it
+from `sim/index.ts` or feeds its result into `biology/`'s LUCA/LECA/
+multicellular/sapience chain in place of (or alongside) the current
+one-shot `generateOriginField` call. No multi-tick world loop exists
+yet either (`sim/index.ts`'s `createWorld` is still one-shot; `tick`
+on `WorldState` is still never incremented). This is the bridge
+itself, built and tested in isolation -- wiring it into the actual
+pipeline, and from there toward settlements/ecologies per planet, is
+the next real design decision, not yet made.
+
+## Wiring the bridge in: `createWorld` can now ground a world in a specific planet, and actually runs biology
+
+Follows directly from "Bridging a specific planet's real chemistry
+into biology" above, which built `individuatePlanetField` but left it
+uncalled from the actual pipeline -- and from a second thing that
+reading `sim/index.ts` closely during that work turned up: this
+module's own header already claimed to "orchestrate IAS → biology →
+CAF → language → world/NPC", but `createWorld` never called biology/
+at all. Both gaps closed in the same pass, since fixing one without
+the other would leave a bridge nothing used, or a biology call with
+nothing but an unconnected field to run it against.
+
+**`createWorld` now takes an options object**, not positional args
+(`rootSeed`/`label` only -- confirmed via grep that nothing in the
+repo called `createWorld` yet, so this was a free, non-breaking
+change, not a migration). It has two real modes:
+- No `planet` option: unchanged original behavior -- a fresh,
+  independently generated `OriginField` via `generateOriginField`.
+  Still correct for a world that isn't part of any cosmos/chemistry
+  simulation.
+- A `planet` option (`{body: ChemicalBody, tick, mutualCoupling?,
+  interferenceKind?, persistenceCheckSteps?}`): delegates straight to
+  `individuatePlanetField`, so a world's `OriginField` -- and
+  everything built on it -- comes from that SPECIFIC planet's own
+  current chemistry (orbital history, any collision merges it's been
+  through) instead of a decontextualized one-shot roll.
+
+**Biology is now actually run**, in both modes: `evolveBiologyFully`
+calls the already-exported `evolveOneRung` repeatedly from
+`"substrate"` until it stops advancing, and returns that `BiologyState`
+on the `World` result. This is deliberately NOT a tick loop -- every
+rung-check function in `biology/index.ts` is a pure, deterministic
+classifier of one static `OriginField` (stated plainly in that
+module's own header), so running the ladder to a fixed point against
+a single field is the complete, correct evaluation of it, not an
+approximation standing in for real time-evolution. The loop terminates
+by construction (`evolveOneRung`'s rung only advances or holds, and
+`BiologicalRung` is finite); the iteration cap in the code is a
+defensive courtesy against a future bug in that invariant, not a bound
+this loop logically needs.
+
+**Verification**: 9 new hand-written tests (`src/sim/index.test.ts`),
+reusing the same `chemicalBodyFor` fixture pattern already established
+in `chemical-bodies.test.ts` / `planet-field.test.ts`. Cover: full
+determinism of the no-planet path for a given seed/label; correct
+`WorldId` construction with and without a label; the returned
+`WorldState` is still fresh or empty as before; the no-planet path now
+produces a real, defined `BiologyState.rung`; the planet path produces
+byte-identical `OriginField` channels and globs to calling
+`individuatePlanetField` directly with the same body and options (the
+real wiring check -- confirms delegation, not a parallel
+reimplementation that could silently diverge); a planet-grounded world
+differs from a freshly generated one for the same root seed; two
+different planets under the same root seed produce two different
+worlds; and the planet path also produces a real, defined
+`BiologyState.rung`. `tsc --noEmit` clean, full repo suite 625/625 (616
+before this entry), `vite build` clean.
+
+**What this still does NOT do**: no multi-tick world loop exists yet
+-- a world is still evaluated once, at creation, against whichever
+`OriginField` it's given (fresh or planet-derived). A merge event
+between two orbiting planets does not yet automatically re-trigger a
+new `createWorld` call or re-check biology's rungs against the
+post-merge chemistry; nothing currently drives the orbital system
+forward and re-individuates a planet's biology as its chemistry
+evolves. Settlements, ecologies, and NPC deeds still have no substrate
+to act on or in -- `core/types.ts` still has no `Settlement`/
+`Location`/`Faction`/`Place` type. This closes the "a planet's biology
+can come from its own real chemistry" gap specifically; turning that
+into an actual running multi-planet, multi-tick world is the next real
+design decision, not yet made.
+
+## A real multi-tick world: `WorldSystem` (`src/sim/world-system.ts`)
+
+Closes the gap the previous entry named explicitly: no multi-tick loop
+existed yet, so a world was evaluated once, at creation, against
+whichever field it was given, and a planet merge never re-triggered
+anything. `WorldSystem` is that loop -- it advances a real
+orbital/chemistry system tick by tick (`stepChemicalSystem`, reused
+completely unchanged, not reimplemented) and keeps every planet's own
+`World` (OriginField + evaluated biology, from `./index.ts`) in step
+with it.
+
+**The design question this turned on**: does a planet's biology need
+re-evaluating every tick? Checked by reading `stepChemicalSystem`'s own
+body rather than assuming: an ordinary orbital tick (`stepOrbits`)
+changes only position/velocity -- chemistry is looked up and reattached
+completely unchanged. The ONLY event that changes a planet's chemistry
+is a merge (`mergeChemicalBodies` -> real re-simulated
+`mergeOriginFields`). Since `individuatePlanetField` is a pure function
+of a body's current chemistry, re-individuating an unmerged planet
+every tick would recompute the identical answer every time, at real
+cost (hundreds of Gray-Scott steps per call). So `WorldSystem`
+recomputes a planet's `World` in exactly two cases -- genesis, and
+surviving a merge -- and otherwise carries the previous tick's `World`
+forward as the literal same object, not a re-derived equal one.
+
+Unlike `chemistry/index.ts`'s own `stepChemistrySimulation` (which
+tracks "the star" specially, correct only because of that module's own
+hardcoded star/planet mass gap, confirmed by its own comment),
+`WorldSystem` special-cases nothing: every body is tracked uniformly by
+its current id. A merge's survivor keeps one parent's id
+(`mergeChemicalBodies`'s own stated convention); both parent ids are
+unconditionally removed from the tracked map first (even when one
+coincides with the survivor's id -- removing-then-recomputing under the
+same id is correct here, not redundant, since the chemistry behind that
+id genuinely changed), then any id present in the post-step body list
+but absent from the carried-forward map -- which, by construction, can
+only be a merge survivor -- gets a freshly individuated `World`. This
+also correctly resolves cascading multi-way merges within a single tick
+(`stepChemicalSystem`'s own `while (merged)` loop), since every
+intermediate transient id gets removed by its own merge event before
+the final scan runs.
+
+**Verification**: 11 new hand-written tests
+(`src/sim/world-system.test.ts`), reusing the exact same
+colliding-bodies fixture (`chemicalBodyFor`, and "place two bodies
+exactly on top of each other") `chemical-bodies.test.ts` already
+established for guaranteed first-tick contact. Cover: correct initial
+state (tick 0, empty mergeLog, one `World` per body); each planet's
+`World` genuinely reflects its own distinct chemistry; tick advances by
+exactly 1 per step; **the key behavioral contract, checked by reference
+equality (`toBe`), not value equality**: an unmerged planet's `World`
+is the EXACT SAME object after a step, not a recomputed-but-equal one
+(proving the "don't re-individuate without a real reason" rule is
+actually wired, not just true by coincidence) -- including across five
+consecutive ticks with nothing to merge; a real merge produces exactly
+one `mergeLog` entry, a single surviving body, a genuinely fresh
+`World` for the survivor (reference-distinct from both parents', with
+field content that actually differs from either parent's pre-merge
+chemistry); the absorbed planet's `World` entry is removed, leaving
+only the survivor's; `mergeLog` keeps accumulating correctly across
+later merge-free ticks rather than being lost or overwritten; and full
+determinism for an identical run from scratch (bodies, mergeLog, and
+every tracked planet's field/biology content, across three ticks).
+`tsc --noEmit` clean, full repo suite 636/636 (625 before this entry),
+`vite build` clean.
+
+**What this still does NOT do**: nothing yet calls `createWorldSystem`/
+`stepWorldSystem` from anywhere outside its own tests -- no app entry
+point, no UI, no connection to `chemistry/index.ts`'s existing
+interactive lab (which has its own, separate `ChemistrySimulation`
+type, built for a different purpose: driving the collision/merge
+machinery interactively with preset bookkeeping for display, not
+tracking biology). There is still no settlement/location/faction
+substrate for biology's output to ground anything further in --
+`core/types.ts` still has no such types. This closes specifically "a
+real, running, multi-tick, multi-planet world whose biology tracks its
+actual chemistry history" -- turning that into something a person
+(or NPC) could actually inhabit is the next real design decision, not
+yet made.
+
+## Charged particles in the particle lab: real Coulomb physics, bonding, and molecules
+
+New direction, separate from the cosmos/biology bridging work above:
+the user wants the particle lab (`src/physics/index.ts` + `cloud.ts`,
+confirmed as "the particle lab" by this doc's own earlier mention of
+it) extended to simulate charged particles that "naturally combine to
+form molecules," as a first step toward eventually bridging into
+existing molecular- and cellular-scale labs (Matrix Chemistry 001,
+Protocell Lab, Geometric Chemistry -- which exact labs are the
+bridge targets is still an open question the user hasn't settled yet;
+this increment deliberately stays scoped to getting real charged-
+particle physics and real, honestly-verified molecule formation working
+first, not to picking or building that bridge).
+
+**What was added, as a strict extension of the existing module** (every
+existing test for the original gravity-only "physical lab" demo still
+passes completely unchanged -- confirmed, not assumed, since `charge`
+defaults to 0 for every `createSimulation` particle and the new
+electrostatic terms algebraically vanish whenever every charge is 0):
+
+- `Particle.charge` and `Diagnostics.electrostatic` (new fields).
+- A real Coulomb-law pairwise term in `interactions()`: potential
+  `+COULOMB_CONSTANT * qa*qb / softened(r)` (positive/repulsive for
+  like charges, negative/attractive for opposite, using the exact same
+  softened-distance law gravity already uses rather than inventing a
+  second one), with the force term's sign built to be the mirror image
+  of gravity's (always-attractive) one.
+- `COULOMB_CONSTANT = 0.05` -- NOT assumed equal to `GRAVITY = 1`.
+  Checked empirically (not guessed) that `GRAVITY`'s own magnitude
+  produces >15% energy drift once two opposite charges pass close
+  together, because unlike gravity (where light masses keep forces
+  small), Coulomb attraction between unit charges can grow large at
+  short range with nothing to damp it, and this lab's fixed
+  `TIME_STEP`/`SOFTENING` loses accuracy under rapidly-changing forces
+  within one step -- the same "close encounters... can require a
+  smaller timestep" limitation this lab's own existing docs already
+  admit for gravity, just reached sooner here. 0.05 was the largest
+  value tested (0.05 / 0.1 / 0.2 compared directly) that keeps drift in
+  the same few-percent band the original gravity-only test already
+  tolerates, while still producing real, observable bonding (see
+  below) -- not a default, a measured choice.
+- `createChargedSimulation(seed, particlesCount)`: a new, separate
+  generator (the original `createSimulation`'s two-cloud demo is
+  untouched) -- particles scattered in one bounded region (same
+  rejection-sampling approach), an exactly balanced number of +1/-1
+  charges (net neutral, checked not assumed), uniform mass summing to
+  1, and deliberately ZERO initial velocity (no invented velocity
+  scale needed; starting at rest and letting Coulomb attraction alone
+  pull opposite charges together is both the simplest honest choice
+  and literally the behavior being demonstrated).
+- `findBonds(simulation)`: a pair bonds when oppositely charged AND
+  genuinely bound by two-body specific energy (`0.5 * relative speed^2
+  + potential < 0`) -- the SAME "is this pair bound" convention
+  `gravity/index.ts`'s Gravitational Well lab already uses for its own
+  `bound` diagnostic, reused rather than reinvented with a different
+  threshold. This is a real physical criterion, not a distance cutoff:
+  a close but fast-moving (unbound, flyby) pair does not bond; a
+  slower pair at moderate range can. Same-sign pairs can never bond --
+  checked directly in tests, not just assumed, since pure repulsion
+  algebraically cannot produce a negative specific energy.
+- `findMolecules(bonds)`: connected components of the current bond
+  graph -- the same "assembly from bonds" concept Matrix Chemistry 001
+  (`src/matrix/model.ts`) already uses, computed here from a real
+  bound-state criterion instead of that lab's own probabilistic
+  affinity-roll bonds. An unbonded particle ("free ion") never appears
+  in any returned molecule.
+- **Honest, stated caveat**: at tick 0 and for a few ticks after,
+  `findBonds` reads nearly every nearby opposite-charge pair as
+  "bound," because resting particles can't have negative relative
+  kinetic energy, so the check reduces to just "is the potential
+  negative" -- correctly computed, but not yet a dynamically meaningful
+  bond. Real bonds are the ones that persist (or re-form) once the
+  system has evolved past this initial transient. Both `findBonds` and
+  `createChargedSimulation`'s own doc comments say this plainly;
+  nothing hides it. Bonds/molecules are also explicitly NOT persistent
+  or hysteretic yet -- recomputed fresh from the current state on every
+  call. A real bond-formation/breaking model with memory is a genuine
+  open design question, not answered here.
+
+**Verification**: 16 new tests added to the existing
+`src/physics/index.test.ts` (21 total in that file, up from 5).
+Cover: `createChargedSimulation` determinism, exact charge balance,
+rest-start/mass-sum invariants, particle-count bounds (including
+oddness); momentum conservation and bounded energy drift across three
+seeds at the chosen `COULOMB_CONSTANT` (the actual justification for
+that constant, not just a comment); direct two-particle fixtures
+proving opposite charges accelerate together and like charges apart,
+and that a neutral pair feels zero electrostatic force/energy (gravity
+alone still pulls it together, since that pathway is unchanged);
+`findBonds` never bonding a same-sign pair however close/slow, bonding
+a slow close opposite-charge pair, NOT bonding a fast-moving
+opposite-charge flyby at the identical separation (the real
+discriminating test), and never bonding anything to a neutral
+particle; `findMolecules`'s connected-component grouping and empty
+cases; and the actual end-to-end empirical claim this feature exists
+to support -- across 8 seeds, real bonds (counted only after the
+initial at-rest transient) persist for a meaningful number of ticks in
+at least one seed, not merely type-checked machinery that never
+actually fires. `tsc --noEmit` clean, full repo suite 652/652 (636
+before this entry, with all 5 pre-existing physics tests passing
+completely unchanged), `vite build` clean.
+
+**What this does NOT do yet**: nothing wires `createChargedSimulation`
+into `cloud.ts`'s browser UI (which still only renders the original
+neutral two-cloud demo) or into any other lab. Bonds/molecules are not
+persistent, and there is no notion yet of a molecule having its own
+identity, composition, or behavior beyond "a connected set of particle
+ids" -- let alone anything resembling RNA-like self-replication, which
+the user named as a hoped-for eventual destination, not a near-term
+claim this increment makes or should be read as supporting. Which
+existing lab(s) "molecular" and "cellular" concretely mean, and how a
+formed molecule's data should actually flow into either, remains an
+open, unresolved design question for a future increment.
+
+## Base-pairing specificity in the particle lab: kind-gated bonding as a first step toward "RNA function"
+
+Direct continuation of the charged-particle increment above, per the
+user's explicit sequencing instruction: "I think we need the rna
+function first before we get cells with rna function." This increment
+does not implement replication, strands, or anything resembling actual
+RNA chemistry. It implements exactly one prerequisite ingredient:
+**bonding that depends on which kind of particle you are, not just on
+charge sign** -- a loose analogy to how real base pairing (A-U, G-C)
+is selective in a way plain electrostatic attraction is not.
+
+**What was added**: `Particle.kind?: number` (optional, 0-3; absent on
+every existing particle type so `createSimulation` and
+`createChargedSimulation` are completely unaffected) and
+`COMPLEMENT = [1, 0, 3, 2] as const` -- an explicitly invented,
+simplified stand-in for Watson-Crick pairing (two complementary pairs:
+0 pairs only with 1, 2 pairs only with 3), not a model of real
+nucleotide chemistry. `findBonds` gained one new gate, checked before
+the existing charge-sign/bound-energy logic: if both particles have a
+`kind`, bonding additionally requires `COMPLEMENT[a.kind] === b.kind`.
+The gate only engages when BOTH sides have a kind, so it is inert for
+every pre-existing simulation type.
+
+`createBasePairingSimulation(seed, particlesCount=40)` is new: reuses
+`createChargedSimulation`'s exact scatter/physics/rest-start approach,
+assigns `kind = i % 4` round-robin (requires a multiple of 4, 4-200,
+else throws `RangeError`), and derives `charge` from `kind` (kinds 0
+and 2 -> +1, kinds 1 and 3 -> -1). This charge derivation was chosen
+specifically so charge sign alone cannot explain pairing specificity:
+(kind 0, kind 1) is both complementary and oppositely charged, but
+(kind 0, kind 3) is ALSO oppositely charged despite NOT being
+complementary. Any test proving the kind gate matters has to show a
+case exactly like the second one failing to bond.
+
+**Verification**: 10 new tests added to `src/physics/index.test.ts`
+(31 total in that file, up from 21). Cover: `createBasePairingSimulation`
+determinism, exactly-equal kind distribution (10 of each kind at
+count=40), the charge-from-kind derivation actually producing the
+"oppositely charged but non-complementary" case described above (not
+just claimed in a comment), particle-count validation (multiple of 4,
+bounds), and momentum/bounded-energy-drift conservation across three
+seeds at the same `COULOMB_CONSTANT` as the charged-particle lab.
+Direct, controlled two-particle fixtures are the core of the proof:
+a complementary pair (kind 0 + kind 1) bonds under conditions
+(separation, relative speed) that are held IDENTICAL for a
+non-complementary, oppositely-charged pair (kind 0 + kind 3), which
+does NOT bond -- isolating the kind gate, not charge, as the cause.
+Also checked: two same-charge, non-complementary kinds don't bond
+(unsurprising, but confirms the gate doesn't accidentally allow
+same-sign bonding), and a kinded particle paired with a kindless one
+falls back to the pre-existing charge-only rule exactly as documented
+(bonds, since the gate is skipped when either side lacks a kind). The
+end-to-end test runs `createBasePairingSimulation` across 8 seeds for
+2000 ticks each (skipping the first 500 as the known at-rest
+transient, same convention as the charged-particle end-to-end test)
+and asserts every single bond `findBonds` ever returns is between
+complementary kinds -- confirmed against a non-trivial number of real
+bonds, not vacuously against an empty set. `tsc --noEmit` clean, full
+repo suite 662/662 (652 before this entry), `vite build` clean.
+
+**What this does NOT do yet**: no backbone/chain/strand concept exists
+-- a "molecule" is still just a connected component of pairwise bonds,
+with no limit on how many partners one particle can bond to
+simultaneously (real nucleotides in a strand bond to at most two
+neighbors in the backbone plus one base-pair partner). There is no
+templated replication: nothing here causes a strand to attract
+complementary free monomers along its length and then separate into
+two copies. Both are genuine open next steps toward the user's stated
+"RNA function" goal, not yet designed or committed to in any specific
+form. Which existing lab(s) "molecular" and "cellular" concretely mean
+remains unresolved, as stated in the prior entry.
+
+## Degree-capped chain bonds: a backbone analogy for the particle lab
+
+Continuation of the base-pairing increment above. User's explicit
+direction for this step, chosen from three concrete options (grow a
+native enclosure/cell analogy directly, bridge into the existing
+Protocell Lab, or constrain bonding into linear chains first): "Lets
+see what that can grow into cellularly or analogy to it" -> backbone
+formation first, as the natural prerequisite before anything
+compartment-like, continuing the "RNA function before cells" ordering
+from the prior increment.
+
+**What was added**: `findBonds`'s internal bound-energy calculation was
+factored out into a shared `specificBondEnergy(a, b)` helper (verified,
+before adding anything new, that this refactor alone changes no
+behavior -- all 31 existing tests in this file still passed unchanged
+immediately after it). `findChainBonds(simulation, maxDegree = 2)` is
+new: takes the same physically-bound, kind-gated candidate bonds
+`findBonds` already computes, ranks them by how bound they are (the
+identical `specificBondEnergy`, not a second metric), and greedily
+keeps the most-bound candidates first, skipping any candidate that
+would push either endpoint's bond count over `maxDegree`. `findMolecules`
+is unchanged and works on `findChainBonds`'s output exactly as it does
+on `findBonds`'s.
+
+**Why this is the real backbone-analogy claim, not just a degree
+limit**: a real RNA/DNA backbone gives each monomer a small, fixed
+number of connection points to its chain neighbors. With
+`maxDegree = 2`, basic graph theory guarantees every connected
+component of the result is either a simple path (a linear strand) or a
+single cycle (a closed loop) -- never a branch, since no node can have
+more than two incident edges. This is checked directly (a
+`isPathOrCycle` helper in the test file, not merely asserted), not just
+implied by the degree cap.
+
+**Named, stated simplification (not an oversight)**: this does NOT yet
+distinguish a covalent backbone bond (which in real nucleic acids
+connects sequential monomers regardless of base identity) from a
+hydrogen-style base-pairing bond (which depends on kind-complementarity
+and is what `findBonds` already modeled on its own, generally pairing
+monomers across two separate strands, not within one). This increment
+collapses both into a single bond type, now additionally capped at
+degree 2. Splitting these into two independently-tracked bond systems
+-- a backbone that forms regardless of kind, plus a separate
+base-pairing system layered on top of it -- is a real, separate design
+question left open for a future increment, named here rather than
+glossed over.
+
+**Selection is greedy, not globally optimal**: ranking candidates by
+strength and keeping them greedily, most-bound-first, is a simple,
+deterministic choice, not a claim that it finds the maximum-weight
+degree-constrained subgraph. Stated plainly in the function's own doc
+comment.
+
+**Empirical finding, checked before writing any test or doc claim**:
+at the already-validated particle count (40, the only count this
+simulation's own energy-conservation tests cover), the degree cap and
+path/cycle shape guarantee hold with zero violations across 8 seeds x
+3000 checked ticks. Real chains longer than an isolated pair (3+
+members) occur in several (not most) of those seeds, occasionally.
+Longer chains were NOT reliably observed. Separately tried running
+`createBasePairingSimulation` at 200 particles, hoping a larger
+population would produce longer chains more often -- instead it broke
+energy conservation outright (drift up to -52% in one seed, far
+outside the <2% tolerance validated at count 40), so that count is
+simply not a valid regime for this physics as currently tuned, and was
+abandoned rather than used to inflate the chain-length claim. The
+honest claim this increment supports is narrower than "produces real
+polymer strands": it correctly constrains bonding to a backbone-shaped
+graph, and short chains beyond isolated pairs do occur, but reliably
+producing longer strands is not yet achieved and would need either a
+validated larger-population regime or a retuned/geometrically-directed
+force model -- both open, unstarted design questions, not quietly
+assumed solved.
+
+**Verification**: 6 new tests added to `src/physics/index.test.ts` (37
+total, up from 31). Cover: `findChainBonds` returning exactly
+`findBonds`'s own output when no particle exceeds `maxDegree`; a
+controlled 4-particle fixture (one kind-1 particle with three
+kind-0 partners at increasing distance, all individually qualifying
+under unconstrained `findBonds`) proving the cap keeps the two
+strongest (closest) candidates and drops the single weakest one, with
+`maxDegree = 1` narrowing that further to just the strongest; a direct
+check that `findChainBonds` never returns a bond `findBonds` itself
+would not have returned; `maxDegree` validation (rejects zero,
+negative, and non-integer values); an end-to-end test across 8 seeds
+and 3000 checked ticks confirming the degree cap is never violated and
+every molecule found is genuinely a path or a cycle; and a second,
+narrower end-to-end test confirming (not assuming) that 3+-member
+chains do occur in at least one seed, so the path/cycle guarantee
+isn't being checked only against trivial, always-length-2 molecules.
+`tsc --noEmit` clean, full repo suite 662/662 before this entry, 668/668
+after, `vite build` clean.
+
+**What this does NOT do yet**: no actual compartment, membrane, or
+cellular-boundary concept exists. No templated replication. No
+distinction between backbone and base-pairing bonds (named above).
+Which existing lab(s) "molecular" and "cellular" concretely mean
+remains unresolved, as stated in both prior entries. The user's other
+two considered options for this step -- a native enclosure analogy
+built from closed bond-graph cycles, and bridging particle-lab
+molecules into the existing Protocell Lab's separate mesoscopic
+membrane mechanism -- were not pursued this increment and remain live,
+undecided directions for later.
+
+## Templated replication, step one: structural matching (not yet a replication event)
+
+Direct continuation of the backbone-bond increment above, per the
+user's explicit direction: "Lets try templated replication." This
+increment builds the structural prerequisite for templated
+replication -- detecting how much of a chain's sequence is currently
+matched by nearby free complementary monomers -- and stops there. It
+does NOT create new bonds, spawn a copy, or separate anything. That
+restraint is itself the key honest finding of this increment, detailed
+below.
+
+**What was added**: `sequenceStrand(members, bonds)` orders a
+molecule's members into a single walk from one endpoint to the other
+-- only defined for a genuine simple path (exactly two degree-1
+endpoints, bond count exactly `members.length - 1`); returns `null`
+for a cycle (no natural start) or anything malformed (a branch, or a
+disconnected set of members). `findTemplateMatches(simulation, strand,
+bonds)` is new: for each position along an ordered strand, it looks
+for the best FREE particle (not occupied by any bond in the given
+`bonds` set) of the complementary kind that is genuinely physically
+bound to that template position -- the exact same `specificBondEnergy
+< 0` / opposite-charge criteria `findBonds` already uses, not a new or
+looser one. Assignment is greedy and mutually exclusive (a free
+particle can match at most one position, a position gets at most its
+single strongest candidate), the same pattern `findChainBonds` already
+established.
+
+**The honest empirical story, checked before any test or doc claim**:
+built a controlled fixture first (the same A/B/C/D 4-particle scenario
+used to prove `findChainBonds`'s degree cap: D bonded to A and B,
+with C the dropped, weaker-but-still-physically-bound third
+candidate) and confirmed `findTemplateMatches` correctly identifies C
+as a template match for D's position. Then ran `createBasePairingSimulation`
+across the same 8 validated seeds, 3000 checked ticks each, as every
+prior increment: **zero spontaneous template matches were found**,
+across several hundred to nearly 900 real strands examined per seed.
+
+This was investigated rather than just reported. Tracing the A/B/C/D
+fixture forward through real stepped dynamics (not just a static
+snapshot) revealed why: within 0-2 ticks, C's own bound-energy ranking
+in `findChainBonds`'s degree-2 selection overtakes the weaker existing
+member (A), so C gets absorbed directly into the backbone (displacing
+A) rather than persisting as a separately-tracked "matched free
+monomer." This reproduced across several tested starting
+configurations. In other words: a free particle close/strong enough
+to be a worthwhile template match is, at this scale and with
+`findChainBonds` re-ranking fresh every tick (bonds are explicitly
+non-persistent, as stated since the charged-particle increment), also
+close/strong enough to simply get pulled into the chain itself. The
+"approach and template-match while staying separate" scenario this
+function is built to detect essentially doesn't have room to occur
+between those two outcomes (molecule too short to have a free
+complementary neighbor in range at all, which is the dominant case
+given how rare chains beyond a pair already are; or close enough to
+get absorbed into the backbone instead) at the current particle count
+and force tuning.
+
+**Verification**: 11 new tests added to `src/physics/index.test.ts`
+(49 total, up from 37). Cover: `sequenceStrand` on a 2-member path, the
+hub-and-spoke 3-member shape `findChainBonds` actually produces,
+returning `null` for a cycle, a branch, and a disconnected member set;
+`findTemplateMatches` on the controlled dropped-candidate fixture
+(reproducing the exact result found above), a contested-assignment
+fixture (two template positions, one free particle physically bound to
+both, verified to go to the objectively stronger one only), a
+kindless template position being skipped, a same-charge
+complementary-kind pair never matching (a defensive structural check,
+not relying on `createBasePairingSimulation`'s convention alone to
+make this case impossible), and an already-occupied particle never
+being offered as a candidate. Separately, the backbone-absorption
+dynamic itself is checked directly (not just narrated): the same
+fixture, stepped forward, is asserted to end up with C inside
+`findChainBonds`'s own output within 20 ticks. Finally, the "zero
+spontaneous matches" finding above is locked in as an explicit
+regression check across the 8 validated seeds, commented plainly that
+a future failure of this specific assertion would mean the physics
+changed (retuned constants, a validated larger population, or
+backbone/base-pairing bonds finally split into two independent
+systems), not that the test is wrong. `tsc --noEmit` clean, full repo
+suite 668/668 before this entry, `vite build` clean.
+
+**What this does NOT do yet, and the real fork this leaves open**: no
+bond creation, no strand copying, no separation event -- there was
+deliberately no attempt to build a "replicate()" mechanic on top of
+matching that, per the finding above, essentially never spontaneously
+occurs in the live simulation. Building that now would have been
+machinery with no real precondition to engage, which is exactly the
+kind of forced narrative this project's standing discipline rules
+out. Two honest paths are now visible for getting templated
+replication to actually do something dynamically: (1) finally split
+backbone bonds from base-pairing bonds into two independent systems
+(the open item named in the previous increment) so a free monomer
+hybridizing alongside an existing backbone member doesn't have to
+*compete* with that member for the same bond slot -- plausibly the
+real fix, since the absorption dynamic found here is arguably an
+artifact of collapsing the two bond types into one; or (2) retune the
+physics (a different force law, or a validated way to run a larger
+population without breaking energy conservation, which the prior
+increment already found 200 particles does) so molecules form more
+readily and stay near free complementary monomers without immediately
+absorbing them. Neither has been started or decided; both are real,
+separate design questions for whoever picks up the next increment.
+
+## Splitting backbone from base-pairing into independent bond systems (plus a correctness fix found along the way)
+
+Direct continuation of the templated-replication increment above.
+User's explicit choice, from the two concrete options left open there
+("splitting backbone bonds from base-pairing bonds into independent
+systems" vs. "retune the physics/population"): "1" -- the independent
+bond systems. This entry covers two things: the independent-systems
+split itself, and a real correctness bug caught and fixed while
+re-reading this code in order to design it.
+
+### Correctness fix: specificBondEnergy's gravity term had the wrong sign
+
+Not part of the planned work -- found by re-reading `specificBondEnergy`
+closely enough to extend it. Its own doc comment claims to reuse the
+"two-body specific energy < 0 means bound" convention from
+`gravity/index.ts`'s own `bound` diagnostic, which is `0.5*speed2 -
+(star.mass+body.mass)/softened` (note the MINUS). This file's own
+`diagnostics()` similarly accumulates gravitational potential as `-=
+GRAVITY * massProduct / softened` (also negative, the standard
+attractive-potential convention). `specificBondEnergy` itself, however,
+had `+ GRAVITY * a.mass * b.mass` -- the wrong sign relative to BOTH of
+those, meaning gravity was fighting against bonding instead of helping
+it, backwards for an attractive force. Fixed to `- GRAVITY * a.mass *
+b.mass`, matching both conventions it was always supposed to match.
+
+Checked directly, not just reasoned about: with masses of 0.05 (so
+the GRAVITY contribution is ~0.0025) against charges of +-1 (COULOMB
+contribution ~0.05, about 20x larger), the wrong sign made the
+bonding threshold very slightly stricter than intended -- a real but
+small quantitative effect, not a qualitative one. Confirmed by
+re-running the full existing test suite (49 tests at the time, all
+from prior increments) immediately after the fix: all still passed
+unchanged. This has zero effect on the actual simulated
+forces/trajectories (`interactions()`, which drives `stepSimulation`,
+was never touched -- bonds are a pure read-only analysis layer with
+no feedback into the physics) and zero effect on the
+`COULOMB_CONSTANT` tuning (validated separately, against energy drift
+in the real forces, not against this function).
+
+### The independent-systems split
+
+**The real mechanism behind the previous increment's "absorption"
+finding, confirmed directly, not assumed**: it was NOT fundamentally
+caused by backbone and base-pairing sharing a bond type. It was that
+`findChainBonds` recomputes its degree-capped selection from scratch,
+with no memory, every single call -- so a free candidate merely has
+to rank higher than an existing bond RIGHT NOW to displace it, even if
+nothing about the existing bond actually changed. Checked by
+prototyping a kind-agnostic version of the degree cap with NO
+statefulness added: the exact same immediate displacement reproduced,
+proving the kind-gating itself was never the bottleneck -- the lack of
+memory was.
+
+**What was added**: `findBackboneBonds(simulation, previousBonds = [],
+maxDegree = 2)` -- a second, genuinely independent bond system,
+alongside (not replacing) `findBonds`/`findChainBonds`, which are left
+completely unchanged. Two real differences from `findChainBonds`:
+
+1. **Kind-agnostic.** Candidates only need to be oppositely charged and
+   physically bound (`specificBondEnergy < 0`) -- no kind-complementarity
+   check at all. A real polymer backbone connects whichever monomers
+   happen to be physically sequential, regardless of which base each
+   one carries; checked directly that this makes a real difference
+   (a kind-0/kind-3 pair, oppositely charged but NOT complementary
+   under COMPLEMENT, is refused by `findBonds` and accepted by
+   `findBackboneBonds`).
+2. **Stateful/sticky.** `previousBonds` is threaded in by the caller
+   (this module still stores no bond state of its own -- `Simulation`
+   stays a pure physics state, consistent with every prior increment).
+   A bond already in `previousBonds` is kept as long as it's STILL a
+   valid candidate (still physically bound), regardless of whether a
+   different candidate currently ranks higher. New bonds only fill
+   slots left over after every still-valid previous bond is kept,
+   chosen most-bound-first exactly as `findChainBonds` already does.
+   A bond is only ever displaced once it genuinely stops being
+   physically bound -- a real physical event, not tick-to-tick noise.
+
+**Named tradeoff, stated plainly**: this is real, deliberate
+hysteresis -- a genuine departure from `findBonds`/`findChainBonds`/
+`findMolecules`'s own stated "recomputed fresh every call, nothing
+persistent" simplification from the charged-particle increment.
+Backbone connectivity can now lag slightly behind what a stateless
+recomputation would show at any single instant. Accepted because,
+without it, nothing can ever coexist as a stable base-paired match
+alongside an existing backbone -- the entire reason this function
+exists.
+
+`findTemplateMatches`'s doc comment was updated (its code was not --
+nothing enforces which bond set callers pass) to say plainly that
+`bonds` should now be a `findBackboneBonds` result, not a
+`findChainBonds`/`findBonds` result: "occupied" should mean "already
+part of a strand's backbone," not "already base-paired to something."
+A particle can now be base-paired while still free of backbone, which
+is exactly the state a real replication mechanism needs to find.
+
+**Empirical result, checked before any claim was finalized**: on the
+controlled A/B/C/D fixture (the same one used throughout this and the
+prior increment to demonstrate the degree cap), this design produces
+a genuine, measured 2-tick window where C is found as a free template
+match for D's position while NOT part of the backbone -- something
+that was structurally impossible before (confirmed: the prior
+increment's equivalent check, using `findChainBonds`, found zero such
+windows ever, across 8 seeds). Backbone absorption of C still
+eventually happens at tick 2 in this fixture, but for a principled
+reason this time (A's own bond to D genuinely stops being physically
+bound at that point, verified directly) rather than mere transient
+re-ranking noise.
+
+**However**, re-running the full 8-seed/3000-tick sweep from
+`createBasePairingSimulation` with this corrected design still found
+**zero spontaneous template matches** -- unchanged from the previous
+increment's finding. This refines, rather than resolves, the open
+question: the bond-type conflation was real and worth fixing (and is
+now fixed, with a genuine demonstrated effect on the controlled
+fixture), but it was not the dominant bottleneck for observing this in
+the live simulation. The dominant bottleneck is still what earlier
+increments already found: at 40 particles, even forming a 3-member
+chain at all is rare (a handful of ticks out of 3000 in a few seeds),
+so the additional precondition of a 3+ complementary particle
+configuration persisting long enough to be sampled essentially never
+arises. The other option the user did not choose for this step --
+retuning the physics or finding a validated way to run a larger
+population without breaking energy conservation (200 particles was
+already found, in the backbone-bonds increment, to blow conservation
+to -52% drift) -- remains the live, unstarted path to making this
+observable in practice.
+
+**Verification**: 8 new tests added to `src/physics/index.test.ts` (57
+total, up from 49). Cover: `findBackboneBonds` with no previous bonds
+matching `findChainBonds`'s own greedy selection; the kind-agnostic
+bonding claim (direct, contrasted against `findBonds` on the identical
+pair); the stickiness claim across one real simulated step (A and B
+kept, C excluded, one tick after formation); the controlled release
+once a bond genuinely stops being bound (measured: happens at tick 2
+in this fixture, not assumed); `maxDegree` validation; the end-to-end
+2-tick free-but-matched window combining `findBackboneBonds` and
+`findTemplateMatches` on the controlled fixture; an end-to-end check
+across 8 seeds that the degree cap is never violated even with
+stateful stickiness; and the honest "still zero spontaneous matches"
+regression check, now against the corrected design, with its own
+comment explaining why this doesn't contradict the controlled-fixture
+result above. `tsc --noEmit` clean, full repo suite 680/680 before
+this entry, 688/688 after, `vite build` clean.
+
+**What remains open**: no replication event (copying, separation)
+still exists, for the same reason as before -- there is still no
+observed live precondition to build it on top of. The physics/
+population retuning path is now the clearer of the two remaining
+options, since the bond-architecture path has been tried and found
+insufficient alone. Whether to pursue that, or to treat the controlled
+fixture's demonstrated mechanism as sufficient proof of concept and
+move on to a different part of the project, is the user's call to make
+next, not assumed here.
+
+## A pattern-recognition-reward environment lab (new `src/environment/`), and an honestly-revised hypothesis
+
+This is a direct architectural pivot away from the particle-physics
+bridging work above. That work (base-pairing, chain bonds, templated
+replication, the backbone/base-pairing split) was built on the
+assumption that structure useful for cognition/language could emerge
+bottom-up from literal particle simulation. It never produced spontaneous
+template matches across any tested seed, and scaling particle count to
+get more matches broke energy conservation outright. Rather than
+pushing further on that path, the project is now testing a different
+one directly: positing, from scholarship, the *statistical shape* an
+environment needs in order to reward pattern recognition, implemented
+as a tunable, procedurally-seedable *generative function* rather than a
+single fixed environment -- with a cheap, fast validator checking
+whether a given world's rolled parameters actually land in the
+rewarding band. This lab is the first concrete test of that approach,
+kept deliberately separate from (and not wired into) any of the
+existing physics/chemistry/biology labs.
+
+**What was built**: three small, independently-verified modules.
+
+- `src/environment/fft.ts` -- a from-scratch radix-2 Cooley-Tukey
+  FFT/IFFT (no FFT existed anywhere in this repo -- checked). Verified
+  directly, not just trusted: a pure sinusoid's energy concentrates at
+  the correct bin (and its mirror), and FFT followed by IFFT
+  reconstructs an arbitrary signal to floating-point precision
+  (max error ~5.5e-17 on a 16-sample check).
+- `src/environment/coloredNoise.ts` -- `generateColoredNoise(seed,
+  length, beta)` produces tunable 1/f^beta noise via spectral
+  synthesis: construct a frequency-domain spectrum with magnitude
+  falling off as 1/k^(beta/2) and random phase (Hermitian-symmetric,
+  so the inverse FFT is real), then inverse-FFT. beta=0 is white noise;
+  increasing beta makes the signal smoother/more autocorrelated. Output
+  is normalized to zero mean, unit variance so signals at different
+  beta are comparable in *shape*, not raw amplitude. Verified directly:
+  lag-1 autocorrelation averaged over 5 seeds increases monotonically
+  from ~0.002 at beta=0 to ~0.9996 at beta=3 -- the generator produces
+  the spectral shape it claims to, not assumed from the construction.
+- `src/environment/patternReward.ts` -- `measurePatternReward(signal,
+  {horizon, window})` compares two prediction strategies for the
+  sign of the signal `horizon` steps ahead: "reactive" (persistence --
+  predict same sign as the single most recent value, a fixed reflex
+  with no memory) versus "sophisticated" (predict from the sign of a
+  trailing `window`-sample average, using more history). Both are
+  scored over exactly the same set of prediction points so the
+  differential isn't confounded by sample-range mismatch.
+
+**A real, reported dead end before the design that worked**: the first
+thing tried was ONE-STEP-AHEAD prediction (horizon=1). Measured, not
+assumed: the "sophisticated" windowed-average strategy was *worse* than
+reactive persistence across nearly the entire beta range tested (e.g.
+at window=8, beta=1: reactive 0.782 vs sophisticated 0.752). The reason,
+understood only after seeing the result: a trailing average necessarily
+lags the current value, and for one-step-ahead prediction on an
+autocorrelated process the most recent value is already close to the
+best available predictor -- this matches a well-known fact in real
+forecasting practice (naive/persistence forecasts are a notoriously
+hard baseline to beat at short horizons). This was not a bug in the
+arithmetic; it was the wrong task for testing whether sophistication
+pays off, and is reported here rather than quietly discarded.
+
+**What was tried next, and what it found**: MULTI-STEP-AHEAD prediction
+(horizon > 1), where persistence is known to degrade faster than a
+trend-based estimate as the horizon grows. At horizon=10, window=16,
+length=2048, averaged over 60 seeds per beta value with standard
+errors:
+
+| beta | mean differential (sophisticated − reactive) | SE from zero |
+|------|------------------------------------------------|--------------|
+| 0.00 | −0.0019 | −0.9 |
+| 0.25 | +0.0045 | 2.2 |
+| 0.50 | +0.0129 | 6.9 |
+| 0.75 | +0.0185 | 9.0 |
+| 1.00 | +0.0154 | 7.2 |
+| 1.25 | +0.0056 | 2.6 |
+| 1.50 | −0.0061 | −2.9 |
+| 2.00 | −0.0176 | −10.9 |
+| 2.50 | −0.0170 | −14.0 |
+| 3.00 | −0.0128 | −12.7 |
+
+This is a genuine, statistically solid, non-monotonic finding: near-zero
+at beta=0 (no structure to find), a real positive peak (up to 9 standard
+errors from zero) around beta=0.75, crossing back through zero near
+beta~1.3, and significantly *negative* -- not just flat -- from beta=2
+upward (the trailing average actively lags and hurts once the signal is
+smooth enough that reactive persistence alone is already highly
+accurate). This qualitatively matches the predicted "edge of chaos"
+shape (pattern recognition pays off in an intermediate band, not at
+either extreme), but the shape found is **asymmetric**: the positive
+band is front-loaded toward lower beta, not a symmetric peak centered
+in the middle of the tested range, and the high-beta tail is a real
+cost, not a plateau back to zero. That asymmetry is reported as found,
+not smoothed into a tidier-looking curve.
+
+**Verification**: `src/environment/fft.test.ts` (4 tests: sinusoid bin
+concentration, roundtrip reconstruction to float precision, rejects
+non-power-of-2 length, rejects mismatched array lengths),
+`coloredNoise.test.ts` (6 tests: determinism, distinctness across
+seeds, zero-mean/unit-variance normalization at several beta values,
+length/beta validation, and the monotonic-autocorrelation claim above),
+`patternReward.test.ts` (3 tests: an exact hand-checkable result on a
+controlled period-2 fixture where reactive accuracy is provably 1.0 and
+sophisticated accuracy is provably 8/17; a too-short-signal rejection;
+and a reduced-seed-count regression check of the qualitative shape
+above -- near-zero at beta=0, positive at beta=0.75, negative at
+beta=2.5, with margins well clear of observed seed-to-seed noise).
+`tsc --noEmit` clean, full repo suite 701/701 (688 before this entry,
+13 new), `vite build` clean.
+
+**What this does and doesn't establish**: it establishes that a
+scholarship-grounded, parametrized, procedurally-seedable generative
+process (tunable colored noise) can produce an environment where a
+*simple* notion of pattern recognition demonstrably pays off over pure
+reflex, in a reproducible, measurable, non-hand-tuned way -- and that
+this can be checked cheaply (a sweep like the one above runs in well
+under a second) rather than requiring the kind of expensive, often-null
+search that characterized the particle-physics path. It does NOT yet
+establish that this particular mechanism (colored-noise environmental
+signal + windowed-average predictor) is the right one to wire into
+entity/biology reverse-engineering, nor has anything here been
+connected to the rest of the pipeline. The other scholarship-grounded
+candidates discussed but not yet built -- patch-use/optimal-foraging
+models for resource patchiness specifically, evolutionary game theory /
+Lewis signaling games for social-pressure-driven pattern recognition,
+and Kirby-style iterated learning for language-specific structure --
+remain unbuilt. Which of these (if any) to build next, and whether/how
+to connect this lab to an actual entity-type taxonomy, is open.
+
+## A predator-prey-producer ecology lab (new `src/ecology/`): a real finding about evolution, not just calibration
+
+Direct continuation of the environment lab above, one level up: instead
+of a single abstract signal an NPC predicts, this tests whether
+individual-level organism behavior (foraging, predation, reproduction
+with real heritable trait variance) can be calibrated against a known,
+validated population-dynamics target, following the standard
+Individual-Based Modeling (IBM) methodology in ecology -- give
+organisms simple local rules, derived directly from the same rate
+constants as a target ODE, and check whether the emergent aggregate
+behavior actually matches.
+
+**The target**: `src/ecology/odeTarget.ts` integrates (RK4) the
+Rosenzweig-MacArthur tri-trophic food chain -- logistic resource growth
+feeding a herbivore via a Holling Type II functional response, feeding
+a predator the same way. This is the standard textbook fix for
+Lotka-Volterra's defect (structurally unstable, amplitude-dependent
+neutral cycles), not an invented toy. Verified directly: with no
+herbivores/predators it reduces to the exact closed-form logistic
+curve (max error ~1e-6 over 300 steps); and it reproduces a real, named,
+famous phenomenon -- the **paradox of enrichment** (Rosenzweig 1971):
+raising the resource's carrying capacity destabilizes an otherwise
+stable equilibrium into growing oscillations. Confirmed empirically,
+not assumed: amplitude stayed <0.01 at K=10, then grew monotonically
+through K=30, 50.
+
+**The individual-based model**: `src/ecology/individualModel.ts`.
+Non-spatial / well-mixed (mass-action), matching the ODE's own
+assumption -- a spatial version with real movement, foraging, and
+landscape-of-fear predator avoidance is a deliberate next step, not
+forgotten, but needs a different (spatial) target to validate against.
+Every per-step rate is derived directly from the same Holling Type
+II / logistic terms as the ODE: a predator's chance of catching a
+herbivore in one step is exactly `holling2(a2, h2, H) * dt` (the ODE's
+own per-capita predation rate, as a genuine stochastic event); a
+herbivore's energy gain is `e1 * holling2(a1, h1, R) * dt`; background
+mortality is a per-step death probability `m*dt`, deliberately the
+ONLY death channel (no separate starvation mechanic, so there's exactly
+one mortality term to correspond to the ODE's `m*H`/`m*P`). Energy
+gates reproduction: an individual crossing `reproThreshold` produces
+one offspring, inheriting the parent's trait with Gaussian mutation
+(reusing the shared `gaussian()` helper, now factored into
+`core/rng.ts` and used by both this lab and the colored-noise lab).
+
+**Deriving the threshold/share calibration, not guessing it**: for the
+discrete threshold-crossing reproduction process to track the ODE's
+per-capita growth rate in expectation, `reproThreshold *
+offspringEnergyShare` must equal 1 (derived via a renewal-process
+argument: an individual's energy climbs by `reproThreshold * share`
+between successive births at rate `g`, giving a reproduction rate of
+`g / (reproThreshold * share)`, which equals `g` -- matching the ODE's
+intended per-capita rate exactly -- only when the product is 1).
+
+**What actually happened when this was run, which is the real finding
+of this lab**: the first full run (K designed for an ODE equilibrium of
+H*=40, P*=66.9, both verified as a genuine stable fixed point) collapsed
+to extinction within ~10 time units, consistently across seeds. Before
+assuming a demographic-noise explanation, this was checked directly:
+a 10x-larger-population version (H*=400, P*=669, freshly designed via
+the predator's own equilibrium equation
+`a2*H/(1+a2*h2*H) = m2/e2`, not naively rescaled -- naive rescaling of
+Holling parameters was tried first and found NOT to preserve the
+dynamics, since the functional response's saturation point is an
+absolute, not relative, scale) showed the *same* qualitative decline
+pattern, ruling out pure small-population demographic noise. A 10x
+smaller timestep produced a near-identical trajectory, ruling out
+discretization error. What remained was checked directly and confirmed:
+**the population's mean herbivore attack-rate trait was measured
+evolving from 0.001 to over 0.013 -- a 13x rise -- over the course of
+one run**, because higher-foraging individuals gain energy faster,
+reproduce more, and pass on a mutated (often higher) trait, with no
+counterbalancing cost modeled for a high attack rate. This is genuine
+selection -- an uncapped directional-selection arms race, the kind of
+effect real **eco-evolutionary dynamics** research studies (rapid,
+heritable trait change feeding back on ecological population dynamics
+on the same timescale) -- not a bug in the calibration. The decisive
+control test confirms it: with mutation and initial trait variance
+both disabled (every individual a clone of the base rate), the same
+system stays bounded near the ODE's predicted order of magnitude for
+the same run length, rather than collapsing.
+
+This matters beyond this lab specifically: it's a concrete,
+measured demonstration that giving organisms real heritable variance
+(exactly what was asked for, several turns earlier in this project's
+design discussion, as groundwork for NPCs eventually needing genuinely
+fuzzy, non-uniform categories to learn) has real, substantial,
+non-decorative consequences for a population's dynamics -- variance
+isn't just there for later; it's already doing causal work.
+
+**Verification**: `src/ecology/odeTarget.test.ts` (4 tests: logistic
+reduction, non-negativity, initial-state inclusion, the paradox-of-
+enrichment amplitude-growth check), `src/ecology/individualModel.test.ts`
+(4 tests: determinism, non-negativity, the no-mutation control staying
+bounded near the ODE scale over 6000 steps, and the with-mutation
+attack-rate-evolution measurement). `tsc --noEmit` clean, full repo
+suite passing (709/709: 701 before this entry, 8 new), `vite build`
+clean.
+
+**What this does and doesn't establish**: it establishes that the
+mass-action IBM-to-ODE calibration methodology works correctly in the
+absence of evolution (the control case), and that introducing real
+heritable variance produces real, measurable, mechanistically
+understood evolutionary dynamics rather than an inscrutable mismatch.
+It does NOT yet establish a *stable* predator-prey-herbivore system
+with heritable variance that persists rather than running to one
+species' extinction -- that would need a cost or trade-off on the
+evolving trait (e.g., a higher attack rate increasing vulnerability or
+metabolic cost, so selection has a counterforce) rather than the
+current frictionless arms race, and is the natural next step, not
+assumed to be easy. Spatial structure (movement, foraging, landscape-
+of-fear predator avoidance, patch-use) and the polythetic/fuzzy-category
+trait-distribution design goal (real within-species variance plus real
+between-lineage overlap, for NPC categorization to have something
+genuine to struggle with) both remain unbuilt, explicitly deferred,
+not forgotten.
+
+## Giving the evolving attack-rate trait a real cost (continuation of the ecology lab)
+
+Direct follow-up to the eco-evolutionary-dynamics finding above. If
+individual organisms carry real heritable, mutating trait variance (as
+the project's design explicitly calls for), and a higher attack rate
+raises an individual's own energy gain with zero cost to that same
+individual, selection has nothing to push back against -- the 13x
+runaway measured earlier isn't a bug, it's the correct outcome of a
+genuinely cost-free trait. Closing that gap honestly means giving the
+trait a real cost, not capping it by fiat.
+
+**Herbivore side**: changed predation's victim selection from uniform
+-- among survivors, independent of their trait -- to EXPOSURE-WEIGHTED:
+a predator's victim is now drawn with probability proportional to the
+victim's own attack rate. This is the individual-level foraging/
+predation-risk trade-off from real behavioral ecology (Werner &
+Gilliam 1984's foraging-under-predation-risk framework; Lima & Dill
+1990's review finding bolder/more active foragers measurably suffer
+higher predation) -- literally the landscape-of-fear mechanism already
+named earlier in this project's design discussion, now load-bearing.
+Because it's a RELATIVE (frequency-dependent) cost -- a mutant is only
+penalized relative to the population's own current attack-rate
+distribution, not against an absolute scale -- it's self-regulating by
+construction, without needing a tuned convexity. Confirmed directly:
+with this change alone (predator side still uncosted), herbivore mean
+attack rate still rises, but measurably less than before (~2x base by
+t=200, versus 13x previously) and in some runs visibly reverses for a
+while before predator-side runaway eventually destabilizes the whole
+system anyway.
+
+**Predator side, and why a linear cost does not work**: tried first,
+and confirmed to fail, by direct test: an absolute per-step energetic
+cost LINEAR in the predator's own attack rate (`cost = c * a2 * dt`).
+The reasoning for why: in the Holling response's unsaturated regime, a
+predator's marginal foraging BENEFIT from raising its attack rate is
+itself roughly linear in attack rate. A linear cost competing with a
+roughly-linear benefit cannot produce an interior optimum -- it either
+dominates at all scales (crushing the population regardless of trait,
+confirmed: coefficients from 20 to 400 all caused predator extinction
+within ~100-300 time units, including at the UNEVOLVED base trait
+value) or is negligible everywhere. Switched instead to a CONVEX
+(quadratic) cost, `cost = c * a2^2 * dt` -- the standard trade-off-curve
+convention in adaptive-dynamics models for exactly this reason (e.g.
+Abrams' work on evolving attack rates): convex cost against near-linear
+benefit guarantees an interior optimum. This functional form is a
+documented, invented convention -- the cited predator-energetics
+literature (e.g. Scantlebury et al. 2014 on cheetah hunting costs)
+establishes the qualitative trade-off (faster/more intense hunting
+costs more), not this specific quadratic shape.
+
+**What was found, run directly, not assumed**: at
+`predatorPursuitCostCoefficient = 20000` (found by direct sweep, not
+derived in closed form -- the marginal-benefit scale depends on the
+fluctuating herbivore count H, so an exact a priori value isn't
+available), a surviving population reaches a real, reproducible,
+BOUNDED quasi-equilibrium: three independent seeds that survived to
+t=2000-2800 all converged to a similar range (herbivore mean attack
+rate ~0.0013-0.0022, predator mean attack rate ~0.0025-0.0034) --
+elevated above the original base values (0.001, 0.00051) through real
+evolution, but clearly bounded rather than climbing without limit.
+
+**The honest limit of this finding**: survival is NOT guaranteed. A
+15-seed sweep at this same coefficient found only 3/15 runs survived to
+t=2000 -- most went extinct during the early evolutionary transient,
+before trait values had settled. This looks like genuine demographic
+stochasticity racing against adaptation speed, the same tension
+studied in the real evolutionary-rescue literature (Gomulkiewicz & Holt
+1995: whether a population adapts fast enough to avoid extinction under
+pressure) -- not evidence that the trade-off mechanism itself is wrong,
+since every run that DOES survive lands on the same quasi-equilibrium.
+A naive attempt to test whether a larger starting population (a
+demographic safety net) raises the survival odds was invalidated by
+repeating a known mistake from earlier in this lab -- rescaling
+population counts and K without correspondingly rescaling the Holling
+handling times breaks Rosenzweig-MacArthur dynamics outright (same
+root cause as before: the Holling term scales differently than the
+logistic term under naive rescaling) -- so that question is explicitly
+left open, not answered, rather than reported on invalid data.
+
+**Verification**: `src/ecology/individualModel.test.ts` now has 5
+tests (one changed, one added): the uncosted-evolution test's threshold
+was honestly lowered from 3x to 1.5x base to match what's actually
+measured now that exposure-weighted predation is unconditionally
+active; a new test locks in the bounded-quasi-equilibrium finding using
+a seed independently verified (via exploratory sweep) to survive to
+t=1500 at the chosen coefficient. `tsc --noEmit` clean, full suite
+passing (712/712: 711 before this entry, 1 net new -- one test's
+threshold corrected, one new test added), `vite build` clean.
+
+**What this does and doesn't establish**: it establishes that giving
+the evolving trait a real, theory-grounded cost converts an uncapped
+arms race into a genuine bounded quasi-equilibrium, when the population
+survives to reach it. It does NOT establish robust coexistence --
+most stochastic realizations at the tested coefficient still go
+extinct, and no parameter search here found a coefficient with
+meaningfully better odds (a 30000 coefficient, tried once, failed
+faster than 20000 on the one seed tested). Raising the survival
+probability -- a properly-rescaled larger population (not the naive
+rescaling that failed here), a softer early trajectory, or tuning
+initial trait variance down -- is open, explicitly deferred work, not
+quietly assumed solved.
