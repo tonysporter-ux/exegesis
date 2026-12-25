@@ -8909,3 +8909,88 @@ unnecessary.
 in ecologyBelief.test.ts, plus 5 new tests in modelComparison.test.ts
 for gaussianLogLikelihood. tsc --noEmit clean, full suite passing,
 vite build clean.
+
+## Trial-and-error foraging and imitation without language
+
+A different kind of proof case from everything before it in this
+project: not recovering one fixed hidden truth from data
+(geneticInference.ts, ecologyInference.ts), but the first real
+belief -> ACTION function (`chooseExploitationTarget`) and the first
+function where one Npc's recorded state changes ANOTHER Npc's recorded
+state (`attemptImitation`) -- the minimal mechanism of a "tradition": a
+socially-maintained habit transmitted by observation and imitation
+alone, with no symbolic communication and no dependency on the still-
+stubbed language/ layer.
+
+**The proof case**: an Npc repeatedly chooses between two exploitation
+targets, "plant" (a passive, renewable resource) and "prey" (a
+population target), via a standard, explicitly-invented epsilon-greedy
+bandit policy, reusing the exact Holling Type II functional response
+already real and tested in odeTarget.ts/individualModel.ts (this module
+keeps its own private copy of the one-line formula, following those two
+modules' own already-established convention of each keeping its own
+copy rather than cross-importing a single expression). Outcomes are
+folded into a per-target running estimate via a plain incremental
+sample mean (foragingStrategy.ts). A second Npc can witness another's
+CURRENT best-known target and copy it (`attemptImitation`,
+foragingTradition.ts) -- payoff-biased transmission in Boyd &
+Richerson's taxonomy (copy whoever appears to be doing better), with an
+explicit, stated misimitation (imperfect-transmission) probability. An
+imitated belief folds into the pupil's own belief as exactly ONE
+ordinary observation, weighted identically to a personal trial and
+diluted by however much real experience the pupil already has -- a
+stated, deliberate convention, not the only possible one.
+
+**Why equal-value targets are the real test of social learning's
+distinct contribution**: a direct empirical sweep BEFORE any module was
+written (not part of this repo) found that when one target is
+genuinely better (even by ~5%), a lone epsilon-greedy learner reliably
+finds it within a few hundred trials on its own -- individual learning
+alone already solves that case. The real test of whether imitation adds
+anything beyond speed is the equal-value case, where there is no
+individually-discoverable right answer.
+
+**An honest, re-checked finding -- a claim caught and corrected before
+being committed, not after**: an illustrative standalone sweep script
+(not part of this repo) that directly BLENDED belief estimates on every
+imitation event (undiluted by the pupil's own experience) showed
+dramatic, near-unanimous per-group lock-in on equal-value targets, with
+different groups locking onto different targets. Re-run end-to-end
+through the ACTUAL committed functions and their actual, stated
+weighting convention, with a properly powered comparison (24 seeds per
+condition, paired mean difference + SE -- the same discipline this
+project's RNG-bug retraction established, not a small-sample eyeball
+check): pairwise payoff-biased imitation at this weighting did **not**
+produce a statistically distinguishable group-level imbalance from no
+imitation at all (mean imbalance 4.83 vs. 4.17 across 24 seeds each,
+t ~= 0.64 -- not significant). This was caught and corrected before any
+test asserted the population-level "distinct traditions emerge" claim,
+rather than after. It is consistent with a real, named result in
+cultural-evolution theory, not a defect in this code: Rogers' (1988)
+paradox shows unbiased one-on-one social learning does not generally
+out-converge individual learning alone; the standard resolution in that
+literature is CONFORMIST (frequency-dependent: copy what several
+neighbors are doing, weighted toward the majority) transmission, which
+this increment does not implement.
+
+**What this does and does NOT establish**: `chooseExploitationTarget`,
+`recordForagingAttempt`, and `attemptImitation` are each real,
+independently tested, correctly-working mechanisms -- the first
+decision/action function and the first Npc-to-Npc belief-transmission
+function in this project. The separate, larger claim that a population
+of Npcs reliably splits into different persistent group-level
+traditions from this mechanic alone is NOT established, and no test
+asserts it. A conformist transmission mode (copy the majority among
+several observed neighbors, not just one payoff-biased teacher) is the
+grounded next increment if that population-level claim is wanted. As
+with every prior proof case, there is still no live simulation loop
+deciding who encounters whom -- a caller supplies both the environment
+readings and the pairing.
+
+**Verification**: 9 new tests in foragingStrategy.test.ts (belief
+summarization, epsilon-greedy choice including forced exploration, and
+the reward model's noise bounds and converged mean), 10 new tests in
+foragingTradition.test.ts (objective recording, the shift-on-identity-
+change pattern, and attemptImitation's no-op/fires/misimitation/
+dilution behavior). tsc --noEmit clean, full suite passing, vite build
+clean.
