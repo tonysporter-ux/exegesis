@@ -107,3 +107,46 @@ export function bernoulliLogLikelihood(
   }
   return total;
 }
+
+/**
+ * Log-likelihood of a sequence of continuous, real-valued observations
+ * under per-observation predicted means and a single shared noise
+ * standard deviation `sigma` -- the standard i.i.d. Gaussian
+ * log-likelihood used throughout time-series model fitting (e.g.
+ * comparing candidate ODE models against noisy observed trajectories).
+ * `sigma` is a genuine free parameter of the OBSERVATION process (how
+ * noisy the measurement is), not of the hypothesis being scored -- so,
+ * same convention as bernoulliLogLikelihood, this function does not
+ * itself contribute to a Hypothesis's `numParameters`; whether a
+ * particular use of this function treats sigma as known/fixed or
+ * fits it (and if so, counts it in numParameters) is a decision for
+ * the caller, stated plainly in that caller's own comments.
+ *
+ * This is the second likelihood family this module provides (the first
+ * being bernoulliLogLikelihood for binary outcomes), added specifically
+ * to test whether compareHypotheses/BIC, built and proven on discrete
+ * genetics outcomes, actually generalizes to a structurally different
+ * kind of evidence -- continuous, noisy, time-ordered measurements --
+ * rather than being accidentally genetics-shaped. See ecologyInference.ts
+ * for the proof case this enabled.
+ */
+export function gaussianLogLikelihood(
+  observed: readonly number[],
+  predictedMean: readonly number[],
+  sigma: number,
+): number {
+  if (observed.length !== predictedMean.length) {
+    throw new Error("gaussianLogLikelihood: observed and predictedMean must be the same length.");
+  }
+  if (!(sigma > 0)) {
+    throw new Error("gaussianLogLikelihood: sigma must be a positive number.");
+  }
+  const variance = sigma * sigma;
+  const normalizingConstant = -0.5 * Math.log(2 * Math.PI * variance);
+  let total = 0;
+  for (let i = 0; i < observed.length; i++) {
+    const residual = observed[i]! - predictedMean[i]!;
+    total += normalizingConstant - (residual * residual) / (2 * variance);
+  }
+  return total;
+}

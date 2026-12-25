@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bernoulliLogLikelihood, compareHypotheses, type Hypothesis } from "./modelComparison";
+import { bernoulliLogLikelihood, compareHypotheses, gaussianLogLikelihood, type Hypothesis } from "./modelComparison";
 
 describe("bernoulliLogLikelihood", () => {
   it("matches a hand-computed value", () => {
@@ -68,5 +68,45 @@ describe("compareHypotheses", () => {
   it("surfaces a clear error instead of a silent NaN when a hypothesis returns a non-finite log-likelihood", () => {
     const hypotheses: Hypothesis<boolean>[] = [{ name: "broken", numParameters: 0, logLikelihood: () => NaN }];
     expect(() => compareHypotheses([true], hypotheses)).toThrow(/non-finite/);
+  });
+});
+
+describe("gaussianLogLikelihood", () => {
+  it("matches a hand-computed value for a single observation", () => {
+    // N(0, 1) density at x=0 is 1/sqrt(2*pi); log of that is a known constant.
+    const ll = gaussianLogLikelihood([0], [0], 1);
+    expect(ll).toBeCloseTo(-0.5 * Math.log(2 * Math.PI), 10);
+  });
+
+  it("is maximized (over predicted means, for fixed sigma) exactly at the true mean", () => {
+    const observed = [5];
+    const atTrueMean = gaussianLogLikelihood(observed, [5], 2);
+    const offByOne = gaussianLogLikelihood(observed, [6], 2);
+    const offByFive = gaussianLogLikelihood(observed, [10], 2);
+    expect(atTrueMean).toBeGreaterThan(offByOne);
+    expect(offByOne).toBeGreaterThan(offByFive);
+  });
+
+  it("rewards a hypothesis whose predictions match observed values over one that doesn't, same as the Bernoulli case", () => {
+    const observed = [1.0, 2.0, 3.0, 4.0, 5.0];
+    const goodFit = gaussianLogLikelihood(observed, observed, 0.5);
+    const badFit = gaussianLogLikelihood(observed, [5, 4, 3, 2, 1], 0.5);
+    expect(goodFit).toBeGreaterThan(badFit);
+  });
+
+  it("throws on mismatched array lengths or a non-positive sigma", () => {
+    expect(() => gaussianLogLikelihood([1, 2], [1], 1)).toThrow();
+    expect(() => gaussianLogLikelihood([1], [1], 0)).toThrow();
+    expect(() => gaussianLogLikelihood([1], [1], -1)).toThrow();
+  });
+
+  it("is usable by the same generic compareHypotheses engine as bernoulliLogLikelihood, confirming it isn't genetics-specific", () => {
+    const observed = [10.1, 9.9, 10.2, 9.8, 10.0];
+    const hypotheses: Hypothesis<number>[] = [
+      { name: "mean-10", numParameters: 0, logLikelihood: (obs) => gaussianLogLikelihood(obs, obs.map(() => 10), 1) },
+      { name: "mean-0", numParameters: 0, logLikelihood: (obs) => gaussianLogLikelihood(obs, obs.map(() => 0), 1) },
+    ];
+    const result = compareHypotheses(observed, hypotheses);
+    expect(result.bestByBic).toBe("mean-10");
   });
 });

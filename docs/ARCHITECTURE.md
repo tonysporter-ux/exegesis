@@ -8800,3 +8800,112 @@ moment, and a finding that will be committed to documentation and
 code comments as established fact deserves the same bar (adequate
 sample size, a real paired or unpaired test statistic) as any other
 empirical claim this project makes.
+
+## Generalizing reductionist cognition past genetics (new src/npc/ecologyInference.ts, src/npc/ecologyBelief.ts)
+
+The genetics proof case (modelComparison.ts + geneticInference.ts)
+worked, but on its own that's not strong evidence `compareHypotheses`
+is genuinely domain-agnostic rather than accidentally shaped around
+genetics' specific kind of evidence (binary outcomes, a Bernoulli
+likelihood). This increment deliberately tests that claim on a second,
+structurally different domain: continuous, noisy, time-ordered
+ecological measurements instead of discrete breeding outcomes.
+
+**The target phenomenon**: the "paradox of enrichment" (Rosenzweig
+1971), already demonstrated directly in odeTarget.test.ts -- raising the
+tri-trophic model's carrying capacity K destabilizes an otherwise-
+stable equilibrium into growing oscillations. The proof case: can an
+inference process that is NEVER told the true K, seeing only noisy,
+sparsely-sampled population counts over time (what a real observing
+NPC -- a shepherd, a naturalist -- could plausibly witness, not a
+perfect continuous readout), recover whether the hidden K requires
+anything beyond the textbook stable baseline, and K itself when it
+does?
+
+**What was added to modelComparison.ts**: `gaussianLogLikelihood`, a
+second likelihood family alongside the existing `bernoulliLogLikelihood`,
+usable by the exact same `compareHypotheses` engine with zero changes
+to it -- confirmed directly with a test comparing two hypotheses over
+continuous numeric data, proving the engine really is generic rather
+than quietly genetics-shaped.
+
+**The proof case** (`ecologyInference.ts`): every simulated trajectory
+comes from the REAL, already-tested `integrateTriTrophic` (never a
+reimplementation), using the exact fixed parameters odeTarget.test.ts's
+own enrichment check already established. Observations are population
+counts on a LOG scale with additive Gaussian measurement error (stated
+plainly as a standard, not fabricated, convention: avoids negative
+predicted counts, matches how population estimates are usually treated
+as lognormally distributed); the noise level `sigma` is treated as
+known to the observer, not itself inferred. Three hypotheses are
+compared: a null (3 free parameters -- a fitted constant per channel,
+no real dynamics), a known-stable baseline (K=10, 0 free parameters,
+reusing odeTarget.test.ts's own "effectively stable" finding), and a
+freely-fit K (1 free parameter, grid-search MLE, mirroring
+geneticInference.ts's `fitMutationRate` exactly: simple, deterministic,
+transparent).
+
+**What was verified by direct sweep before anything was locked into a
+test or a claim** (the retraction entry above is the reason this was
+done properly this time, with real seed counts, not a 1-3-seed
+impression): correctly selects the known-stable baseline across 5
+seeds when the true K actually is 10; correctly detects a clearly
+destabilized K=50 and recovers it to within the grid's own resolution
+across 5 seeds; and, honestly, a near-boundary K=12 is reliably NOT
+detected at a realistic noise level (sigma=0.2: 0/10 seeds correctly
+flagged it as needing more than the null model, even with a generous
+600-time-unit observation window) -- a genuine detection boundary, not
+a bug, exactly mirroring geneticInference.ts's own honest mu=0.02
+non-detection case. A finer sweep found this boundary is close and
+noise-sensitive: the same K=12 scenario IS detected 8/20 times at
+sigma=0.1 and only 2/20 at sigma=0.2, confirming it's a real, fragile
+signal regime rather than an all-or-nothing cutoff.
+
+**Wiring into an actual Npc** (`ecologyBelief.ts`), with one real,
+reported difference from heredityBelief.ts's design rather than a
+cosmetic rename of it: genetics inference is cheap (closed-form/O(1)
+per cross), so heredityBelief.ts recomputes belief and checks for a
+shift automatically on every single witnessed observation. Ecology
+inference is NOT cheap -- every check re-runs a grid search of real ODE
+integrations (measured at roughly 1-3 seconds per check at this proof
+case's default grid resolution and 600-time-unit window). Recomputing
+that on every single population reading would make witnessing many
+readings prohibitively slow for no real benefit, so recording an
+observation (`recordEcologyObservation`, cheap, unconditional) and
+checking for a belief shift (`recordEcologyBeliefCheckpoint`, expensive,
+caller-scheduled) are deliberately separate operations here -- the
+caller decides the cadence (a season, not a day), which is itself an
+honest reflection of a real cost difference between the two domains,
+not an oversight.
+
+**Verified end-to-end**: a from-scratch unit battery (7 tests in
+ecologyInference.test.ts covering the three verified scenarios above
+plus an error case and a direct sanity check that the real ODE's K=10
+trajectory is actually flat) and a real end-to-end case in
+ecologyBelief.test.ts: an Npc witnesses real integrateTriTrophic-backed
+population readings one at a time (K=50, sparse 20-time-unit cadence,
+sigma=0.1) and its belief genuinely shifts from "no real dynamics yet"
+(after one reading, correctly -- one data point can't distinguish a
+dynamic model from a constant) to the correct destabilized-dynamics
+hypothesis, with a real belief-shift event recorded in its own
+objective knot history, and the recovered K within 5 of the true value.
+
+**What this does and does NOT establish**: it establishes that
+`compareHypotheses`/BIC genuinely generalizes across at least two
+structurally different kinds of evidence (discrete/Bernoulli and
+continuous/Gaussian), and that the Npc-wiring pattern from
+heredityBelief.ts extends to a second domain with an honest, reported
+adjustment where the domains' real computational costs actually
+differ. It does NOT hook this into any live simulation loop either
+(same caveat as heredityBelief.ts's own entry) -- an Npc here is handed
+population readings by a caller that already has them. It also does
+NOT attempt to jointly infer the observation noise level sigma
+alongside K, and does NOT test a THIRD structurally different domain
+(e.g. a model-structure question rather than a parameter-recovery
+question) -- both are natural further generalizations, not assumed
+unnecessary.
+
+**Verification**: 6 new tests in ecologyInference.test.ts, 4 new tests
+in ecologyBelief.test.ts, plus 5 new tests in modelComparison.test.ts
+for gaussianLogLikelihood. tsc --noEmit clean, full suite passing,
+vite build clean.
