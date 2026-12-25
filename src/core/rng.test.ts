@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createRng } from "./rng";
+import { createRng, gaussian } from "./rng";
 
 describe("createRng", () => {
   it("is deterministic: same seed produces the same sequence", () => {
@@ -38,5 +38,22 @@ describe("createRng", () => {
       expect(n).toBeGreaterThanOrEqual(3);
       expect(n).toBeLessThanOrEqual(8);
     }
+  });
+});
+
+describe("gaussian", () => {
+  it("produces samples with ~0 mean and ~1 variance over a large draw", () => {
+    const rng = createRng(123);
+    const samples = Array.from({ length: 20000 }, () => gaussian(rng));
+    const mean = samples.reduce((sum, v) => sum + v, 0) / samples.length;
+    const variance = samples.reduce((sum, v) => sum + (v - mean) ** 2, 0) / samples.length;
+    expect(mean).toBeCloseTo(0, 1);
+    expect(variance).toBeCloseTo(1, 1);
+  });
+
+  it("is deterministic for a given rng state", () => {
+    const a = gaussian(createRng(55));
+    const b = gaussian(createRng(55));
+    expect(a).toBe(b);
   });
 });
