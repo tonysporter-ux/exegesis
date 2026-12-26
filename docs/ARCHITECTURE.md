@@ -9589,3 +9589,71 @@ workspace's own claimed result, not just "the test passed."
 tsc --noEmit clean, vite build clean, full suite passing (856 tests
 across 68 files, up from 837/65 -- `ingredients.test.ts` adds 9,
 `bodyGeometry.test.ts` adds 8, `rogersParadox.test.ts` adds 2).
+
+## Whole-body thermal physiology + hunger/thirst/fatigue/hormones (`src/npc/bodyThermal.ts`, `src/npc/bodyNeeds.ts`)
+
+Continuing the "keep going" increment chain from the same source
+workspace (`exegesis-unified`, branch `drive-web-w1`): ported
+`body-thermal.ts` (275 lines, zero imports -- a 20-region anatomical
+thermal body map: shivering, sweating, vasoconstriction, inherited
+cold-sensitivity gene, hypothermia/hyperthermia death conditions) and
+`body-needs.ts` (273 lines, imports only `body-thermal.ts` -- hunger,
+thirst, fatigue, and slow hormones (cortisol/oxytocin/sex hormone)
+layered on top, plus a `dominantDrive` priority scorer), both verbatim-
+logic copies with only a provenance docblock added, renamed to this
+project's camelCase file convention.
+
+**Two honesty notes, same shape as the ones already on
+`rogersParadox.ts`, stated plainly up front because they are easy to
+miss given the shared vocabulary:**
+
+1. This does **not** use `@ecology/driveWeb.ts`'s coupled drive-web
+   engine (`evaluateDriveWeb`). `bodyNeeds.ts`'s
+   `hungerUrgency`/`thirstUrgency`/`fatigueUrgency`/`sexUrgency` are
+   each computed by their own hand-written clamp-and-scale formulas
+   specific to thermal/metabolic physiology, and `dominantDrive` is a
+   separate flat weighted-max scorer -- not a call into the ported
+   drive-web math. Same "two systems, shared theme ('urgency',
+   'drive'), no shared code" situation as `rogersParadox.ts`'s
+   relationship to real physics: worth stating once, here, so nobody
+   assumes composition that isn't there.
+2. Both modules **mutate their state objects in place**
+   (`stepThermalBody(body, env, dt)` and `stepBodyNeeds(state, env,
+   dt)` write directly into their first argument and return nothing),
+   unlike every other module in this project, which is strictly
+   immutable. This is left unchanged rather than rewritten to this
+   project's style, because rewriting the internals of a real, cited
+   physiology model (IOM/NASEM dietary reference intakes, Sawka et al.
+   2005 total-water figures, Eyolfson et al. 2001 / PMC5605160
+   shivering thermogenesis curve) risks silently altering math this
+   project did not derive. If/when this is ever wired to an `Npc`, the
+   mutation needs to be contained at a call-site boundary (or the
+   module rewritten deliberately, as its own increment) -- not
+   something to paper over here.
+
+Not wired into `Npc`/`Knot` in this increment -- same "standalone lab
+module" status as `rogersParadox.ts`, `odeTarget.ts`,
+`individualModel.ts`. `Npc` has no mutable body/physical state today
+(everything is a pure projection over `knot.events`, as
+`driveBelief.ts` relies on); deciding whether/how a stateful,
+mutated-in-place body model like this one should attach to that
+architecture is a real, separate design question, not resolved here.
+
+**Verification**: both test files (`bodyThermal.test.ts`, 12 tests;
+`bodyNeeds.test.ts`, 5 tests) ported verbatim from the source
+workspace and passing unchanged against the ported code, covering:
+20-region area-share sum to 1.0, shiver/hypothermia onset timing, wind/
+wetness/insulation cooling-rate ordering, rewarming recovery, sweat-
+capped heat runaway, the inherited cold-sensitivity gene, fine-vs-
+coarse integration parity, multi-day survival/death trajectories under
+various conditions (including the energy-exhausted-before-death vs.
+wet-wind-kills-with-energy-left contrast), clinical-hypothermia
+impairment flagging; and for body needs: 24h hunger/thirst onset
+timing, ~3-4 day dehydration fatality (faster in 42°C heat), ~16h/~8h
+sleep-pressure build/clear, age-gated and stress-suppressed sex drive,
+and the drive-priority ordering (pain/cold/heat/thirst > hunger >
+fatigue/sex).
+
+tsc --noEmit clean, vite build clean, full suite passing (873 tests
+across 70 files, up from 856/68 -- `bodyThermal.test.ts` adds 12,
+`bodyNeeds.test.ts` adds 5).
