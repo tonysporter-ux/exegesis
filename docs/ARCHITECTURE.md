@@ -9178,3 +9178,82 @@ assertion was caught failing against the real weighted-by-sampling-
 frequency behavior), and the pupil's own statusWeight (not any
 neighbor's) governing what the copied belief implies. tsc --noEmit
 clean, full suite passing, vite build clean.
+
+## The first real multi-tick population loop (new src/world/npcLoop.ts)
+
+**What was missing**: every NPC-level module built so far (disposition,
+heredity, ecology, foraging/tradition) computes belief or action for
+ONE encounter at a time. Nothing before this advanced a whole
+population through successive ticks -- `world/index.ts`'s own
+`simulateDay` has been a complete no-op stub since it was written, and
+`WorldState.npcs` was just an array nothing populated or stepped.
+
+**What this deliberately does NOT build**: a location/settlement
+substrate. There is still no Settlement, Location, or proximity concept
+anywhere in `core/types.ts`. `stepNpcForagingTick` treats every OTHER
+Npc currently in `state.npcs` as a uniformly-available social-learning
+partner -- the same invented "neighbor = everyone else" simplification
+every throwaway sweep tonight already used, now packaged into a real,
+committed, `WorldState`-stepping function instead of left in `/tmp`
+scripts.
+
+**Per-tick design**: a forage pass (every Npc independently chooses and
+records a real foraging attempt), then, only on ticks where `tick > 0
+&& tick % conformity.everyTicks === 0`, a conformity pass where every
+Npc may adopt its sampled neighbors' majority target -- sampling from
+the forage pass's COMPLETED snapshot, not from npcs already updated
+earlier in the same conformity pass (a genuine simultaneous-update
+choice, not sequential interleaving, verified explicitly in the sweep
+below).
+
+**A real methodological question raised and then resolved before
+committing**: this module uses an independent rng child stream per Npc
+per tick (`rng.child(`npc-${id}-${tick}`)`, following this project's
+own established per-entity convention from `gravity/accretion.ts`),
+rather than the single shared sequential stream every throwaway sweep
+tonight (including the one that justified committing
+`attemptConformistTransmission` itself) used. An early, UNMATCHED
+comparison (different seed ranges for each convention) looked like
+independent streams might weaken the measured conformist-transmission
+effect (t ~= 1.3 vs. ~2.5-2.75) -- which would have meant the
+already-shipped commit's own verification numbers rested on a
+shared-stream RNG artifact, not a real property of the mechanism. A
+direct, MATCHED A/B check (`/tmp/isolate_rng_sharing.ts`, same seed
+values run through both conventions) found this was NOT real: if
+anything, independent per-npc streams showed a slightly STRONGER effect
+at matched seeds (t ~= 3.35 vs. t ~= 2.23, 48 seeds). The earlier,
+unmatched comparison was the kind of check this project's own standing
+discipline says not to trust, and it was correctly superseded rather
+than acted on.
+
+**Verification, properly powered, at this module's actual shipped
+parameters** (equal-value synthetic targets, run through
+`stepNpcForagingTick` itself, not a parallel standalone script): across
+80 independently reseeded 16-Npc groups run for 300 ticks each, groups
+with no conformity pass show a mean final plant/prey imbalance of 3.17
+(SE 0.28); groups using this module's conformity pass show 4.40 (SE
+0.38) -- t ~= 2.62. Direction is genuinely symmetric (34 plant-majority
+vs. 31 prey-majority vs. 15 ties out of 80).
+
+**What this does and does NOT establish**: it establishes that the
+already-verified foraging/tradition mechanics run correctly as an
+actual multi-tick `WorldState` loop, with a more defensible
+(independent per-entity) RNG convention, and still show the same real
+group-divergence effect. It does NOT add disposition, heredity, or
+ecology belief updates into the same tick -- this is foraging/tradition
+only. It does NOT add any real spatial, settlement, or proximity
+substrate -- "neighbor" still means "everyone else in the population,"
+an explicit, named placeholder for a gap this project has flagged since
+`npc/index.ts` was first written.
+
+**Verification**: new `src/world/npcLoop.test.ts`, 7 tests covering:
+tick increments by exactly one and population size is preserved; the
+step function never mutates its input state or npcs; every Npc records
+exactly one foraging-attempt-observed event per tick; the conformity
+pass never runs on tick 0 regardless of `everyTicks`; the conformity
+pass runs only on ticks actually divisible by `everyTicks`; sampled
+conformity neighbor ids always come from the same tick's completed
+forage snapshot and never reference the sampling Npc itself; and
+`runNpcForagingTicks` produces output identical to the equivalent
+manual loop of `stepNpcForagingTick` calls. tsc --noEmit clean, full
+suite passing, vite build clean.
