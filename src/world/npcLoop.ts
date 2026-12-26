@@ -74,19 +74,109 @@
  * no hidden bias" signature already established for
  * `attemptConformistTransmission` itself.
  *
- * What this does and does NOT establish: it establishes that the
- * already-verified foraging/tradition mechanics can be run as an
- * actual multi-tick population loop and still show the same real
- * group-divergence effect, with a more defensible (independent
- * per-entity) RNG convention than throwaway verification used. It does
- * NOT add location, settlement, faction, or any proximity-based
- * neighbor selection -- "neighbor" here means "every other Npc in the
- * population," full stop, an explicit placeholder for a real spatial
- * substrate this project has flagged as missing since npc/index.ts was
- * first written. It does NOT yet wire in disposition, heredity, or
- * ecology belief updates into the same tick -- this is foraging/
- * tradition only, the freshest and most directly loop-shaped of the
- * belief modules built so far.
+ * What this established at commit time: that the already-verified
+ * foraging/tradition mechanics can be run as an actual multi-tick
+ * population loop and still show the same real group-divergence effect,
+ * with a more defensible (independent per-entity) RNG convention than
+ * throwaway verification used. It did NOT yet wire in disposition,
+ * heredity, or ecology belief updates into the same tick -- this is
+ * still foraging/tradition only.
+ *
+ * SECOND INCREMENT -- a real location substrate (src/world/sites.ts):
+ * the above originally treated "neighbor" as "every other Npc in the
+ * whole population," stated plainly as an invented placeholder. This
+ * increment replaces that with `WorldState.siteGraph`/`siteOf` (see
+ * sites.ts's header for what that substrate is and is not -- a plain
+ * ring graph of named sites, not terrain or geography). The conformity
+ * pass below now samples neighbors from the pupil's OWN site by
+ * default, and only occasionally (`conformity.crossSiteVisitProbability`)
+ * from one neighboring site instead -- mirroring the host/visitor
+ * transmission split a sibling, architecturally-incompatible codebase
+ * (Exegesis-one/living-exegesis-chronicle, investigated 2026-12-26, not
+ * part of this repo) uses in its own, much more mature settlement
+ * ecology (native-ecology.ts's `teachAccess` vs. `shareSkill`): learning
+ * from your own site is common; learning from elsewhere requires an
+ * actual visit, and only reaches sites the graph calls adjacent.
+ *
+ * An Npc with no entry in `state.siteOf` falls back to the FIRST
+ * increment's behavior (every other Npc in the population is a
+ * neighbor) -- this keeps every caller and test written before sites.ts
+ * existed working unchanged, and is the honest thing to do for a world
+ * that genuinely has no site structure configured rather than silently
+ * picking a default site for everyone.
+ *
+ * VERIFICATION, including a real confound this increment's first attempt
+ * ran straight into (/tmp/verify_sites.ts, /tmp/verify_sites2.ts,
+ * /tmp/diag_sites_zero_leak.ts, /tmp/verify_sites_diffusion.ts,
+ * /tmp/diag_single_site_stability.ts -- none part of this repo):
+ *
+ * The first attempt ran the REAL forage pass (`forageOnce` ->
+ * `simulateForagingAttempt`) under a conformity pass across a 4-site, then
+ * 8-site ring, on a "plant" vs. "prey" `ForagingEnvironment` solved
+ * analytically from this project's own holling2/preyCatchProbability
+ * formulas to have EQUAL expected value. It found no adjacency effect at
+ * all -- near-100% agreement across every site, every distance, every
+ * world. A direct diagnostic (crossSiteVisitProbability forced to 0, so
+ * sites are fully isolated from each other with no possible leak) showed
+ * the same near-universal "plant" convergence happens even with ZERO
+ * cross-site contact at all: not a site-mechanism bug, but a real property
+ * of `simulateForagingAttempt` itself this project had not exercised
+ * before -- plant's reward is a smooth, low-variance gaussian around its
+ * mean on every attempt, while prey's is a zero-inflated Bernoulli
+ * (usually 0, occasionally a big payout). EQUAL MEANS, very UNEQUAL
+ * VARIANCE -- a running-mean estimator fed by conformity-weighted social
+ * copying converges far faster and more reliably for the low-variance
+ * option, so plant wins almost every isolated population regardless of
+ * the true tie in expected value. Every earlier "equal-value" foraging/
+ * tradition verification in this project (foragingStrategy.ts's/this
+ * module's own FIRST increment's numbers) sidestepped this by injecting
+ * synthetic outcomes with MATCHED noise profiles for both targets rather
+ * than calling the real environment function -- this is the first time
+ * the real function was used for this kind of test, and it surfaced a
+ * real, useful, previously-unexercised asymmetry, stated plainly here
+ * rather than buried.
+ *
+ * Given that, the macro-level claim this increment actually verifies is
+ * tested decoupled from that confound: using the REAL, committed
+ * `conformityNeighborsOf` and `attemptConformistTransmission` directly (no
+ * reimplementation, and no forage pass at all, so the variance asymmetry
+ * above cannot enter), an 8-site ring was split into two firmly-seeded,
+ * equal-size arcs (4 sites each) with opposite initial beliefs, then
+ * stepped through repeated pure-conformity rounds only
+ * (`crossSiteVisitProbability: 0.03`). A separate control (12-Npc single
+ * isolated population, unanimously seeded, 60 rounds, 40 worlds) confirmed
+ * a seeded population does NOT spontaneously drift on its own (0/40
+ * flipped) -- so any flipping seen in the ring experiment is real
+ * transmission, not noise. Splitting an 8-ring exactly in half creates TWO
+ * boundaries (the ring wraps), so every site sits at hop-distance 1 or 2
+ * from the nearest opposite-arc site, never farther. Measuring, at each of
+ * several checkpoints, what fraction of sites had flipped away from their
+ * original arc's belief (70 independently reseeded worlds, 280
+ * site-observations per distance per checkpoint):
+ *
+ *   round 10: distance 1 (boundary) 17.9% flipped vs. distance 2
+ *             (interior) 7.1% flipped -- z ~= 3.83
+ *   round 15: distance 1  34.6% vs. distance 2  25.4% -- z ~= 2.40
+ *   round 20: distance 1  44.3% vs. distance 2  39.3% -- z ~= 1.20
+ *   round 30: distance 1  50.0% vs. distance 2  48.6% -- z ~= 0.34
+ *
+ * A real, statistically solid, DIRECTIONALLY CORRECT transient effect:
+ * sites adjacent to the opposite tradition convert to it measurably sooner
+ * than interior sites (round 10 and round 15 are each significant on their
+ * own, in the predicted direction). By round 30 the gap has washed out to
+ * an even split at both distances -- on this small, fully-connected ring,
+ * ANY nonzero cross-site leak eventually homogenizes the WHOLE population
+ * to one tradition or the other (which one is a 50/50 coin flip per
+ * world), the same "given enough time, a connected graph converges" result
+ * the first (confounded) attempt's final-tick-only measurements had
+ * already run into without realizing why. What this establishes, stated at
+ * the limit of what it actually shows: the visit-bottleneck mechanism
+ * measurably slows and distance-structures cultural diffusion while it is
+ * still in progress; it does not, and was never going to, prevent
+ * eventual full homogenization on a small, connected graph with any
+ * positive leak rate -- that would need either a disconnected graph (no
+ * leak at all, a different and much less interesting claim) or a much
+ * larger/sparser one than this project has built yet.
  */
 
 import type { RngStream } from "@core/rng";
@@ -99,6 +189,7 @@ import {
 } from "@npc/foragingTradition";
 import { chooseExploitationTarget, simulateForagingAttempt, type ForagingEnvironment } from "@npc/foragingStrategy";
 import type { WorldState } from "./index";
+import { siteNeighbors } from "./sites";
 
 export interface NpcForagingLoopOptions {
   readonly environment: ForagingEnvironment;
@@ -110,8 +201,40 @@ export interface NpcForagingLoopOptions {
   /** Conformist-transmission options, plus how often (in ticks) the
    * conformity pass runs at all -- `everyTicks: 5` means ticks
    * 5, 10, 15, ... (never tick 0, which has no beliefs yet to sample
-   * from this population). */
-  readonly conformity: ConformistTransmissionOptions & { readonly everyTicks: number };
+   * from this population). Also carries `crossSiteVisitProbability`
+   * (see this module's header, SECOND INCREMENT): the chance a given
+   * Npc's conformity draw this tick samples from one neighboring site's
+   * population instead of its own. */
+  readonly conformity: ConformistTransmissionOptions & {
+    readonly everyTicks: number;
+    readonly crossSiteVisitProbability: number;
+  };
+}
+
+/** The neighbor pool `npc` draws its conformity sample from this tick:
+ * same-site population by default; one random adjacent site's population
+ * on a successful visit roll; every OTHER Npc in the whole population if
+ * `npc` has no site recorded at all (pre-sites fallback, see this
+ * module's header). Reads `population` (the forage pass's completed
+ * snapshot) rather than `state.npcs`, matching the existing simultaneous-
+ * update discipline. */
+export function conformityNeighborsOf(
+  npc: Npc,
+  population: readonly Npc[],
+  state: WorldState,
+  crossSiteVisitProbability: number,
+  rng: RngStream,
+): readonly Npc[] {
+  const homeSite = state.siteOf[npc.id];
+  if (homeSite === undefined) {
+    return population.filter((other) => other.id !== npc.id);
+  }
+
+  const visiting = rng.next() < crossSiteVisitProbability;
+  const neighborSites = siteNeighbors(state.siteGraph, homeSite);
+  const sourceSite = visiting && neighborSites.length > 0 ? rng.pick(neighborSites) : homeSite;
+
+  return population.filter((other) => other.id !== npc.id && state.siteOf[other.id] === sourceSite);
 }
 
 function forageOnce(npc: Npc, options: NpcForagingLoopOptions, rng: RngStream, at: number): Npc {
@@ -138,13 +261,20 @@ export function stepNpcForagingTick(state: WorldState, options: NpcForagingLoopO
   const afterConformity = !runConformity
     ? afterForage
     : afterForage.map((npc) => {
-        const neighbors = afterForage.filter((other) => other.id !== npc.id);
+        const conformityRng = rng.child(`npc-${npc.id}-${at}-conformity`);
+        const neighbors = conformityNeighborsOf(
+          npc,
+          afterForage,
+          state,
+          options.conformity.crossSiteVisitProbability,
+          conformityRng,
+        );
         return attemptConformistTransmission(
           npc,
           neighbors,
           options.conformity,
           options.statusWeight,
-          rng.child(`npc-${npc.id}-${at}-conformity`),
+          conformityRng,
           at,
         );
       });

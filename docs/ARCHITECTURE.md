@@ -9257,3 +9257,138 @@ forage snapshot and never reference the sampling Npc itself; and
 `runNpcForagingTicks` produces output identical to the equivalent
 manual loop of `stepNpcForagingTick` calls. tsc --noEmit clean, full
 suite passing, vite build clean.
+
+## A real location substrate: site/adjacency graph (new src/world/sites.ts; conformity pass in src/world/npcLoop.ts made site-aware)
+
+Prompted by the user asking whether this project's work could connect
+to separate ecology work he has been doing (in Google's Antigravity
+IDE). Investigation found no file or branch literally named
+"antigravity" anywhere in this repo or in the two other EXEGESIS-
+related repos checked (`tonysporter-ux/exegesis-unified`,
+`Exegesis-one/living-exegesis-chronicle`) -- the user clarified via a
+direct question that "antigravity" is the IDE itself, not a repo/
+branch, and that the real ecology work lives in
+`living-exegesis-chronicle`. That repo is a large (2,852-commit),
+much more mature, but architecturally INCOMPATIBLE codebase (Bun vs.
+this project's npm, React/TanStack vs. this project's vanilla
+TypeScript+Three.js, different major Vite/Vitest versions) -- its own
+`SYNTHESIS.md` cross-repo comparison explicitly calls its ecology work
+"complementary" to this project's biology/evolution labs. Four of its
+files were read in full to find concepts (never code -- stated
+plainly, nothing was copied) worth reimplementing here:
+`connected-geography.ts` (bounded priority-flood drainage + least-cost
+road pathfinding), `ecological-strategy.ts` (a species-trait
+classifier, not NPC-level -- not a close match for this project's
+NPC-level foraging/tradition gap), `living-natural-history.ts` (ties
+site/location queries to an evolutionary-lineage engine), and
+`native-ecology.ts` (site hydrology + 3-level food web + devised
+water/tending/herding practices -- the largest and most directly
+relevant file). Of everything read, the single most load-bearing idea
+-- and the one this increment actually builds -- is that codebase's
+structural split between learning from people at YOUR OWN site
+(common, constant: its `shareSkill`) and learning from a DIFFERENT
+site (rare, gated by an actual visitor crossing: its `teachAccess`).
+That split, not any of its terrain/hydrology geometry, is what
+`npcLoop.ts`'s own header has called an explicit placeholder since its
+first commit tonight ("neighbor" meaning "everyone else in the whole
+population").
+
+**What was built**: `src/world/sites.ts` -- a `Site`/`SiteGraph` pair
+(a site id plus its adjacent site ids), `buildRingSiteGraph(count)`
+(a plain ring: site i adjacent to i-1 and i+1, wrapping -- a stated,
+invented topology, not a terrain claim, chosen because it is the
+simplest graph that is neither fully connected nor disconnected, and
+gives an unambiguous "distance between sites" to test against),
+`siteNeighbors`, `siteDistance` (BFS hop count), and
+`assignRoundRobin` (deterministic, no-migration-yet population
+assignment). `WorldState` (`src/world/index.ts`) gained `siteGraph`
+and `siteOf` (Npc id -> site id), both defaulting to empty/no-sites in
+`createEmptyWorld` so every existing caller keeps working unchanged.
+`npcLoop.ts`'s conformity pass gained `conformityNeighborsOf`: an Npc
+samples from its OWN site's population by default, and only on a
+successful roll of the new `conformity.crossSiteVisitProbability` does
+it sample from ONE random adjacent site instead -- an Npc with no
+entry in `siteOf` at all falls back to the original "everyone is a
+neighbor" behavior, so no pre-sites test or caller broke.
+
+**A real confound hit and corrected before trusting any number**: the
+first verification attempt ran the REAL forage pass
+(`simulateForagingAttempt`) under the conformity pass on a "plant" vs.
+"prey" `ForagingEnvironment` solved analytically (from this project's
+own holling2/preyCatchProbability formulas) to have exactly equal
+expected value. It found no adjacency effect at all -- near-100%
+agreement at every distance, every site, every world. A direct
+diagnostic (`crossSiteVisitProbability` forced to 0, sites fully
+isolated) showed the SAME near-universal convergence to "plant" even
+with zero possible cross-site contact -- proving this was never a
+site-mechanism bug: `simulateForagingAttempt` gives plant a smooth,
+low-variance reward every attempt and prey a zero-inflated Bernoulli
+one (usually 0, occasionally a big payout) -- equal MEANS, very
+unequal VARIANCE, and a conformity-fed running-mean estimator
+converges far faster for the low-variance option regardless of the
+true tie in expected value. Every earlier "equal-value" check in this
+project's foraging/tradition work (including this module's own FIRST
+increment, committed earlier tonight) sidestepped this by injecting
+synthetic outcomes with matched noise profiles for both targets rather
+than calling the real environment function -- this was the first time
+the real function was used for this kind of test, and it surfaced a
+real, previously-unexercised asymmetry in `simulateForagingAttempt`,
+worth knowing about independent of anything to do with sites.
+
+**What was actually verified**, decoupled from that confound (using
+the real, committed `conformityNeighborsOf`/`attemptConformistTransmission`
+directly, with NO forage pass at all so the variance asymmetry above
+cannot enter): an 8-site ring split into two firmly-seeded, equal-size
+arcs (4 sites each) with opposite initial beliefs, stepped through
+repeated pure-conformity rounds (`crossSiteVisitProbability: 0.03`). A
+control (a single isolated 12-Npc population, unanimously seeded, 60
+rounds, 40 worlds) confirmed a seeded population does not spontaneously
+drift on its own (0/40 flipped) -- so any flipping in the ring
+experiment is real transmission. Splitting an 8-ring in half creates
+TWO boundaries (the ring wraps), so every site sits at hop-distance 1
+or 2 from the nearest opposite-arc site. Measured across 70
+independently reseeded worlds (280 site-observations per distance per
+checkpoint), the fraction of sites that had flipped away from their
+original arc's belief:
+
+| round | distance 1 (boundary) | distance 2 (interior) | z |
+|---|---|---|---|
+| 10 | 17.9% | 7.1% | 3.83 |
+| 15 | 34.6% | 25.4% | 2.40 |
+| 20 | 44.3% | 39.3% | 1.20 |
+| 30 | 50.0% | 48.6% | 0.34 |
+
+A real, statistically solid, directionally-correct transient effect:
+boundary-adjacent sites convert to the neighboring tradition measurably
+sooner than interior sites (significant at round 10 and round 15). By
+round 30 the gap has washed out to an even split at both distances --
+on a small, fully connected ring, any nonzero cross-site leak
+eventually homogenizes the WHOLE population to one tradition or the
+other (a 50/50 coin flip per world), the same "given enough time, a
+connected graph converges" pattern the first (confounded) attempt's
+final-tick-only measurements had already run into without anyone
+realizing why at the time.
+
+**What this does and does NOT establish**: it establishes that gating
+cross-site transmission by graph adjacency measurably slows and
+distance-structures cultural diffusion while it is in progress. It does
+NOT establish that adjacency prevents eventual full homogenization on
+a small, densely-connected graph with any positive leak rate -- it
+doesn't, and was never going to; that would need a disconnected graph
+(a different, less interesting claim) or a much larger/sparser one
+than this project has built yet. It also independently surfaced a real
+reward-variance asymmetry in `simulateForagingAttempt` worth keeping in
+mind for any future equal-value test run through the real environment
+function rather than injected synthetic outcomes.
+
+**Verification (unit-level, deterministic)**: new
+`src/world/sites.test.ts` (10 tests: ring adjacency, rejecting rings
+smaller than 3, unknown-site neighbor lookup, BFS distance including
+the disconnected-graph case, round-robin assignment). New tests added
+to `src/world/npcLoop.test.ts` (3 tests: `crossSiteVisitProbability: 0`
+never samples outside the Npc's own site; `crossSiteVisitProbability: 1`
+always samples from an actual graph-adjacent site, never the Npc's own;
+an Npc absent from `siteOf` falls back to whole-population sampling).
+tsc --noEmit clean, vite build clean, full suite passing (807 tests
+across 63 files; `src/world/sites.test.ts` has 10, `src/world/npcLoop.test.ts`
+has 10, up from 7 before this increment).

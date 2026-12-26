@@ -5,6 +5,7 @@ import { FORAGING_ATTEMPT_OBSERVED_EVENT_KIND, FORAGING_CONFORMITY_EVENT_KIND } 
 import type { ForagingEnvironment } from "@npc/foragingStrategy";
 import { createEmptyWorld, type WorldState } from "./index";
 import { runNpcForagingTicks, stepNpcForagingTick, type NpcForagingLoopOptions } from "./npcLoop";
+import { assignRoundRobin, buildRingSiteGraph } from "./sites";
 
 const ENVIRONMENT: ForagingEnvironment = {
   plantDensity: 100,
@@ -24,7 +25,7 @@ function baseOptions(overrides: Partial<NpcForagingLoopOptions> = {}): NpcForagi
     environment: ENVIRONMENT,
     epsilon: 0.1,
     statusWeight: 0,
-    conformity: { probability: 1, sampleSize: 3, misconformProbability: 0, everyTicks: 5 },
+    conformity: { probability: 1, sampleSize: 3, misconformProbability: 0, everyTicks: 5, crossSiteVisitProbability: 0 },
     ...overrides,
   };
 }
@@ -33,6 +34,17 @@ function worldWithNpcs(count: number): WorldState {
   const world = createEmptyWorld({ rootSeed: 1 as never });
   const npcs = Array.from({ length: count }, (_, i) => createNpc(`npc-${i}`));
   return { ...world, npcs };
+}
+
+/** A world whose Npcs are assigned to a ring of sites, round-robin. */
+function worldWithSites(count: number, siteCount: number): WorldState {
+  const base = worldWithNpcs(count);
+  const siteGraph = buildRingSiteGraph(siteCount);
+  const siteOf = assignRoundRobin(
+    base.npcs.map((n) => n.id),
+    siteGraph,
+  );
+  return { ...base, siteGraph, siteOf };
 }
 
 describe("stepNpcForagingTick", () => {
@@ -69,7 +81,7 @@ describe("stepNpcForagingTick", () => {
   it("never runs the conformity pass on tick 0, regardless of everyTicks", () => {
     const state = worldWithNpcs(4);
     const rng = createRng(1);
-    const after = stepNpcForagingTick(state, baseOptions({ conformity: { probability: 1, sampleSize: 3, misconformProbability: 0, everyTicks: 1 } }), rng);
+    const after = stepNpcForagingTick(state, baseOptions({ conformity: { probability: 1, sampleSize: 3, misconformProbability: 0, everyTicks: 1, crossSiteVisitProbability: 0 } }), rng);
     for (const npc of after.npcs) {
       expect(npc.knot.events.some((e) => e.kind === FORAGING_CONFORMITY_EVENT_KIND)).toBe(false);
     }
@@ -78,7 +90,7 @@ describe("stepNpcForagingTick", () => {
   it("runs the conformity pass only on ticks divisible by everyTicks (and not tick 0)", () => {
     let state = worldWithNpcs(6);
     const rng = createRng(1);
-    const options = baseOptions({ conformity: { probability: 1, sampleSize: 3, misconformProbability: 0, everyTicks: 3 } });
+    const options = baseOptions({ conformity: { probability: 1, sampleSize: 3, misconformProbability: 0, everyTicks: 3, crossSiteVisitProbability: 0 } });
 
     // Seed every npc with a belief first (conformity needs neighbors with
     // an actual dominant target to sample from), then advance to tick 3.
@@ -103,7 +115,7 @@ describe("stepNpcForagingTick", () => {
     // output, not an id from a stale or future state.
     let state = worldWithNpcs(2);
     const rng = createRng(7);
-    const options = baseOptions({ conformity: { probability: 1, sampleSize: 5, misconformProbability: 0, everyTicks: 1 } });
+    const options = baseOptions({ conformity: { probability: 1, sampleSize: 5, misconformProbability: 0, everyTicks: 1, crossSiteVisitProbability: 0 } });
     // tick 0: forage only (no conformity on tick 0)
     state = stepNpcForagingTick(state, options, rng);
     // tick 1: forage + conformity (1 % 1 === 0, and 1 > 0)
@@ -118,6 +130,73 @@ describe("stepNpcForagingTick", () => {
           expect(ids).toContain(sampledId);
           expect(sampledId).not.toBe(npc.id); // never samples itself
         }
+      }
+    }
+  });
+
+  it("with crossSiteVisitProbability 0, never samples a conformity neighbor from another site", () => {
+    let state = worldWithSites(12, 4); // 4 sites, 3 npcs each
+    const rng = createRng(3);
+    const options = baseOptions({
+      conformity: { probability: 1, sampleSize: 5, misconformProbability: 0, everyTicks: 1, crossSiteVisitProbability: 0 },
+    });
+    state = stepNpcForagingTick(state, options, rng); // tick 0: forage only
+    state = stepNpcForagingTick(state, options, rng); // tick 1: forage + conformity
+
+    for (const npc of state.npcs) {
+      const homeSite = state.siteOf[npc.id];
+      for (const event of npc.knot.events.filter((e) => e.kind === FORAGING_CONFORMITY_EVENT_KIND)) {
+        const detail = event.detail as { sampledNeighborIds: readonly string[] };
+        for (const sampledId of detail.sampledNeighborIds) {
+          expect(state.siteOf[sampledId]).toBe(homeSite);
+        }
+      }
+    }
+  });
+
+  it("with crossSiteVisitProbability 1, always samples from a neighboring site, never the npc's own", () => {
+    let state = worldWithSites(12, 4);
+    const rng = createRng(5);
+    const options = baseOptions({
+      conformity: { probability: 1, sampleSize: 5, misconformProbability: 0, everyTicks: 1, crossSiteVisitProbability: 1 },
+    });
+    state = stepNpcForagingTick(state, options, rng);
+    state = stepNpcForagingTick(state, options, rng);
+
+    let sawAnySample = false;
+    for (const npc of state.npcs) {
+      const homeSite = state.siteOf[npc.id]!;
+      const expectedNeighborSites = state.siteGraph.sites.find((s) => s.id === homeSite)!.neighbors;
+      for (const event of npc.knot.events.filter((e) => e.kind === FORAGING_CONFORMITY_EVENT_KIND)) {
+        const detail = event.detail as { sampledNeighborIds: readonly string[] };
+        for (const sampledId of detail.sampledNeighborIds) {
+          sawAnySample = true;
+          expect(state.siteOf[sampledId]).not.toBe(homeSite);
+          expect(expectedNeighborSites).toContain(state.siteOf[sampledId]);
+        }
+      }
+    }
+    expect(sawAnySample).toBe(true);
+  });
+
+  it("falls back to whole-population neighbors for an npc with no recorded site", () => {
+    // A world with a site graph configured, but this particular npc absent
+    // from siteOf -- the documented fallback for a pre-sites caller/test.
+    let state = worldWithNpcs(4); // createEmptyWorld's default: no sites at all
+    const rng = createRng(9);
+    const options = baseOptions({
+      conformity: { probability: 1, sampleSize: 5, misconformProbability: 0, everyTicks: 1, crossSiteVisitProbability: 0.5 },
+    });
+    state = stepNpcForagingTick(state, options, rng);
+    state = stepNpcForagingTick(state, options, rng);
+
+    const ids = state.npcs.map((n) => n.id);
+    const anyConformityEvent = state.npcs.some((npc) => npc.knot.events.some((e) => e.kind === FORAGING_CONFORMITY_EVENT_KIND));
+    expect(anyConformityEvent).toBe(true);
+    for (const npc of state.npcs) {
+      for (const event of npc.knot.events.filter((e) => e.kind === FORAGING_CONFORMITY_EVENT_KIND)) {
+        const detail = event.detail as { sampledNeighborIds: readonly string[] };
+        for (const sampledId of detail.sampledNeighborIds) expect(ids).toContain(sampledId);
       }
     }
   });
