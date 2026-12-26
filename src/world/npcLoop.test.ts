@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { createRng } from "@core/rng";
 import { createNpc } from "@npc/index";
-import { FORAGING_ATTEMPT_OBSERVED_EVENT_KIND, FORAGING_CONFORMITY_EVENT_KIND } from "@npc/foragingTradition";
-import type { ForagingEnvironment } from "@npc/foragingStrategy";
+import {
+  FORAGING_ATTEMPT_OBSERVED_EVENT_KIND,
+  FORAGING_CONFORMITY_EVENT_KIND,
+  recordForagingAttempt,
+} from "@npc/foragingTradition";
+import type { ExploitationTarget, ForagingEnvironment, ForagingObservation } from "@npc/foragingStrategy";
+import type { HungerDriveOptions } from "@npc/driveBelief";
+import type { Npc } from "@core/types";
 import { createEmptyWorld, type WorldState } from "./index";
 import { runNpcForagingTicks, stepNpcForagingTick, type NpcForagingLoopOptions } from "./npcLoop";
 import { assignRoundRobin, buildRingSiteGraph } from "./sites";
@@ -216,5 +222,74 @@ describe("runNpcForagingTicks", () => {
 
     expect(direct.tick).toBe(6);
     expect(direct).toEqual(manual);
+  });
+});
+
+describe("hungerDrive (FOURTH INCREMENT)", () => {
+  const HUNGER_OPTIONS: HungerDriveOptions = {
+    energyMargin: { halfLifeTicks: 10, rewardScale: 1 },
+    axis: { id: "HUNGER", weight: 1, power: 1, epsilon: 0.05, surplusSlope: 0 },
+  };
+
+  /** An Npc with a long-standing, large-sample "plant"-favoring belief
+   * (established well before `now`), plus a short, very recent streak
+   * of attempts (same target, so `dominant` does not change) whose sign
+   * sets this Npc's current hunger margin in the intended direction. */
+  function npcWithEstablishedPlantBelief(id: string, recentRewardSign: 1 | -1): Npc {
+    let npc = createNpc(id);
+    for (let t = 0; t < 30; t++) {
+      npc = recordForagingAttempt(npc, "plant", { energyReward: 1, signalValue: 0 }, 0, t);
+    }
+    for (let t = 30; t < 35; t++) {
+      npc = recordForagingAttempt(npc, "plant", { energyReward: recentRewardSign * 5, signalValue: 0 }, 0, t);
+    }
+    return npc;
+  }
+
+  function isForagingObservation(detail: unknown): detail is ForagingObservation {
+    return typeof detail === "object" && detail !== null && "target" in detail;
+  }
+
+  /** The target of the most recently recorded personal foraging attempt
+   * -- `stepNpcForagingTick` always appends exactly one in the forage
+   * pass, so the last matching event is this tick's actual choice. */
+  function lastForagingTarget(npc: Npc): ExploitationTarget {
+    const events = npc.knot.events.filter((e) => e.kind === FORAGING_ATTEMPT_OBSERVED_EVENT_KIND);
+    const last = events[events.length - 1]!;
+    if (!isForagingObservation(last.detail)) throw new Error("expected a ForagingObservation detail");
+    return last.detail.target;
+  }
+
+  it("measurably lowers a hungry Npc's exploration-driven deviation rate relative to a well-fed one", () => {
+    // Properly powered, not a small-sample eyeball check (this
+    // project's own established discipline -- see this module's
+    // header, FIRST/SECOND/THIRD INCREMENTs): each trial is a single,
+    // independently reseeded tick on a single Npc whose belief strongly
+    // favors "plant"; any attempt that comes back as "prey" instead can
+    // only be explained by `chooseExploitationTarget`'s epsilon-roll
+    // (exploration), since there is no other source of "prey" choices
+    // here. A lower deviation rate for the hungry Npc is exactly what
+    // `driveModulatedEpsilon` predicts (a smaller effective epsilon).
+    const trials = 4000;
+    let hungryDeviations = 0;
+    let fedDeviations = 0;
+    const options = baseOptions({
+      epsilon: 0.3,
+      hungerDrive: HUNGER_OPTIONS,
+      conformity: { probability: 1, sampleSize: 3, misconformProbability: 0, everyTicks: 1000, crossSiteVisitProbability: 0 },
+    });
+
+    for (let seed = 0; seed < trials; seed++) {
+      const hungryState: WorldState = { ...worldWithNpcs(0), tick: 35, npcs: [npcWithEstablishedPlantBelief("hungry", -1)] };
+      const fedState: WorldState = { ...worldWithNpcs(0), tick: 35, npcs: [npcWithEstablishedPlantBelief("fed", 1)] };
+
+      const hungryAfter = stepNpcForagingTick(hungryState, options, createRng(seed));
+      const fedAfter = stepNpcForagingTick(fedState, options, createRng(seed));
+
+      if (lastForagingTarget(hungryAfter.npcs[0]!) !== "plant") hungryDeviations++;
+      if (lastForagingTarget(fedAfter.npcs[0]!) !== "plant") fedDeviations++;
+    }
+
+    expect(hungryDeviations).toBeLessThan(fedDeviations);
   });
 });

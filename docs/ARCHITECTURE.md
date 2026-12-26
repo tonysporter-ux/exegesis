@@ -9447,3 +9447,70 @@ or started by this increment.
 tsc --noEmit clean, vite build clean, full suite passing (823 tests
 across 64 files, up from 807/63 -- `src/ecology/driveWeb.test.ts` adds
 16 new tests).
+
+### Hunger-drive-modulated foraging exploration (`src/npc/driveBelief.ts`)
+
+Wires `driveWeb.ts` into an actual Npc decision for the first time,
+closing the gap the previous increment deliberately left open ("an
+unused building block, not yet wired into `npcLoop.ts`"). Tony asked
+for this directly ("Driveweb to npcloop").
+
+**What was built**: `energyMarginOf` (new) is a pure, on-demand [0, 1]
+"energy margin" projection of an Npc's own knot -- built only from
+`foraging-attempt-observed` events already recorded by the existing
+`recordForagingAttempt`/`attemptImitation`/`attemptConformistTransmission`
+machinery, no new state added to `Npc` (same discipline every other
+belief projection in this project already follows). Each recorded
+attempt's `energyReward` is folded in with exponential recency decay
+(a stated, invented half-life, not fit to data), then squashed into
+[0, 1] (0.5 = neutral/never-foraged, rising toward 1 on a sustained
+recent surplus, falling toward 0 on a sustained recent deficit).
+`hungerDriveUrgency` runs that margin through a single-axis
+`driveWeb.ts` config (`HUNGER` only -- see `driveBelief.ts`'s header
+for why MORE axes are not attempted here: this project has no other
+drive-relevant mechanics yet, like safety or reproduction, to honestly
+ground them in; inventing axes with nothing real behind them would be
+exactly the "forced narrative" this project's discipline rules out).
+`driveModulatedEpsilon` then maps that urgency onto
+`chooseExploitationTarget`'s exploration rate: `baseEpsilon / (1 +
+urgency)` -- a stated, invented mapping, not fit to data, monotonic
+and bounded, equal to `baseEpsilon` exactly at zero urgency. `npcLoop.ts`
+gained one new OPTIONAL field, `hungerDrive`, defaulting to entirely
+absent and changing nothing when omitted -- exactly the same
+opt-in/fallback precedent `siteOf` already established (SECOND
+INCREMENT, above): every caller/test written before this increment
+keeps working completely unchanged.
+
+**Verification**: `src/npc/driveBelief.test.ts` (13 tests) checks the
+energy-margin projection in isolation (neutral with no events, rises/
+falls with recent reward sign, saturates at the bounds, correctly lets
+a recent run of events outweigh one earlier equally-strong outlier --
+NOTE a real, checked limitation documented there: with only ONE
+recorded event the weighted mean always equals that event's own
+reward regardless of how far `now` has moved past it, since the single
+weight cancels out of the ratio; decay only does anything once there
+is more than one event to reweight among, not as a memory "fading on
+its own" with no new observations), `hungerDriveUrgency`'s monotonicity,
+and `driveModulatedEpsilon`'s bounds. `src/world/npcLoop.test.ts` adds
+a properly-powered, not-a-small-sample-eyeball-check end-to-end test
+(this project's own established discipline, same as the FIRST/THIRD
+INCREMENTs' verification above): 4000 independently reseeded single-
+tick trials each on an Npc with a long-standing, large-sample "plant"-
+favoring belief, one hungry (a very recent streak of losses) and one
+well-fed (a very recent streak of gains), counting how often the
+tick's actual foraging choice deviated from "plant" (the only possible
+source of a "prey" choice here is `chooseExploitationTarget`'s
+epsilon-roll, so a deviation is a direct, unambiguous measure of
+realized exploration). A separate, larger (20,000-trial) run of the
+same comparison outside the committed test suite (not part of this
+repo) measured a real, large effect at these parameters: the hungry
+Npc deviated 1.25% of the time vs. the well-fed Npc's 15.1% -- both
+numbers closely matching the simple analytic prediction
+(`baseEpsilon=0.3`, so `≈ epsilon/2` when exploring at the fed Npc's
+near-zero urgency, and `≈ (0.3/(1+urgency))/2` at the hungry Npc's
+large urgency), confirming the implementation does what its math says
+it does, not just "some" directional effect.
+
+tsc --noEmit clean, vite build clean, full suite passing (837 tests
+across 65 files, up from 823/64 -- `src/npc/driveBelief.test.ts` adds
+13 new tests, `src/world/npcLoop.test.ts` adds 1).

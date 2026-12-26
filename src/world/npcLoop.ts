@@ -177,6 +177,25 @@
  * positive leak rate -- that would need either a disconnected graph (no
  * leak at all, a different and much less interesting claim) or a much
  * larger/sparser one than this project has built yet.
+ *
+ * FOURTH INCREMENT -- hunger-drive-modulated exploration
+ * (`@npc/driveBelief`): the first use, anywhere in this project, of the
+ * drive-web engine ported from a separate workspace
+ * (`src/ecology/driveWeb.ts`, see its own header for provenance). An
+ * Npc's per-tick exploration rate (`chooseExploitationTarget`'s
+ * `epsilon`) is, when `options.hungerDrive` is set, no longer flat --
+ * it is shrunk toward 0 as that Npc's own recent foraging history shows
+ * an acute energy deficit (see `driveBelief.ts`'s `energyMarginOf` and
+ * `driveModulatedEpsilon` for the exact, explicitly-invented mapping),
+ * and left essentially unchanged while that Npc is in comfortable
+ * surplus. This is deliberately a SINGLE-axis use of a multi-axis-
+ * capable engine -- see `driveBelief.ts`'s header for why adding more
+ * axes (safety, reproduction, etc.) is not attempted here: this project
+ * has no other drive-relevant mechanics yet to ground them in.
+ * `hungerDrive` is optional, defaulting to entirely absent, exactly
+ * mirroring the SECOND INCREMENT's `siteOf`-fallback precedent above --
+ * every caller/test written before this increment existed keeps working
+ * completely unchanged.
  */
 
 import type { RngStream } from "@core/rng";
@@ -188,6 +207,7 @@ import {
   type ConformistTransmissionOptions,
 } from "@npc/foragingTradition";
 import { chooseExploitationTarget, simulateForagingAttempt, type ForagingEnvironment } from "@npc/foragingStrategy";
+import { driveModulatedEpsilon, hungerDriveUrgency, type HungerDriveOptions } from "@npc/driveBelief";
 import type { WorldState } from "./index";
 import { siteNeighbors } from "./sites";
 
@@ -195,9 +215,21 @@ export interface NpcForagingLoopOptions {
   readonly environment: ForagingEnvironment;
   /** Exploration rate for `chooseExploitationTarget`, applied uniformly
    * to every Npc every tick -- a real, caller-stated free parameter,
-   * not a hidden default (same discipline as `statusWeight` below). */
+   * not a hidden default (same discipline as `statusWeight` below).
+   * This is the BASE rate: if `hungerDrive` is set, each Npc's actual
+   * per-tick epsilon is this value run through `driveModulatedEpsilon`
+   * (see that function's header) rather than used flat. */
   readonly epsilon: number;
   readonly statusWeight: number;
+  /** FOURTH INCREMENT -- optional: when set, each Npc's per-tick
+   * exploration rate is modulated by its own current hunger urgency
+   * (see `@npc/driveBelief`'s header for what this does and does not
+   * establish) instead of using `epsilon` flat. Omitted entirely by
+   * default, exactly mirroring `siteOf`'s own optional-with-honest-
+   * fallback precedent (SECOND INCREMENT, above): every caller and
+   * test written before this increment existed keeps working
+   * completely unchanged. */
+  readonly hungerDrive?: HungerDriveOptions;
   /** Conformist-transmission options, plus how often (in ticks) the
    * conformity pass runs at all -- `everyTicks: 5` means ticks
    * 5, 10, 15, ... (never tick 0, which has no beliefs yet to sample
@@ -239,7 +271,11 @@ export function conformityNeighborsOf(
 
 function forageOnce(npc: Npc, options: NpcForagingLoopOptions, rng: RngStream, at: number): Npc {
   const belief = currentForagingBelief(npc, options.statusWeight);
-  const target = chooseExploitationTarget(belief, { epsilon: options.epsilon }, rng);
+  const epsilon =
+    options.hungerDrive === undefined
+      ? options.epsilon
+      : driveModulatedEpsilon(options.epsilon, hungerDriveUrgency(npc, at, options.hungerDrive));
+  const target = chooseExploitationTarget(belief, { epsilon }, rng);
   const outcome = simulateForagingAttempt(target, options.environment, rng);
   return recordForagingAttempt(npc, target, outcome, options.statusWeight, at);
 }
