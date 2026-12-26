@@ -9392,3 +9392,58 @@ an Npc absent from `siteOf` falls back to whole-population sampling).
 tsc --noEmit clean, vite build clean, full suite passing (807 tests
 across 63 files; `src/world/sites.test.ts` has 10, `src/world/npcLoop.test.ts`
 has 10, up from 7 before this increment).
+
+### Drive-web engine ported from a separate workspace (`src/ecology/driveWeb.ts`)
+
+Tony has been developing a separate, much larger simulation effort
+("Antigravity") in a private monorepo (`exegesis-unified`) that shares
+this project's `@core` foundation (confirmed byte-identical on
+`rng.ts`, `types.ts`, and other core/world-engine files) but is not
+part of this repo's git history. On his instruction, this repo was
+used to locate that work (eventually found on branch `drive-web-w1`,
+dated 2026-12-26) and assess it for integration here. That assessment
+(not itself a code change) found a two-tier "drive-web" system --
+plant/animal-level (`packages/ecology/src/drive-web/`) and
+humanoid/NPC-level (`packages/world-engine/src/drive-web/`) -- built on
+one shared, self-contained, zero-dependency engine (`drives.ts`): a
+general coupled homeostatic drive model (normalized margins in
+`[0, 1]`, a nonlinear acute-deficit urgency curve, cross-drive
+coupling, deterministic -- zero `Math.random`, zero probability rolls,
+consistent with this project's own determinism rule). Tony chose this
+engine as the first, narrowly-scoped increment to bring in (not the
+whole drive-web system, which also includes real body-segment physics,
+construction, and a `rogers-paradox.ts` cultural-transmission
+experiment worth a future look given its overlap with this project's
+own `foragingTradition.ts`/`npcLoop.ts` work).
+
+**What was actually done**: `drives.ts` (137 lines, zero imports) was
+copied into `src/ecology/driveWeb.ts` with its logic completely
+unchanged -- only a provenance docblock added, stating where it came
+from and why. The source workspace never tests this engine standalone
+(only indirectly, through its plant/animal consumers), so this project
+wrote its own full standalone test suite rather than porting an
+existing one: `src/ecology/driveWeb.test.ts` (16 tests) checks margin
+clamping (including the actual, verified-by-running behavior that
+`clamp01` maps *any* non-finite value, `+Infinity` included, to 0 --
+not to 1 -- because the finiteness check runs before the range check;
+an initial, unverified guess that `+Infinity` would clamp to 1 was
+written first and caught by actually running the test, not assumed),
+the acute-deficit urgency spike shape, positive and negative coupling
+effects (including the self-coupling no-op case and the negative-
+coupling floor-at-zero case), dominant-axis selection, share
+normalization (summing to 1, including the zero-total uniform-shares
+fallback), and pure-function determinism (identical inputs produce
+identical outputs via deep equality).
+
+**What this does and does NOT establish**: this is an unused building
+block, not yet wired into `npcLoop.ts` or any other NPC decision code
+in this repo -- it establishes only that the engine itself behaves as
+documented and is portable with zero adaptation. It does NOT yet
+replace or augment this project's existing single-axis foraging-belief
+machinery (`foragingStrategy.ts`/`foragingTradition.ts`), which remains
+exactly as it was; wiring the two together is future work, not implied
+or started by this increment.
+
+tsc --noEmit clean, vite build clean, full suite passing (823 tests
+across 64 files, up from 807/63 -- `src/ecology/driveWeb.test.ts` adds
+16 new tests).
