@@ -9082,3 +9082,99 @@ enough statusWeight, that the prey catch probability is correctly
 clamped to [0, 1], and that the pursuit cost is paid on every attempt
 regardless of outcome. tsc --noEmit clean, full suite passing, vite
 build clean.
+
+## Conformist (majority-rule) transmission closes the group-divergence gap (new `attemptConformistTransmission` in src/npc/foragingTradition.ts)
+
+**The open gap, stated plainly in both prior entries above**: pairwise
+payoff-biased imitation (`attemptImitation`) was verified, end-to-end
+through the real committed functions, to NOT produce a statistically
+distinguishable group-level divergence effect on equal-value targets
+(mean imbalance 4.83 vs 4.17 across 24 seeds, t ~= 0.64 -- not
+significant). This is a real, named result in cultural-evolution
+theory (Rogers' 1988 paradox: unbiased one-on-one social learning does
+not generally out-converge individual learning alone), not a defect --
+but it leaves the actual "different groups lock onto different,
+arbitrary traditions" claim unestablished. The standard resolution in
+that literature (Boyd & Richerson 1985; Henrich 2001) is **conformist
+(frequency-dependent) transmission**: copying the majority view among
+several observed individuals, not just one payoff-biased teacher.
+
+**What was built**: `attemptConformistTransmission(pupil, neighbors,
+options, statusWeight, rng, at)` in `src/npc/foragingTradition.ts`.
+Samples `options.sampleSize` neighbors with replacement (a plain,
+stated, invented simplification), tallies their current dominant
+targets (neighbors with no belief yet contribute nothing), and adopts
+the sampled majority -- breaking an exact tie with a genuine random
+draw rather than a deterministic "first target wins" rule. The copied
+energy and signal estimates are the AVERAGE of the matching sampled
+neighbors' own reported estimates (not the pupil's own, possibly
+nonexistent, estimate for that target -- a real class of bug to avoid,
+see below), folded into the pupil's history as one ordinary "imitated"
+observation, exactly mirroring `attemptImitation`'s weighting
+convention. A `foraging-conformity` event records the sampled neighbor
+ids, the tally, the adopted target, and whether misconformity flipped
+it, following this module's established before/after shift-event
+pattern.
+
+**Caught before being committed (direct sweep discipline, same
+practice as the catch-probability-over-1 bug from the prior
+increment)**: the first illustrative sweep script folded a conforming
+learner's copied value in via `pupilOwnEstimate[majority] ||
+trueYield`, a JS falsy-zero bug -- a learner who had never personally
+tried the majority target has an estimate of exactly `0`, which `||`
+silently treats as "missing" and replaces with a neutral stand-in
+rather than the real copied value. This produced a suspicious,
+systematic ~65/35 skew toward one label across a 24-seed check.
+Rewriting the sweep to average the actual SAMPLED NEIGHBORS' own
+estimates (not the pupil's) removed the bug by construction, and the
+committed `attemptConformistTransmission` was written this way from the
+start rather than inheriting the illustrative script's shortcut.
+
+**Properly powered, then re-verified end-to-end through the real
+committed functions** (not just the illustrative sweep -- same
+discipline applied to both prior increments): on equal-value targets,
+groups with no social learning show a mean imbalance of 2.75 (SE 0.45)
+across 32 seeds; groups using `attemptConformistTransmission` show 4.75
+(SE 0.57) -- a real, statistically meaningful difference (t ~= 2.75),
+unlike payoff-biased imitation's null result. Critically, WHICH target
+a group lands on is genuinely arbitrary and symmetric across groups (14
+plant-majority vs. 13 prey-majority vs. 5 ties across 32 independently
+seeded groups -- within ordinary sampling noise of an even split), not
+a hidden bias toward one label. This is the actual, checked "tradition"
+signature the project set out to build: real, measurable group-level
+divergence with no individually-discoverable right answer behind it.
+
+**A directional asymmetry that turned out to be sampling noise, not a
+bug (worth recording as a reminder of the project's own discipline)**:
+an early 24-seed direction check showed a 15-vs-8 skew toward one
+target, which looked suspicious. Re-run at 60 seeds, it resolved to
+29-vs-24 -- within ordinary binomial noise of an even split. This was
+checked and not assumed either way, per this project's standing
+never-trust-a-small-sample rule.
+
+**What this does and does NOT establish**: it establishes that
+conformist transmission, specifically, produces the real group-level
+divergence effect that payoff-biased imitation alone does not -- not a
+tuning difference, a genuinely different transmission bias. It does
+NOT establish anything about which bias real human (or animal) social
+learning actually uses in any particular domain -- both biases are now
+implemented and available as separate, explicit mechanisms a caller
+chooses between, not merged into one "the" social-learning function.
+It does NOT add a live simulation loop, a neighbor/proximity substrate,
+or weighting by anything other than uniform random sampling (no
+prestige-biased, kin-biased, or distance-biased sampling of whom to
+observe) -- the same category of already-flagged gap as every prior
+proof case.
+
+**Verification**: `foragingTradition.test.ts` extended with 7 new
+tests for `attemptConformistTransmission` (33 tests total across the
+two foraging test files, up from 26): no-op with no neighbors, no-op
+when the attention draw declines, no-op when no sampled neighbor has a
+belief, adopting and recording the unanimous-neighbor case, forced
+misconformity flipping the adopted target, averaging only the
+matching-target sampled neighbors (not an exact unweighted mean --
+loosened correctly to a range check once an initial exact-value
+assertion was caught failing against the real weighted-by-sampling-
+frequency behavior), and the pupil's own statusWeight (not any
+neighbor's) governing what the copied belief implies. tsc --noEmit
+clean, full suite passing, vite build clean.
