@@ -9514,3 +9514,78 @@ it does, not just "some" directional effect.
 tsc --noEmit clean, vite build clean, full suite passing (837 tests
 across 65 files, up from 823/64 -- `src/npc/driveBelief.test.ts` adds
 13 new tests, `src/world/npcLoop.test.ts` adds 1).
+
+### Rogers' paradox + its physical-plausibility layer (`src/npc/rogersParadox.ts`)
+
+Tony confirmed ("Yes. Do it") the next integration step flagged after
+the hunger-drive increment: porting `rogers-paradox.ts` from the same
+`exegesis-unified`/`drive-web-w1` source as `driveWeb.ts`.
+
+**An honest correction made while scoping this, before anything was
+ported**: the source file is NOT what it was earlier described as
+("physically-grounded cultural transmission" extending this project's
+own foraging-tradition work). It is actually TWO separate things
+bundled in one module, only one of which touches real physics:
+`verifyPhysicalLeanToSkill` is a one-shot check that a specific 4-piece
+lean-to shelter is physically coherent (holds its lean angle, its
+lashing doesn't exceed cord tensile strength, it blocks real rain/wind)
+under a real statics/materials model. `runRogersParadoxExperiment` --
+the actual Rogers'-paradox population simulation the module is named
+for -- does NOT call into that physics at all; its per-step advancement
+probabilities are plain hardcoded constants (the same kind of stated,
+invented free parameter this project's own `foragingStrategy.ts`
+already uses for `epsilon`/`statusWeight`), not numbers derived from
+the lean-to's actual geometry. The two parts share a theme, not a
+computation path. This is stated plainly in `rogersParadox.ts`'s own
+header so nobody re-discovers it later.
+
+**What was ported**, each a verbatim-logic copy (only a provenance
+docblock added, same convention as `driveWeb.ts`):
+- `src/ecology/ingredients.ts` (720 lines, zero imports, zero changes)
+  -- a from-first-principles materials/combustion model (every base
+  ingredient's physical constants cited `[E]` to a real source: CRC
+  Handbook, USDA FoodData Central, NIST/IAPWS, etc.), needed because
+  `bodyGeometry.ts` computes real material properties (tensile
+  strength, porosity, rain-shedding) from it.
+- `src/ecology/bodyGeometry.ts` (real statics: pole-lean-angle
+  friction limits, lashing-joint tensile failure, pile-collapse beam
+  capacity, ray-traced rain/wind blocking, body-strength carry limits)
+  -- ported with ONE deliberate scope cut, stated in its header: the
+  source file's `digSoilHole`/`postOverturningResistanceNm` pair (post-
+  in-ground fixity) needs a `SoilPatch` type from `soil-and-tree.ts`,
+  which is NOT ported in this increment (nothing here needs it, and
+  this project has no other soil/tree mechanics yet) -- left out
+  rather than ported against a drifting stub type.
+- `src/npc/rogersParadox.ts` -- `verifyPhysicalLeanToSkill` and
+  `runRogersParadoxExperiment`, as described above. Explicitly NOT
+  wired into this project's `Npc`/`Knot` architecture -- its agents are
+  a tiny standalone `{ step, imitationGene, elder }` record, not an
+  `Npc` -- the same "standalone lab module" status
+  `src/ecology/odeTarget.ts`/`individualModel.ts` already have here.
+  Wiring a generation/step-based skill model onto this project's knot-
+  event belief architecture would be a real, separate design decision,
+  not attempted in this increment.
+
+Two new path aliases, `@ecology` (added by the PREVIOUS increment) and
+no new ones needed here (`@npc` already existed).
+
+**Verification**: `ingredients.test.ts` (9 tests) and
+`bodyGeometry.test.ts` (8 of the source's 9 tests -- the soil-hole test
+omitted along with the functions it tests, see above) ported verbatim
+and passing unchanged against the ported code. `rogersParadox.test.ts`
+(2 tests, console-logging removed as unnecessary noise for a committed
+test) passing: the physical-plausibility check, and a 40-seed solo-vs-
+v7_copy comparison. Actual measured numbers from a direct run (not
+just the committed tests' pass/fail): `verifyPhysicalLeanToSkill`
+reports `lashStrengthN≈14852` (far above cord failure), `rainBlock=0.93`,
+`windBlock=0.212`; across 40 seeds × 20 agents × 3 generations,
+`solo`'s population-wide full-skill retention is 2.3% / 9.0% / 16.4%
+(generations 1-3) and never reaches 50% adoption in any seed
+(`avgTicksToHalf: null`), while `v7_copy`'s retention is 79.9% / 92.7%
+/ 88.9% and reaches 50% adoption at an average of 164.6 ticks -- a
+real, large, directionally-correct replication of the source
+workspace's own claimed result, not just "the test passed."
+
+tsc --noEmit clean, vite build clean, full suite passing (856 tests
+across 68 files, up from 837/65 -- `ingredients.test.ts` adds 9,
+`bodyGeometry.test.ts` adds 8, `rogersParadox.test.ts` adds 2).
