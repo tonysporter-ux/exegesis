@@ -9924,3 +9924,110 @@ tsc --noEmit clean, vite build clean, full suite passing (909 tests
 across 76 files, 2 skipped -- up from 892/73/1; `humanoid.test.ts`
 adds 6 (1 skipped), `genesis.test.ts` adds 7, `construction.test.ts`
 adds 3).
+
+## Genesis-to-world translation layer (new `src/world/genesisTranslation.ts`)
+
+Option C of the three-option plan in
+`docs/design/drive-web-world-integration-plan.md` was chosen (user:
+"Lets try c"): run `genesis.ts`'s epoch-gated simulation once, offline,
+before a game's present moment begins, then translate its final state
+into `sites.ts`'s `SiteGraph` and seed founding NPCs' `Knot`s with
+derived historical events -- never running the live grid physics during
+actual gameplay, and `Npc` itself stays exactly as it is today (a pure
+projection over `knot.events`). This is new, original design work, NOT
+a port -- there is no equivalent module in the `drive-web-w1` source
+branch to port from.
+
+**`runGenesisToFounding(config, postFoundingTicks)`**: pure read-only
+observation around `createBarrenGenesisWorld`/`stepGenesis` (does not
+reimplement or alter any stepping/gating logic). Steps a fresh genesis
+world from barren crust through `E4_HUMANITY`, then `postFoundingTicks`
+further ticks of real post-arrival gameplay, recording each pre-human
+epoch's observed duration as it goes.
+
+**Bug found and fixed (epoch-duration clock)**: the first version
+measured every epoch's duration and "when it happened" from the same
+number -- a local `stepCount` incremented once per `stepGenesis` call.
+Testing surfaced two problems with that single-clock design. First,
+`world.substrate.tick` itself does not advance during `E0_TECTONICS`/
+`E1_HYDROLOGY` (`genesis.ts` only calls `stepTectonics`/`stepHydrology`
+there, neither of which calls the tick-advancing `stepSubstrateAbiotic`
+-- only `stepPlantWorld`/`stepAnimalWorld`, first called in
+`E1B_MICROBIAL`, do that), so an early substrate.tick-only design
+would have dishonestly reported those two epochs as taking 0 ticks.
+Switching to the step-counter fixed that, but introduced a second,
+subtler problem: the step counter and `substrate.tick` do NOT share a
+zero point -- the step counter has already accumulated every E0+E1
+step (69, in one actually-run config) by the time `substrate.tick`
+starts moving at all, so after that point the two numbers advance in
+lockstep by 1 per tick but stay permanently offset by that same fixed
+amount. Using the step counter's value as a `KnotEvent.at` timestamp
+meant to interleave with real gameplay events (which are timestamped
+with `substrate.tick`) silently placed the derived "founding-arrival"
+event at a tick number *larger* than ticks that had already really
+elapsed on the gameplay clock -- caught by a test asserting every real
+gameplay event's `at` is `>=` the arrival event's `at`, which failed
+with `expected 77 to be greater than or equal to 145` (an `at: 77`
+real `hunt-success`/`component-placed` event versus a computed
+arrival tick of 145). Fixed by keeping both clocks on `EpochHistoryEntry`
+for their own distinct, non-interchangeable purposes: `startedAtStep`/
+`endedAtStep`/`ticksSpent` (step-counter-based, always a meaningful
+*duration* for every epoch including E0/E1) stayed as-is for duration
+reporting, and a new `endedAtWorldTick` field (`world.substrate.tick`,
+sampled at the exact moment each epoch transition is observed) was
+added and is what `translateFoundingNpcs` now uses for every derived
+`KnotEvent`'s `at` -- correctly 0 for the E0/E1 transitions (that is
+genuinely what the real substrate clock read then) and correctly
+on the same real clock as gameplay events from `E1B_MICROBIAL`
+onward. Verified via a one-off `npx tsx -e "..."` debug script
+printing the full `epochHistory` and a sample founding NPC's first
+real `knot.events`, confirming `endedAtWorldTick` for `E3_WILDLIFE`'s
+end (76, in that run) sits strictly below every real post-arrival
+gameplay event's `at` (100, 104, 106, 107, ...). Locked in with two new
+tests asserting `endedAtWorldTick` is exactly 0 for `E0_TECTONICS`/
+`E1_HYDROLOGY` and strictly increasing and nonzero from `E1B_MICROBIAL`
+onward.
+
+**`translateGenesisToSiteGraph(gen, adjacencyRadius)`**: one `Site` per
+distinct occupied grid cell (named `cell-${x}-${y}`) across
+`gen.world.npcs`, with land-only BFS hop-adjacency within a stated,
+explicitly invented `adjacencyRadius` (default 2) -- there is no
+"correct" adjacency radius derivable from genesis's own data, so this
+convention is stated plainly as a parameter rather than hidden as a
+magic number. Replaces `sites.ts`'s previously-documented placeholder
+ring topology for genesis-originated worlds; `sites.ts` itself is
+untouched.
+
+**`translateFoundingNpcs(gen, epochHistory)`**: builds this project's
+real `@core/types` `Npc` records, carrying over each `HumanoidNpc`'s
+real gameplay `Knot` events verbatim and prepending exactly two kinds
+of genuinely-derived events: one `"epoch-history"` event per pre-human
+epoch (from `epochHistory`) and one `"founding-arrival"` event per NPC
+(timestamped at the last pre-human epoch's `endedAtWorldTick`,
+detailing the founding cell, band size, and bandmates). Deliberately
+does NOT fabricate narrative events genesis never tracked as discrete
+phenomena -- no invented `"drought"` or `"migration"` events, since
+genesis has no such concept to derive them from honestly.
+
+**`translateGenesisToWorldState(gen, epochHistory, worldId,
+adjacencyRadius)`**: composes the two translations above into a full
+`WorldState` ready for `src/world/npcLoop.ts`'s existing
+`stepNpcForagingTick` -- no changes to `npcLoop.ts`, `Npc`, or any
+other existing gameplay module were needed or made.
+
+**Test file**: `src/world/genesisTranslation.test.ts` (9 tests) --
+epoch-history correctness (exactly the 5 pre-human epochs, chained,
+each with positive real duration), the `endedAtWorldTick` honesty
+check described above, determinism of the whole genesis-to-founding
+run across independent runs with the same config, site-graph structure
+(symmetry, determinism, radius-monotonicity), founding-NPC `Knot`
+translation (carries real gameplay events + exactly N epoch-history
+events + exactly 1 founding-arrival event, never fabricates
+`"drought"`/`"migration"` kinds, every real gameplay event's `at` is
+`>=` the arrival event's `at`) plus its own determinism, and full
+`WorldState`-assembly consistency plus an `EpochHistoryEntry` shape
+sanity check.
+
+tsc --noEmit clean, vite build clean (same pre-existing chunk-size
+warning as before, unrelated). Full suite run pending as of this
+entry; will be confirmed before commit.
