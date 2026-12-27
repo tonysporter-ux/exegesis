@@ -642,6 +642,25 @@ export function colonizeHumans(gen: GenesisWorldState): number {
     if (pl.alive) leafByCell[pl.cellIdx] = leafByCell[pl.cellIdx]! + pl.leavesCarb + pl.leavesProt;
   }
 
+  // NEW (not part of the drive-web-w1 port): real surviving Epoch 3B
+  // generalist-omnivore ("hominid") positions, so the founding terrace
+  // search can be biased toward where they actually are -- "humans arise
+  // where the hominids were" as a real, computed fact, not an
+  // independent terrain search that happens to run after colonizeHominids
+  // without ever looking at its real output. A world where the hominid
+  // rung went fully extinct (a real, honest possibility -- see
+  // `evaluateEpochGate`'s E3B_HOMINID comment) degrades gracefully here:
+  // `hominidCells` is empty, every cell's bonus is 0, and site selection
+  // falls back exactly to the pre-existing geology/fertility scoring.
+  const hominidCells = new Set<number>();
+  const survivors = [];
+  for (const a of world.animalWorld.animals) {
+    if (a.alive && a.spec.speciesId === "omnivore_forager") {
+      hominidCells.add(a.cellIdx);
+      survivors.push(a);
+    }
+  }
+
   // Score every non-submerged, non-extreme cell for founding valley suitability
   let bestCell = Math.floor((height / 2) * width + width / 2);
   let bestScore = -Infinity;
@@ -660,8 +679,31 @@ export function colonizeHumans(gen: GenesisWorldState): number {
         const nIdx = (y + dy) * width + (x + dx);
         if (sub.h2oSoil[nIdx]! >= 11.1 || geo.waterFlux[nIdx]! >= 1.2) nearWater = 1.2;
       }
+      // Real count of surviving hominids within a 5x5 window (a stated,
+      // explicit search radius, not derived from anything further) --
+      // weighted comparably to the existing sediment/leaf terms below,
+      // not dominating them: this nudges site choice toward real
+      // hominid presence without overriding real terrain quality.
+      let hominidNearby = 0;
+      if (hominidCells.size > 0) {
+        for (let ddy = -2; ddy <= 2; ddy++) {
+          const ny2 = y + ddy;
+          if (ny2 < 0 || ny2 >= height) continue;
+          for (let ddx = -2; ddx <= 2; ddx++) {
+            const nx2 = x + ddx;
+            if (nx2 < 0 || nx2 >= width) continue;
+            if (hominidCells.has(ny2 * width + nx2)) hominidNearby++;
+          }
+        }
+      }
       const mildness = 1 - Math.min(1, Math.abs(temp - 16) / 22);
-      const score = leaf * 2.5 + sed * 14 + nearWater + mildness * 1.4 - Math.max(0, geo.tectonicStress[idx]!) * 0.8;
+      const score =
+        leaf * 2.5 +
+        sed * 14 +
+        nearWater +
+        mildness * 1.4 +
+        hominidNearby * 2.0 -
+        Math.max(0, geo.tectonicStress[idx]!) * 0.8;
       if (score > bestScore) {
         bestScore = score;
         bestCell = idx;
@@ -684,12 +726,33 @@ export function colonizeHumans(gen: GenesisWorldState): number {
     }
   }
 
+  // NEW (not part of the drive-web-w1 port): each founder's `dependents`
+  // and `initialLipidScale` are drawn from a REAL surviving hominid's own
+  // physiological state, cycling through survivors if there are more
+  // founders than survivors (or fewer) -- founders genuinely continue
+  // real accumulated hominid body condition into human physiology,
+  // rather than every band always starting from identical authored
+  // defaults regardless of how the previous epoch actually went. Fields
+  // with no real per-individual hominid analog (`obligateReproCost`,
+  // `initialSkill`, `initialToolMastery`, `comfortTempC` -- `AnimalEntity`
+  // tracks no mutable skill/tool state at all) are left exactly as
+  // authored in `config.profiles`; only the two fields with a genuine,
+  // measured hominid counterpart are overridden, and only when at least
+  // one real survivor exists.
   const spawned = [];
   for (let i = 0; i < config.profiles.length; i++) {
     const prof = config.profiles[i]!;
     const ci = terraceCells[i % terraceCells.length]!;
     const stagger = i / Math.max(1, config.profiles.length);
-    spawned.push(spawnHumanoidInCell(world, prof, ci, stagger));
+    let founderProfile = prof;
+    if (survivors.length > 0) {
+      const survivor = survivors[i % survivors.length]!;
+      const referenceLipid = survivor.spec.targetMass * survivor.spec.targetFatRatio;
+      const lipidScale =
+        referenceLipid > 0 ? Math.min(2.0, Math.max(0.3, survivor.bodyLipid / referenceLipid)) : 1.0;
+      founderProfile = { ...prof, dependents: survivor.dependents, initialLipidScale: lipidScale };
+    }
+    spawned.push(spawnHumanoidInCell(world, founderProfile, ci, stagger));
   }
 
   addColonistMassToLedger(world, computeHumanoidTotals(spawned));

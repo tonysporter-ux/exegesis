@@ -412,6 +412,50 @@ describe("Epoch 3B — generalist-omnivore ('hominid') population bridges wildli
   });
 });
 
+describe("Epoch 4 — founding band genuinely continues real surviving hominids, not just independently-authored defaults", () => {
+  it("founders' dependents and lipid reserves trace to a real surviving hominid's own physiological state when hominids exist", () => {
+    const gen = createBarrenGenesisWorld({ width: 20, height: 20, seed: 404, hominidCount: 6 });
+    advanceToEpoch(gen, "E3B_HOMINID");
+    const survivors = gen.world.animalWorld.animals.filter((a) => a.spec.speciesId === "omnivore_forager");
+    expect(survivors.length).toBeGreaterThan(0);
+    advanceToEpoch(gen, "E4_HUMANITY");
+
+    for (let i = 0; i < gen.world.npcs.length; i++) {
+      const founder = gen.world.npcs[i]!;
+      const survivor = survivors[i % survivors.length]!;
+      expect(founder.dependents).toBe(survivor.dependents);
+      const referenceLipid = survivor.spec.targetMass * survivor.spec.targetFatRatio;
+      const expectedLipidScale = Math.min(2.0, Math.max(0.3, survivor.bodyLipid / referenceLipid));
+      expect(founder.lipidPool).toBeCloseTo(0.22 * expectedLipidScale, 9);
+    }
+  });
+
+  it("falls back exactly to the authored profile defaults when the hominid rung left no real survivors", () => {
+    const gen = createBarrenGenesisWorld({ width: 20, height: 20, seed: 404, hominidCount: 0 });
+    advanceToEpoch(gen, "E3B_HOMINID");
+    expect(gen.world.animalWorld.animals.some((a) => a.spec.speciesId === "omnivore_forager")).toBe(false);
+    advanceToEpoch(gen, "E4_HUMANITY");
+
+    for (let i = 0; i < gen.world.npcs.length; i++) {
+      const founder = gen.world.npcs[i]!;
+      const prof = gen.config.profiles[i]!;
+      expect(founder.dependents).toBe(prof.dependents ?? 0);
+      expect(founder.lipidPool).toBeCloseTo(0.22 * (prof.initialLipidScale ?? 1.0), 9);
+    }
+  });
+
+  it("is bit-for-bit deterministic across independent runs with the same seed", () => {
+    const a = createBarrenGenesisWorld({ width: 20, height: 20, seed: 404 });
+    advanceToEpoch(a, "E4_HUMANITY");
+    const b = createBarrenGenesisWorld({ width: 20, height: 20, seed: 404 });
+    advanceToEpoch(b, "E4_HUMANITY");
+    expect(a.foundingCell).toBe(b.foundingCell);
+    expect(a.world.npcs.map((n) => ({ dependents: n.dependents, lipidPool: n.lipidPool }))).toEqual(
+      b.world.npcs.map((n) => ({ dependents: n.dependents, lipidPool: n.lipidPool })),
+    );
+  });
+});
+
 describe("Earned epoch gates (no bare timers)", () => {
   it("blocks E4_HUMANITY if the decomposer loop is absent even after wildlifeSteps elapse", () => {
     const gen = createBarrenGenesisWorld({ width: 16, height: 16, seed: 404 });

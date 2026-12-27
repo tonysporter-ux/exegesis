@@ -10309,3 +10309,69 @@ Making the human founding band's composition or success genuinely
 depend on real hominid-rung outcomes (rather than just having both
 exist side by side in the same ecology) is the natural next piece of
 this bottom-up sequence, not attempted here.
+
+## Founding humans genuinely continue real surviving hominids
+
+Fourth step of the bottom-up pass, and the explicitly-flagged gap left
+at the end of the Epoch 3B entry above: `colonizeHumans` spawned its
+founding band entirely from `config.profiles` -- fixed, authored
+defaults -- with zero reference to whether the Epoch 3B hominid rung
+existed, survived, or where it ended up. Two real, disconnected
+populations sat side by side in the same world with no causal link
+between them.
+
+**Founding-site selection** now includes a real term: a 5x5-window count
+of real surviving `omnivore_forager` positions around each candidate
+cell, weighted comparably to (not dominating) the existing real
+sediment/leaf/water/temperature terms already in that scoring formula.
+A world where the hominid rung went fully extinct (a real, documented
+possibility from the previous entry) degrades to exactly the prior
+behavior: the bonus is 0 everywhere, so site selection is unaffected --
+confirmed to require no special-casing, since an empty `Set` naturally
+produces a zero bonus at every cell.
+
+**Founder physiology** now draws two fields from a real surviving
+hominid's own state, cycling through survivors if the founding band and
+survivor count differ: `dependents` (`AnimalEntity.dependents`, a direct
+one-to-one match in meaning) and `initialLipidScale` (derived from the
+survivor's real `bodyLipid` relative to its species' own real reference
+adult lipid target, `spec.targetMass * spec.targetFatRatio`, clamped to
+[0.3, 2.0] -- a stated, explicit practical bound against near-zero or
+degenerate ratios, not an ecological claim). Verified on a real run
+(seed 404): survivors' measured `bodyLipid` of 0.09 against a reference
+of 0.36 computes a ratio of 0.25, clamped up to the 0.3 floor, producing
+`lipidPool = 0.22 * 0.3 = 0.066` on the resulting founders -- traced
+through by hand against the real numbers, not assumed.
+
+**Deliberately left as authored, not derived, because no real
+per-individual analog exists**: `obligateReproCost`, `initialSkill`,
+`initialToolMastery`, `comfortTempC`. `AnimalEntity` (what hominids
+are) tracks no mutable skill, tool-use, or reproductive-cost state at
+all -- `huntingSkill`/`toolMastery` are `HumanoidNpc`-only fields that
+do not exist on the simpler animal physiology record. Inventing a
+conversion for fields with no real source data would be exactly the
+kind of fabrication this project's standing discipline forbids, so
+those stay exactly as configured per profile.
+
+**Also deliberately unchanged**: founding band SIZE still equals
+`config.profiles.length`, not the real survivor count -- changing that
+would ripple into several existing tests that pin an exact founder
+count (e.g. 8 on the default 30x30 config) and is a larger, separate
+design question (should population size itself be derived, the way
+headcounts already are for wildlife/hominids?) than this increment's
+scope of "make the founders' starting condition and site real."
+
+3 new tests in `genesis.test.ts`: founders' `dependents`/`lipidPool`
+trace to a real survivor's own state (hand-computed expected values,
+not just non-fabrication checks); exact fallback to authored defaults
+when `hominidCount: 0` leaves no survivors; determinism across
+independent runs (founding cell and every founder's derived fields).
+`tsc --noEmit` and `npm run build` clean; every existing test
+(`genesis.test.ts`'s own pre-existing 13, plus `construction.test.ts`,
+`genesisTranslation.test.ts`, `humanoid.test.ts`) re-run unchanged and
+green -- this increment needed no test updates elsewhere, since the
+fixed-founder-count assumption those tests already relied on was left
+untouched. Real-run timing re-checked after adding the 5x5 site-scoring
+window (a candidate source of new per-cell cost after the previous
+entry's CI performance scare): no measurable change from the already-
+tuned baseline.
