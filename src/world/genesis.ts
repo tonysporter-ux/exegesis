@@ -1,0 +1,713 @@
+/**
+ * PROVENANCE: verbatim-logic port from the same source workspace as
+ * `@ecology/*`, `src/npc/humanoid.ts`, and `src/world/construction.ts`
+ * (see those files' headers) -- `genesis.ts`, `exegesis-unified`, branch
+ * `drive-web-w1`, commit `79f35e4` (`packages/world-engine/src/drive-web/
+ * genesis.ts`). Third and final module of the world-engine layer of the
+ * `drive-web-w1` chain (per
+ * `docs/design/drive-web-world-integration-plan.md`, option C) --
+ * depends on `@ecology/index`, `@knot/index`, `./construction`, and
+ * `./humanoid` (all already ported), confirmed via the same
+ * `grep -n "^import"` check that ordered this task's ports
+ * (`humanoid.ts` -> `construction.ts` -> `genesis.ts`).
+ *
+ * This is the actual "run world-history once, offline" orchestrator that
+ * option C calls for: `createBarrenGenesisWorld` -> `advanceToEpoch`/
+ * `stepGenesis` runs tectonics -> hydrology -> microbial mats -> flora ->
+ * wildlife -> a founding human band through the exact epoch-gated
+ * progression below. Per option C, this module is run ONCE, OFFLINE,
+ * BEFORE a game's present moment begins -- the live grid physics in
+ * `stepGenesis`/`stepHumanoidWorld` never run during actual gameplay.
+ * Translating a finished run's final `GenesisWorldState` into
+ * `@world/sites.ts`'s `SiteGraph` and seeding founding `Npc`s' `Knot`s
+ * with derived historical events is the separate, NEW translation-layer
+ * work (Task #65) -- not attempted in this port, which is a straight,
+ * verbatim-logic port of the generator itself.
+ *
+ * Placed in `src/world/` alongside `sites.ts` and the just-ported
+ * `construction.ts` (not `src/npc/`): this module orchestrates the
+ * world/terrain layer, not per-NPC physiology.
+ *
+ * Two import-path fixes, same pattern as every prior module in this
+ * chain:
+ *   - `@ecology/drive-web/index` -> `@ecology/index` (confirmed to
+ *     export every name this file imports from it: `auditGeologyConservation`,
+ *     `computeAnimalAndCarcassTotals`, `computeFunctionalWebTotals`,
+ *     `computeGuildTotals`, `computePlantTotals`, `createBarrenGeology`,
+ *     `createFunctionalWeb`, `DEFAULT_GEOLOGY_CONFIG`, `DEFAULT_SPECIES`,
+ *     `seedFunctionalWeb`, `spawnAnimalInCell`, `spawnPlantInCell`,
+ *     `stepAnimalWorld`, `stepFunctionalWeb`, `stepHydrology`,
+ *     `isLandCell`, `nearestLandCell`, `stepPlantWorld`, `stepTectonics`,
+ *     `sumElementalTotals`, `triggerGeologicEvent`, and the
+ *     `FunctionalWebState`/`GeologicEventKind`/`GeologyAudit`/
+ *     `GeologyConfig`/`GeologyState` types -- each verified present via
+ *     `grep` before this file was written).
+ *   - `./humanoid` -> `@npc/humanoid` (this project's real location for
+ *     the just-ported `humanoid.ts`, under `src/npc/` rather than
+ *     alongside `construction.ts`/`genesis.ts` in `src/world/`; the
+ *     relative `./construction` import is unchanged since both files
+ *     live in `src/world/`).
+ * No logic change.
+ *
+ * Original header follows, unchanged:
+ *
+ * Epochal Genesis Orchestrator: Barren Crust -> Hydrology -> Flora -> Wildlife -> Humanity (Phase W4).
+ *
+ * Enforces strict simpler -> more complex emergence on grids up to 30x30+ (900 cells):
+ *   - E0_TECTONICS : Bare mineral rock crust uplifts into mountains, ridges & rift basins.
+ *   - E1_HYDROLOGY : Orographic rainfall carves rivers, waterfalls & lakes, weathering
+ *                    crustal N/P into alluvial floodplains and drying leeward rain shadows.
+ *   - E2_FLORA     : Pioneer plants colonize wet alluvial soils first, fixing solar energy
+ *                    and building organic DOM topsoil outward from river valleys.
+ *   - E3_WILDLIFE  : Herbivores (hares, deer/mammoths) and predators radiate into niches.
+ *   - E4_HUMANITY  : A founding human band arrives on the most fertile valley terrace and
+ *                    runs the full 11-drive web (Phase W3).
+ *
+ * Strictly deterministic and mass/energy conserving (< 1e-9 drift within every epoch).
+ */
+
+import { createRng, type Seed } from "@core/rng";
+import { recordEvent } from "@knot/index";
+import {
+  auditGeologyConservation,
+  computeAnimalAndCarcassTotals,
+  computeFunctionalWebTotals,
+  computeGuildTotals,
+  computePlantTotals,
+  createBarrenGeology,
+  createFunctionalWeb,
+  DEFAULT_GEOLOGY_CONFIG,
+  DEFAULT_SPECIES,
+  seedFunctionalWeb,
+  spawnAnimalInCell,
+  spawnPlantInCell,
+  stepAnimalWorld,
+  stepFunctionalWeb,
+  stepHydrology,
+  isLandCell,
+  nearestLandCell,
+  stepPlantWorld,
+  stepTectonics,
+  sumElementalTotals,
+  triggerGeologicEvent,
+  type FunctionalWebState,
+  type GeologicEventKind,
+  type GeologyAudit,
+  type GeologyConfig,
+  type GeologyState,
+} from "@ecology/index";
+export { triggerGeologicEvent, type GeologicEventKind };
+import {
+  buildOneComponentAtCell,
+  computeStructureTotals,
+  decayAbandonedStructures,
+  evaluateStructurePhysics,
+  type PlacementReceipt,
+  type StructureSite,
+} from "./construction";
+import {
+  computeHumanoidTotals,
+  createHumanoidWorld,
+  spawnHumanoidInCell,
+  stepHumanoidWorld,
+  type HumanoidNpcProfile,
+  type HumanoidWorldState,
+} from "@npc/humanoid";
+
+export type GenesisEpoch =
+  | "E0_TECTONICS"
+  | "E1_HYDROLOGY"
+  | "E1B_MICROBIAL"
+  | "E2_FLORA"
+  | "E3_WILDLIFE"
+  | "E4_HUMANITY";
+
+export const EPOCH_ORDER: readonly GenesisEpoch[] = [
+  "E0_TECTONICS",
+  "E1_HYDROLOGY",
+  "E1B_MICROBIAL",
+  "E2_FLORA",
+  "E3_WILDLIFE",
+  "E4_HUMANITY",
+];
+
+export interface GenesisConfig {
+  readonly width: number;
+  readonly height: number;
+  readonly seed: Seed;
+  readonly temperatureOffsetC: number;
+  readonly predatorCount: number;
+  readonly smallPreyCount: number;
+  readonly largePreyCount: number;
+  readonly sharingEnabled: boolean;
+  readonly profiles: readonly HumanoidNpcProfile[];
+  /** Geologic & succession step durations before auto-advancing to the next epoch. */
+  readonly tectonicSteps: number;
+  readonly hydrologySteps: number;
+  /** Epoch 1B: microbial/lichen mats weather bare rock into the first organic topsoil. */
+  readonly microbialSteps: number;
+  readonly floraSteps: number;
+  readonly wildlifeSteps: number;
+  readonly geology?: Partial<GeologyConfig>;
+}
+
+export const DEFAULT_GENESIS_CONFIG: GenesisConfig = {
+  width: 30,
+  height: 30,
+  seed: 404,
+  temperatureOffsetC: -1,
+  predatorCount: 6,
+  smallPreyCount: 36,
+  largePreyCount: 24,
+  sharingEnabled: true,
+  profiles: [
+    { obligateReproCost: 1.35, dependents: 1, initialSkill: 0.25, initialToolMastery: 0.08 },
+    { obligateReproCost: 1.35, dependents: 1, initialSkill: 0.25, initialToolMastery: 0.08 },
+    { obligateReproCost: 1.35, dependents: 0, initialSkill: 0.22, initialToolMastery: 0.06 },
+    { obligateReproCost: 0.42, dependents: 0, initialSkill: 0.28, initialToolMastery: 0.08 },
+    { obligateReproCost: 0.42, dependents: 0, initialSkill: 0.28, initialToolMastery: 0.08 },
+    { obligateReproCost: 0.42, dependents: 0, initialSkill: 0.25, initialToolMastery: 0.06 },
+    { obligateReproCost: 0.45, dependents: 0, initialSkill: 0.24, initialToolMastery: 0.06 },
+    { obligateReproCost: 1.25, dependents: 0, initialSkill: 0.22, initialToolMastery: 0.06 },
+  ],
+  tectonicSteps: 24,
+  hydrologySteps: 45,
+  microbialSteps: 26,
+  floraSteps: 32,
+  wildlifeSteps: 18,
+};
+
+export interface GenesisWorldState {
+  readonly config: GenesisConfig;
+  readonly geology: GeologyState;
+  readonly world: HumanoidWorldState;
+  /** Physical modular structures built one component at a time per tile. */
+  readonly structures: Map<number, StructureSite>;
+  /** Compressed symbolic functional ecological web (microbes, decomposers, N-fixers, phages, grazers, detritivores). */
+  readonly functionalWeb: FunctionalWebState;
+  /** Rolling log of recent component placements for chronicle & UI inspection. */
+  readonly recentPlacements: PlacementReceipt[];
+  /** Ongoing geologic activity multiplier after E0 (0 = static, 1 = active, 2 = highly dynamic). */
+  geologyActivity: number;
+  epoch: GenesisEpoch;
+  epochTick: number;
+  microbesColonized: boolean;
+  floraColonized: boolean;
+  wildlifeColonized: boolean;
+  humansColonized: boolean;
+  foundingCell: number;
+}
+
+function addColonistMassToLedger(
+  world: HumanoidWorldState,
+  delta: ReturnType<typeof computePlantTotals>,
+): void {
+  const ledger = world.substrate.ledger as {
+    initialC: number;
+    initialN: number;
+    initialP: number;
+    initialH2o: number;
+    initialORedox: number;
+    initialEnergy: number;
+  };
+  ledger.initialC += delta.totalC;
+  ledger.initialN += delta.totalN;
+  ledger.initialP += delta.totalP;
+  ledger.initialH2o += delta.totalH2o;
+  ledger.initialORedox += delta.totalORedox;
+  ledger.initialEnergy += delta.storedChemicalEnergy;
+}
+
+/** Creates a 100% barren mineral world at Epoch 0 (zero DOM, zero flora, zero fauna, zero people). */
+export function createBarrenGenesisWorld(partial: Partial<GenesisConfig> = {}): GenesisWorldState {
+  const config: GenesisConfig = { ...DEFAULT_GENESIS_CONFIG, ...partial };
+  const world = createHumanoidWorld({
+    animalWorld: {
+      plantWorld: {
+        substrate: {
+          width: config.width,
+          height: config.height,
+          seed: config.seed,
+          rotationPeriodTicks: 24,
+          orbitalPeriodTicks: 200,
+          heterogeneity: 0.14,
+          initialH2oSoil: 8.6,
+          initialH2oVapor: 3.4,
+          initialDomCarb: 0,
+          initialDomProt: 0,
+          initialDomLipid: 0,
+        },
+        initialPlantsPerCell: 0,
+        vMaxPhoto: 0.72,
+        allowGermination: true,
+        maxPlantsPerCell: 2,
+      },
+      populations: [],
+      temperatureOffsetC: config.temperatureOffsetC,
+      allowReproduction: true,
+      maxAnimals: Math.max(120, Math.floor((config.width * config.height) / 5)),
+    },
+    profiles: [],
+    sharingEnabled: config.sharingEnabled,
+    imitationEnabled: true,
+  });
+
+  const geology = createBarrenGeology(world.substrate, {
+    ...DEFAULT_GEOLOGY_CONFIG,
+    tectonicSteps: config.tectonicSteps,
+    hydrologySteps: config.hydrologySteps,
+    ...config.geology,
+  });
+
+  return {
+    config,
+    geology,
+    world,
+    structures: new Map<number, StructureSite>(),
+    functionalWeb: createFunctionalWeb(world.substrate),
+    recentPlacements: [],
+    geologyActivity: 1,
+    epoch: "E0_TECTONICS",
+    epochTick: 0,
+    microbesColonized: false,
+    floraColonized: false,
+    wildlifeColonized: false,
+    humansColonized: false,
+    foundingCell: Math.floor((config.height / 2) * config.width + config.width / 2),
+  };
+}
+
+/**
+ * Epoch 1B entry: the simplest life. Seeds the conserved symbolic functional web
+ * (chemo-producers, phototroph mats, N-fixers, decomposers, phages, microbe grazers,
+ * and detritivores) plus tiny pioneer lichen-like mats on damp LAND rock.
+ */
+export function colonizeMicrobialMats(gen: GenesisWorldState): number {
+  if (gen.microbesColonized) return 0;
+  gen.microbesColonized = true;
+  const { world } = gen;
+  const sub = world.substrate;
+  const pw = world.animalWorld.plantWorld;
+  const rng = createRng(gen.config.seed).child("genesis-microbial-mats");
+  const fwAdded = seedFunctionalWeb(gen.functionalWeb, sub, gen.config.seed);
+  addColonistMassToLedger(world, fwAdded);
+  const cands: { idx: number; score: number }[] = [];
+  for (let i = 0; i < sub.size; i++) {
+    if (!isLandCell(sub, i)) continue;
+    const temp = sub.temperatureC[i]! + world.animalWorld.temperatureOffsetC;
+    if (temp < -4 || sub.h2oSoil[i]! < 1.2) continue;
+    cands.push({ idx: i, score: sub.h2oSoil[i]! + (sub.n[i]! + sub.p[i]! * 2) * 0.5 + gen.geology.waterFlux[i]! * 0.2 });
+  }
+  cands.sort((a, b) => b.score - a.score || a.idx - b.idx);
+  const count = Math.min(cands.length, Math.max(3, Math.floor(sub.size * 0.24)));
+  const spawned = [];
+  for (let k = 0; k < count; k++) {
+    spawned.push(spawnPlantInCell(pw, cands[k]!.idx, 0.07 + rng.next() * 0.06));
+  }
+  if (spawned.length > 0) addColonistMassToLedger(world, computePlantTotals(spawned));
+  return spawned.length;
+}
+
+/** Epoch 2 entry: pioneer flora colonizes wet, weathered alluvial riverbanks & valleys first. */
+export function colonizePioneerFlora(gen: GenesisWorldState): number {
+  if (gen.floraColonized) return 0;
+  gen.floraColonized = true;
+  const { geology: geo, world } = gen;
+  const sub = world.substrate;
+  const pw = world.animalWorld.plantWorld;
+  const rng = createRng(gen.config.seed).child("genesis-pioneer-flora");
+
+  // Rank cells by alluvial habitability (liquid water + weathered sediment/minerals + mild temp, not submerged lake)
+  const candidates: { idx: number; score: number }[] = [];
+  for (let i = 0; i < sub.size; i++) {
+    const water = sub.h2oSoil[i]!;
+    const temp = sub.temperatureC[i]! + world.animalWorld.temperatureOffsetC;
+    const sed = geo.sediment[i]!;
+    const minerals = sub.n[i]! + sub.p[i]! * 2;
+    const flux = geo.waterFlux[i]!;
+    if (!isLandCell(sub, i) || temp < 3.5 || water < 5.6) continue;
+    const score =
+      Math.min(2.0, sed * 25) +
+      Math.min(2.0, flux * 0.45) +
+      Math.min(2.0, minerals * 0.65) +
+      Math.min(1.5, (water - 5.2) * 0.25) +
+      Math.min(1.5, (sub.domCarb[i]! + sub.domProt[i]!) * 4); // microbial-made humus
+    if (score > 0.45) candidates.push({ idx: i, score });
+  }
+
+  if (candidates.length === 0) {
+    // Harsh world: pioneers (lichen/moss-like) take any land cell holding some moisture.
+    for (let i = 0; i < sub.size; i++) {
+      if (isLandCell(sub, i) && sub.h2oSoil[i]! > 1) candidates.push({ idx: i, score: sub.h2oSoil[i]! });
+    }
+  }
+  candidates.sort((a, b) => b.score - a.score);
+  // Seed pioneer vegetation across the top ~36% of habitable valley cells so succession spreads outward organically
+  const targetCount = Math.min(candidates.length, Math.max(4, Math.floor(sub.size * 0.36)));
+  const spawned = [];
+  for (let k = 0; k < targetCount; k++) {
+    const cellIdx = candidates[k]!.idx;
+    const scale = 0.52 + rng.next() * 0.32;
+    spawned.push(spawnPlantInCell(pw, cellIdx, scale));
+  }
+
+  addColonistMassToLedger(world, computePlantTotals(spawned));
+  return spawned.length;
+}
+
+/** Epoch 3 entry: herbivores & predators colonize ecologically productive valleys & highlands. */
+export function colonizeWildlife(gen: GenesisWorldState): number {
+  if (gen.wildlifeColonized) return 0;
+  gen.wildlifeColonized = true;
+  const { world, config } = gen;
+  const sub = world.substrate;
+  const aw = world.animalWorld;
+  const rng = createRng(config.seed).child("genesis-wildlife");
+
+  // Compute plant foliage per cell so herbivores settle where food actually grew
+  const leafByCell = new Float64Array(sub.size);
+  for (const pl of aw.plantWorld.plants) {
+    if (pl.alive) leafByCell[pl.cellIdx] = leafByCell[pl.cellIdx]! + pl.leavesCarb + pl.leavesProt;
+  }
+
+  const greenCells: number[] = [];
+  const coolCells: number[] = [];
+  const allDryCells: number[] = [];
+  for (let i = 0; i < sub.size; i++) {
+    if (sub.h2oSoil[i]! >= 15.5) continue;
+    allDryCells.push(i);
+    if (leafByCell[i]! > 0.12) {
+      greenCells.push(i);
+      const t = sub.temperatureC[i]! + aw.temperatureOffsetC;
+      if (t < 8) coolCells.push(i);
+    }
+  }
+  const herbPool = greenCells.length > 0 ? greenCells : allDryCells;
+  const largePool = coolCells.length >= 4 ? [...greenCells, ...coolCells] : herbPool;
+
+  const spawned = [];
+  for (let i = 0; i < config.smallPreyCount; i++) {
+    const ci = herbPool[rng.nextInt(0, herbPool.length - 1)]!;
+    spawned.push(spawnAnimalInCell(aw, DEFAULT_SPECIES.small_herbivore!, ci, 1.0));
+  }
+  for (let i = 0; i < config.largePreyCount; i++) {
+    const ci = largePool[rng.nextInt(0, largePool.length - 1)]!;
+    spawned.push(spawnAnimalInCell(aw, DEFAULT_SPECIES.large_herbivore!, ci, 1.0));
+  }
+  for (let i = 0; i < config.predatorCount; i++) {
+    const ci = herbPool[rng.nextInt(0, herbPool.length - 1)]!;
+    spawned.push(spawnAnimalInCell(aw, DEFAULT_SPECIES.predator!, ci, 1.0));
+  }
+
+  addColonistMassToLedger(world, computeAnimalAndCarcassTotals(spawned, []));
+  return spawned.length;
+}
+
+/** Epoch 4 entry: founding human band arrives on the most fertile, watered, sheltered valley terrace. */
+export function colonizeHumans(gen: GenesisWorldState): number {
+  if (gen.humansColonized) return 0;
+  gen.humansColonized = true;
+  const { geology: geo, world, config } = gen;
+  const sub = world.substrate;
+  const { width, height } = sub.config;
+
+  const leafByCell = new Float64Array(sub.size);
+  for (const pl of world.animalWorld.plantWorld.plants) {
+    if (pl.alive) leafByCell[pl.cellIdx] = leafByCell[pl.cellIdx]! + pl.leavesCarb + pl.leavesProt;
+  }
+
+  // Score every non-submerged, non-extreme cell for founding valley suitability
+  let bestCell = Math.floor((height / 2) * width + width / 2);
+  let bestScore = -Infinity;
+  for (let y = 1; y < Math.max(2, height - 1); y++) {
+    for (let x = 1; x < Math.max(2, width - 1); x++) {
+      const idx = y * width + x;
+      const water = sub.h2oSoil[idx]!;
+      if (water >= 14.0 || water < 5.5) continue;
+      const temp = sub.temperatureC[idx]! + world.animalWorld.temperatureOffsetC;
+      if (temp < 2) continue;
+      const sed = geo.sediment[idx]!;
+      const leaf = leafByCell[idx]!;
+      // Bonus if adjacent to a river/water cell for drinking & emergent bridge-building!
+      let nearWater = 0;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+        const nIdx = (y + dy) * width + (x + dx);
+        if (sub.h2oSoil[nIdx]! >= 11.1 || geo.waterFlux[nIdx]! >= 1.2) nearWater = 1.2;
+      }
+      const mildness = 1 - Math.min(1, Math.abs(temp - 16) / 22);
+      const score = leaf * 2.5 + sed * 14 + nearWater + mildness * 1.4 - Math.max(0, geo.tectonicStress[idx]!) * 0.8;
+      if (score > bestScore) {
+        bestScore = score;
+        bestCell = idx;
+      }
+    }
+  }
+
+  gen.foundingCell = bestCell;
+  const fx = bestCell % width;
+  const fy = Math.floor(bestCell / width);
+
+  // Place band members on the founding terrace and immediate dry neighbors
+  const terraceCells: number[] = [bestCell];
+  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1]] as const) {
+    const nx = fx + dx;
+    const ny = fy + dy;
+    if (nx >= 0 && nx < width && ny >= 0 && ny < height) {
+      const ni = ny * width + nx;
+      if (sub.h2oSoil[ni]! < 14.0) terraceCells.push(ni);
+    }
+  }
+
+  const spawned = [];
+  for (let i = 0; i < config.profiles.length; i++) {
+    const prof = config.profiles[i]!;
+    const ci = terraceCells[i % terraceCells.length]!;
+    const stagger = i / Math.max(1, config.profiles.length);
+    spawned.push(spawnHumanoidInCell(world, prof, ci, stagger));
+  }
+
+  addColonistMassToLedger(world, computeHumanoidTotals(spawned));
+  return spawned.length;
+}
+
+/**
+ * Advances the genesis simulation by `steps` ticks inside the active epoch.
+ * When `autoAdvance` is true, automatically transitions E0 -> E1 -> E2 -> E3 -> E4
+ * once each geologic/ecological epoch completes its step budget.
+ */
+/**
+ * Living geology after E0: slow plate-wave uplift/rift every tick, frequent
+ * hydrology (erosion, deposition, landslides), and deterministic periodic
+ * orogeny / rift / monsoon pulses. All paths conserve rock + 6 pools.
+ */
+function stepLivingGeology(gen: GenesisWorldState): void {
+  const act = gen.geologyActivity;
+  if (act <= 0) return;
+  const { geology, world } = gen;
+  const t = world.substrate.tick;
+  stepTectonics(geology, world.substrate, 1, 0.14 * act);
+  if (t % 3 === 0) stepHydrology(geology, world.substrate, 1, act);
+  const period = Math.max(20, Math.round(70 / act));
+  if (t > 0 && t % period === 0) {
+    const kinds: GeologicEventKind[] = ["uplift", "erosion_surge", "subsidence"];
+    triggerGeologicEvent(geology, world.substrate, kinds[Math.floor(t / period) % 3]!);
+  }
+}
+
+export interface EpochGateStatus {
+  readonly ready: boolean;
+  readonly reason: string;
+}
+
+/**
+ * Evaluates whether the world has *earned* the transition out of `gen.epoch` based on
+ * real ecological/physical state (not bare tick counters). Minimum step counts act only
+ * as a maturation floor after conditions are met.
+ */
+export function evaluateEpochGate(gen: GenesisWorldState): EpochGateStatus {
+  const { config, geology, world, functionalWeb } = gen;
+  const sub = world.substrate;
+
+  if (gen.epoch === "E0_TECTONICS") {
+    let lo = Infinity, hi = -Infinity;
+    for (let i = 0; i < sub.size; i++) {
+      const e = geology.elevation[i]!;
+      if (e < lo) lo = e;
+      if (e > hi) hi = e;
+    }
+    const ok = gen.epochTick >= config.tectonicSteps && hi - lo > 0.25;
+    return { ready: ok, reason: ok ? "tectonic relief ready" : "waiting for relief > 0.25" };
+  }
+
+  if (gen.epoch === "E1_HYDROLOGY") {
+    let sedSum = 0;
+    for (let i = 0; i < sub.size; i++) sedSum += geology.sediment[i]!;
+    const ok = gen.epochTick >= config.hydrologySteps && sedSum > 0.01;
+    return { ready: ok, reason: ok ? "weathering & rivers ready" : "waiting for weathered sediment" };
+  }
+
+  if (gen.epoch === "E1B_MICROBIAL") {
+    const g = computeGuildTotals(functionalWeb);
+    const ok =
+      gen.epochTick >= config.microbialSteps &&
+      g.decomposer > 0 &&
+      (g.photoMat > 0 || g.nFixer > 0 || g.chemo > 0);
+    return { ready: ok, reason: ok ? "microbial loop active" : "waiting for active microbial loop" };
+  }
+
+  if (gen.epoch === "E2_FLORA") {
+    const alivePlants = world.animalWorld.plantWorld.plants.filter((p) => p.alive).length;
+    const ok = gen.epochTick >= config.floraSteps && alivePlants > 0;
+    return { ready: ok, reason: ok ? "flora base established" : "waiting for living land plants" };
+  }
+
+  if (gen.epoch === "E3_WILDLIFE") {
+    const alivePlants = world.animalWorld.plantWorld.plants.filter((p) => p.alive).length;
+    const aliveAnimals = world.animalWorld.animals.filter((a) => a.alive).length;
+    const g = computeGuildTotals(functionalWeb);
+    let meanO2 = 0;
+    for (let i = 0; i < sub.size; i++) meanO2 += sub.o2[i]!;
+    meanO2 /= Math.max(1, sub.size);
+    const ok =
+      gen.epochTick >= config.wildlifeSteps &&
+      alivePlants > 0 &&
+      aliveAnimals > 0 &&
+      g.decomposer > 0 &&
+      meanO2 > 1.0;
+    return {
+      ready: ok,
+      reason: ok
+        ? "web sustains humans"
+        : "waiting for plants, wildlife, decomposers & Exhaust (X) > 1.0",
+    };
+  }
+
+  return { ready: false, reason: "final epoch" };
+}
+
+export function stepGenesis(
+  gen: GenesisWorldState,
+  steps = 1,
+  autoAdvance = true,
+): void {
+  const { geology, world } = gen;
+
+  for (let k = 0; k < steps; k++) {
+    if (gen.epoch !== "E0_TECTONICS" && gen.epoch !== "E1_HYDROLOGY") {
+      stepLivingGeology(gen);
+      if (gen.functionalWeb.initialized) stepFunctionalWeb(gen.functionalWeb, world.substrate);
+    }
+    if (gen.epoch === "E0_TECTONICS") {
+      stepTectonics(geology, world.substrate, 1);
+      gen.epochTick += 1;
+      if (autoAdvance && evaluateEpochGate(gen).ready) {
+        gen.epoch = "E1_HYDROLOGY";
+        gen.epochTick = 0;
+      }
+    } else if (gen.epoch === "E1_HYDROLOGY") {
+      stepHydrology(geology, world.substrate, 1);
+      gen.epochTick += 1;
+      if (autoAdvance && evaluateEpochGate(gen).ready) {
+        gen.epoch = "E1B_MICROBIAL";
+        gen.epochTick = 0;
+        colonizeMicrobialMats(gen);
+      }
+    } else if (gen.epoch === "E1B_MICROBIAL") {
+      if (!gen.microbesColonized) colonizeMicrobialMats(gen);
+      stepPlantWorld(world.animalWorld.plantWorld);
+      if (gen.epochTick % 4 === 3) stepHydrology(geology, world.substrate, 1);
+      gen.epochTick += 1;
+      if (autoAdvance && evaluateEpochGate(gen).ready) {
+        gen.epoch = "E2_FLORA";
+        gen.epochTick = 0;
+        colonizePioneerFlora(gen);
+      }
+    } else if (gen.epoch === "E2_FLORA") {
+      if (!gen.floraColonized) colonizePioneerFlora(gen);
+      stepPlantWorld(world.animalWorld.plantWorld);
+      if (gen.epochTick % 6 === 5) stepHydrology(geology, world.substrate, 1);
+      gen.epochTick += 1;
+      if (autoAdvance && evaluateEpochGate(gen).ready) {
+        gen.epoch = "E3_WILDLIFE";
+        gen.epochTick = 0;
+        colonizeWildlife(gen);
+      }
+    } else if (gen.epoch === "E3_WILDLIFE") {
+      if (!gen.wildlifeColonized) colonizeWildlife(gen);
+      stepAnimalWorld(world.animalWorld);
+      if (gen.epochTick % 8 === 7) stepHydrology(geology, world.substrate, 1);
+      gen.epochTick += 1;
+      if (autoAdvance && evaluateEpochGate(gen).ready) {
+        gen.epoch = "E4_HUMANITY";
+        gen.epochTick = 0;
+        colonizeHumans(gen);
+      }
+    } else {
+      if (!gen.humansColonized) colonizeHumans(gen);
+      stepHumanoidWorld(world);
+
+      // Component-by-component physical construction driven by NPC BUILD_SHELTER / PRESERVE_FOOD actions
+      const { width } = world.substrate.config;
+      for (const npc of world.npcs) {
+        if (!npc.alive) continue;
+        if (npc.lastAction === "BUILD_SHELTER" || npc.lastAction === "PRESERVE_FOOD") {
+          const hx = npc.cellIdx % width;
+          const hy = Math.floor(npc.cellIdx / width);
+          let nearbyPreds = 0;
+          for (const a of world.animalWorld.animals) {
+            if (!a.alive || !a.spec.isPredator) continue;
+            const dist = Math.abs((a.cellIdx % width) - hx) + Math.abs(Math.floor(a.cellIdx / width) - hy);
+            if (dist <= 4) nearbyPreds++;
+          }
+          const receipt = buildOneComponentAtCell(gen.structures, npc, geology, world.animalWorld, nearbyPreds);
+          if (receipt) {
+            npc.knot = recordEvent(npc.knot, {
+              at: world.substrate.tick,
+              kind: "component-placed",
+              participants: [npc.id],
+              detail: {
+                cellIdx: receipt.cellIdx,
+                kind: receipt.kind,
+                material: receipt.material,
+                roofStyle: receipt.roofStyle,
+                totalComponents: receipt.totalComponents,
+              },
+            });
+            gen.recentPlacements.push(receipt);
+            if (gen.recentPlacements.length > 36) gen.recentPlacements.shift();
+          }
+        }
+        // Physical structure on the NPC's tile determines actual thermal/shade/predator protection
+        const site = gen.structures.get(npc.cellIdx);
+        if (site && site.components.length > 0) {
+          const tempC = world.substrate.temperatureC[npc.cellIdx]! + world.animalWorld.temperatureOffsetC;
+          const phys = evaluateStructurePhysics(site, tempC);
+          npc.shelterLevel = Math.max(0.08, Math.min(0.95, phys.effectiveShelter));
+        } else {
+          npc.shelterLevel = Math.min(npc.shelterLevel, 0.14);
+        }
+      }
+
+      decayAbandonedStructures(gen.structures, geology, world.substrate, world.substrate.tick);
+      if (gen.epochTick % 12 === 11) stepHydrology(geology, world.substrate, 1);
+      gen.epochTick += 1;
+    }
+    // Physical rule: land/water can shift under living geology; strand-relocate anyone caught on water.
+    for (const an of world.animalWorld.animals) {
+      if (an.alive && !isLandCell(world.substrate, an.cellIdx)) (an as { cellIdx: number }).cellIdx = nearestLandCell(world.substrate, an.cellIdx);
+    }
+    for (const n of world.npcs) {
+      if (n.alive && !isLandCell(world.substrate, n.cellIdx)) (n as { cellIdx: number }).cellIdx = nearestLandCell(world.substrate, n.cellIdx);
+    }
+  }
+}
+
+/** Deterministically fast-forwards a GenesisWorldState to the beginning of `targetEpoch`. */
+export function advanceToEpoch(gen: GenesisWorldState, targetEpoch: GenesisEpoch): void {
+  const targetIdx = EPOCH_ORDER.indexOf(targetEpoch);
+  while (EPOCH_ORDER.indexOf(gen.epoch) < targetIdx) {
+    stepGenesis(gen, 1, true);
+  }
+  // Ensure entry colonization has fired if jumping directly to E2/E3/E4
+  if (gen.epoch === "E1B_MICROBIAL" && !gen.microbesColonized) colonizeMicrobialMats(gen);
+  if (gen.epoch === "E2_FLORA" && !gen.floraColonized) colonizePioneerFlora(gen);
+  if (gen.epoch === "E3_WILDLIFE" && !gen.wildlifeColonized) colonizeWildlife(gen);
+  if (gen.epoch === "E4_HUMANITY" && !gen.humansColonized) colonizeHumans(gen);
+}
+
+/** Audits exact crustal rock mass + all 6 chemical/energy pools across geology, structures, flora, wildlife & humans. */
+export function auditGenesisConservation(
+  gen: GenesisWorldState,
+  tolerance = 1e-9,
+): GeologyAudit {
+  const plants = computePlantTotals(gen.world.animalWorld.plantWorld.plants);
+  const animals = computeAnimalAndCarcassTotals(gen.world.animalWorld.animals, gen.world.animalWorld.carcasses);
+  const humans = computeHumanoidTotals(gen.world.npcs);
+  const structTotals = computeStructureTotals(gen.structures);
+  const fwTotals = computeFunctionalWebTotals(gen.functionalWeb);
+  const allBioAndStruct = sumElementalTotals(
+    sumElementalTotals(sumElementalTotals(plants, animals), sumElementalTotals(humans, fwTotals)),
+    structTotals.elemental,
+  );
+  return auditGeologyConservation(gen.geology, gen.world.substrate, allBioAndStruct, tolerance, structTotals.rockMass);
+}

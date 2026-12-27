@@ -1,0 +1,218 @@
+/**
+ * PROVENANCE: verbatim port of `we-drive-web-w4.test.ts` (same source
+ * workspace/branch as `src/world/genesis.ts` -- see that file's header).
+ * One import-path fix: `@ecology/drive-web/index` -> `@ecology/index`.
+ * No logic/assertion change.
+ */
+import { describe, expect, it } from "vitest";
+import { isLandCell } from "@ecology/index";
+import {
+  advanceToEpoch,
+  auditGenesisConservation,
+  createBarrenGenesisWorld,
+  stepGenesis,
+  evaluateEpochGate,
+  triggerGeologicEvent,
+} from "./genesis";
+
+describe("Phase W4 — Geologic Genesis -> Succession -> Human World-Building (30x30)", () => {
+  it("starts strictly barren: zero DOM, zero flora, zero wildlife, zero humans, minerals locked in bedrock", () => {
+    const gen = createBarrenGenesisWorld({ width: 30, height: 30, seed: 404 });
+    const sub = gen.world.substrate;
+
+    expect(gen.epoch).toBe("E0_TECTONICS");
+    expect(gen.world.animalWorld.plantWorld.plants.length).toBe(0);
+    expect(gen.world.animalWorld.animals.length).toBe(0);
+    expect(gen.world.npcs.length).toBe(0);
+
+    let sumDom = 0;
+    let sumSed = 0;
+    let sumCrustN = 0;
+    let sumSoilN = 0;
+    for (let i = 0; i < sub.size; i++) {
+      sumDom += sub.domCarb[i]! + sub.domProt[i]! + sub.domLipid[i]!;
+      sumSed += gen.geology.sediment[i]!;
+      sumCrustN += gen.geology.crustMineralN[i]!;
+      sumSoilN += sub.n[i]!;
+    }
+    expect(sumDom).toBe(0);
+    expect(sumSed).toBe(0);
+    expect(sumCrustN).toBeGreaterThan(sumSoilN * 20);
+    expect(auditGenesisConservation(gen).passed).toBe(true);
+  });
+
+  it("uplifts mountain ranges & basins in E0, carves rivers/sediment/weathering in E1, and conserves rock + 6 pools < 1e-9", () => {
+    const gen = createBarrenGenesisWorld({ width: 30, height: 30, seed: 707 });
+    const sub = gen.world.substrate;
+
+    const elevRange = () => {
+      let lo = Infinity;
+      let hi = -Infinity;
+      for (let i = 0; i < sub.size; i++) {
+        const e = gen.geology.elevation[i]!;
+        if (e < lo) lo = e;
+        if (e > hi) hi = e;
+      }
+      return { lo, hi, span: hi - lo };
+    };
+
+    const flat = elevRange();
+    expect(flat.span).toBeGreaterThan(0.3); // IAS reaction-diffusion seeds terraced relief from t=0
+
+    // Run E0 tectonics -> E1 start
+    advanceToEpoch(gen, "E1_HYDROLOGY");
+    const afterTectonics = elevRange();
+    expect(afterTectonics.span).toBeGreaterThan(0.35);
+    expect(auditGenesisConservation(gen).passed).toBe(true);
+
+    // Verify elevation lapse rate cools mountain peaks below lowland basins
+    let highTempSum = 0;
+    let highCount = 0;
+    let lowTempSum = 0;
+    let lowCount = 0;
+    for (let i = 0; i < sub.size; i++) {
+      if (gen.geology.elevation[i]! > afterTectonics.hi - 0.15) {
+        highTempSum += sub.temperatureC[i]!;
+        highCount++;
+      }
+      if (gen.geology.elevation[i]! < afterTectonics.lo + 0.15) {
+        lowTempSum += sub.temperatureC[i]!;
+        lowCount++;
+      }
+    }
+    expect(highTempSum / Math.max(1, highCount)).toBeLessThan(lowTempSum / Math.max(1, lowCount) - 3);
+
+    // Run E1 hydrology & weathering -> E2 start (before plants step)
+    const soilNBefore = sub.n.reduce((a, b) => a + b, 0);
+    advanceToEpoch(gen, "E2_FLORA");
+    const soilNAfter = sub.n.reduce((a, b) => a + b, 0);
+    const totalSediment = gen.geology.sediment.reduce((a, b) => a + b, 0);
+    const maxFlux = gen.geology.waterFlux.reduce((m, v) => (v > m ? v : m), 0);
+
+    expect(totalSediment).toBeGreaterThan(5);
+    expect(soilNAfter).toBeGreaterThan(soilNBefore * 1.5);
+    expect(maxFlux).toBeGreaterThan(0.5);
+    expect(gen.world.animalWorld.plantWorld.plants.length).toBeGreaterThan(50);
+
+    const audit = auditGenesisConservation(gen);
+    expect(audit.passed).toBe(true);
+    expect(audit.maxAbsDrift).toBeLessThan(1e-9);
+  });
+
+  it("progresses E0 -> E4 on 30x30 with organic soil genesis, wildlife, human arrival, <1e-9 conservation, and bit-for-bit determinism", () => {
+    const t0 = performance.now();
+    const g1 = createBarrenGenesisWorld({ width: 30, height: 30, seed: 404 });
+    advanceToEpoch(g1, "E4_HUMANITY");
+    stepGenesis(g1, 20, true);
+    const elapsedMs = performance.now() - t0;
+
+    // Must complete fast enough for interactive browser genesis
+    expect(elapsedMs).toBeLessThan(2500);
+
+    const sub = g1.world.substrate;
+    const totalDom = sub.domCarb.reduce((a, b) => a + b, 0) + sub.domProt.reduce((a, b) => a + b, 0);
+    expect(totalDom).toBeGreaterThan(1.0); // Pioneer flora built real organic topsoil from 0!
+    expect(g1.world.animalWorld.plantWorld.plants.filter((p) => p.alive).length).toBeGreaterThan(100);
+    expect(g1.world.animalWorld.animals.filter((a) => a.alive).length).toBeGreaterThan(20);
+    expect(g1.world.npcs.filter((h) => h.alive).length).toBe(8);
+
+    // Founding cell must be habitable land (not deep submerged lake)
+    expect(sub.h2oSoil[g1.foundingCell]!).toBeLessThan(15.0);
+
+    const audit = auditGenesisConservation(g1);
+    expect(audit.passed).toBe(true);
+    expect(audit.maxAbsDrift).toBeLessThan(1e-9);
+
+    // Bit-for-bit determinism across identical seed
+    const g2 = createBarrenGenesisWorld({ width: 30, height: 30, seed: 404 });
+    advanceToEpoch(g2, "E4_HUMANITY");
+    stepGenesis(g2, 20, true);
+
+    expect(g2.foundingCell).toBe(g1.foundingCell);
+    expect(Array.from(g2.geology.elevation)).toEqual(Array.from(g1.geology.elevation));
+    expect(g2.world.npcs.map((h) => ({ cell: h.cellIdx, action: h.lastAction, log: h.actionLog }))).toEqual(
+      g1.world.npcs.map((h) => ({ cell: h.cellIdx, action: h.lastAction, log: h.actionLog })),
+    );
+  });
+
+  it("keeps elevation dynamically evolving in E4 via ongoing tectonics, landslides & on-demand pulses while staying <1e-9 conserved", () => {
+    const gen = createBarrenGenesisWorld({ width: 20, height: 20, seed: 808 });
+    advanceToEpoch(gen, "E4_HUMANITY");
+
+    const snapBefore = Float64Array.from(gen.geology.elevation);
+    const cumBefore = gen.geology.cumulativeElevationChange;
+
+    // Step 40 ticks in E4 — living geology must actively reshape elevation
+    stepGenesis(gen, 40, true);
+
+    let maxCellChange = 0;
+    for (let i = 0; i < snapBefore.length; i++) {
+      const d = Math.abs(gen.geology.elevation[i]! - snapBefore[i]!);
+      if (d > maxCellChange) maxCellChange = d;
+    }
+    expect(maxCellChange).toBeGreaterThan(0.01);
+    expect(gen.geology.cumulativeElevationChange).toBeGreaterThan(cumBefore + 1.0);
+    expect(auditGenesisConservation(gen).passed).toBe(true);
+
+    // On-demand tectonic uplift, subsidence, and erosion surge pulses remain strictly conserved
+    const beforePulse = Float64Array.from(gen.geology.elevation);
+    triggerGeologicEvent(gen.geology, gen.world.substrate, "uplift");
+    let maxPulseDelta = 0;
+    for (let i = 0; i < beforePulse.length; i++) {
+      maxPulseDelta = Math.max(maxPulseDelta, Math.abs(gen.geology.elevation[i]! - beforePulse[i]!));
+    }
+    expect(maxPulseDelta).toBeGreaterThan(0.04);
+    expect(auditGenesisConservation(gen).passed).toBe(true);
+
+    triggerGeologicEvent(gen.geology, gen.world.substrate, "erosion_surge");
+    expect(auditGenesisConservation(gen).passed).toBe(true);
+
+    triggerGeologicEvent(gen.geology, gen.world.substrate, "subsidence");
+    const finalAudit = auditGenesisConservation(gen);
+    expect(finalAudit.passed).toBe(true);
+    expect(finalAudit.maxAbsDrift).toBeLessThan(1e-9);
+  });
+});
+
+describe("Physical habitability rule", () => {
+  it("never places or moves animals or people onto open water", () => {
+    const gen = createBarrenGenesisWorld({ width: 30, height: 30, seed: 404 });
+    advanceToEpoch(gen, "E4_HUMANITY");
+    const sub = gen.world.substrate;
+    for (let t = 0; t < 60; t++) {
+      stepGenesis(gen);
+      for (const a of gen.world.animalWorld.animals) if (a.alive) expect(isLandCell(sub, a.cellIdx)).toBe(true);
+      for (const n of gen.world.npcs) if (n.alive) expect(isLandCell(sub, n.cellIdx)).toBe(true);
+    }
+  });
+});
+
+describe("Epoch 1B — microbial mats precede flora", () => {
+  it("settles only on damp land, conserves everything, and leaves humus before plants arrive", () => {
+    const gen = createBarrenGenesisWorld({ width: 30, height: 30, seed: 404 });
+    advanceToEpoch(gen, "E1B_MICROBIAL");
+    expect(gen.epoch).toBe("E1B_MICROBIAL");
+    const sub = gen.world.substrate;
+    const mats = gen.world.animalWorld.plantWorld.plants;
+    expect(mats.length).toBeGreaterThan(0);
+    for (const m of mats) expect(isLandCell(sub, m.cellIdx)).toBe(true);
+    stepGenesis(gen, gen.config.microbialSteps);
+    expect(gen.epoch).toBe("E2_FLORA");
+    expect(auditGenesisConservation(gen).passed).toBe(true);
+  });
+});
+
+describe("Earned epoch gates (no bare timers)", () => {
+  it("blocks E4_HUMANITY if the decomposer loop is absent even after wildlifeSteps elapse", () => {
+    const gen = createBarrenGenesisWorld({ width: 16, height: 16, seed: 404 });
+    advanceToEpoch(gen, "E3_WILDLIFE");
+    // Remove decomposers conservatively to simulate a broken nutrient loop
+    gen.functionalWeb.guilds.decomposer.c.fill(0);
+    gen.functionalWeb.guilds.decomposer.n.fill(0);
+    gen.functionalWeb.guilds.decomposer.p.fill(0);
+    gen.epochTick = gen.config.wildlifeSteps + 50;
+    const gate = evaluateEpochGate(gen);
+    expect(gate.ready).toBe(false);
+    expect(gate.reason).toContain("decomposers");
+  });
+});
