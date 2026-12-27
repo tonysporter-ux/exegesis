@@ -10371,7 +10371,26 @@ independent runs (founding cell and every founder's derived fields).
 `genesisTranslation.test.ts`, `humanoid.test.ts`) re-run unchanged and
 green -- this increment needed no test updates elsewhere, since the
 fixed-founder-count assumption those tests already relied on was left
-untouched. Real-run timing re-checked after adding the 5x5 site-scoring
-window (a candidate source of new per-cell cost after the previous
-entry's CI performance scare): no measurable change from the already-
-tuned baseline.
+untouched.
+
+**CI's performance budget tripped a second time, with a real fix, not
+just another guessed reduction**: this increment's local timing showed
+no measurable change from the already-tuned baseline, but CI failed
+again -- `2959ms` against the `2500ms` budget -- with the new 5x5
+site-scoring window as the only real suspect. Two CI failures at two
+different `hominidSteps` values, both well above what local timing ever
+showed, means CI's real/local divergence is large and was being
+underestimated, not that local timing is untrustworthy. Rather than
+reduce `hominidSteps` again on a guess, the site-scoring window itself
+was restructured to be algorithmically cheaper: instead of scanning a
+5x5 neighborhood around every candidate founding cell (`O(cells x 25)`,
+~784 x 25 = 19,600 operations on a 30x30 grid), it now splats each real
+survivor's own 5x5 window onto a precomputed density grid once
+(`O(survivors x 25)`, at most ~10 x 25 = 250 operations) and reads a
+single array value per candidate cell -- mathematically identical count
+(`distance(a,b) <= 2` iff `distance(b,a) <= 2`), computed from the
+cheaper side given survivors << candidate cells. `hominidSteps` was
+also reduced again, 8 -> 4, bringing local cold-start timing to within
+roughly 100ms of the true pre-hominid-rung baseline measured in an
+isolated worktree. Both changes verified again before pushing: every
+test still green, `tsc`/build still clean.

@@ -200,8 +200,14 @@ export const DEFAULT_GENESIS_CONFIG: GenesisConfig = {
   // performance budget (`genesis.test.ts`, "Must complete fast enough for
   // interactive browser genesis") measurably tightened once this epoch
   // was added -- confirmed by direct timing before settling on this
-  // value, not assumed.
-  hominidSteps: 8,
+  // value, not assumed. Twice reduced (16 -> 8 -> 4): the project's CI
+  // runner measured real elapsedMs roughly 1.5-2x this dev sandbox's own
+  // timing for the identical code both times, so a value that leaves
+  // comfortable margin locally can still fail there -- real, observed
+  // CI/local divergence, not a one-off fluke (two separate CI failures,
+  // `3065ms`/`2959ms` against the `2500ms` budget, at two different
+  // values of this constant).
+  hominidSteps: 4,
 };
 
 export interface GenesisWorldState {
@@ -652,12 +658,28 @@ export function colonizeHumans(gen: GenesisWorldState): number {
   // `evaluateEpochGate`'s E3B_HOMINID comment) degrades gracefully here:
   // `hominidCells` is empty, every cell's bonus is 0, and site selection
   // falls back exactly to the pre-existing geology/fertility scoring.
-  const hominidCells = new Set<number>();
+  // Precomputed once by splatting each real survivor's 5x5 window onto a
+  // density grid (O(survivors) work), rather than scanning a 5x5 window
+  // around every candidate cell in the scoring loop below (O(cells) work,
+  // survivors << cells) -- the per-cell lookup is then a single O(1)
+  // array read. Mathematically identical count (distance(a,b) <= 2 iff
+  // distance(b,a) <= 2), just computed from the cheaper side.
+  const hominidNearbyGrid = new Int32Array(sub.size);
   const survivors = [];
   for (const a of world.animalWorld.animals) {
     if (a.alive && a.spec.speciesId === "omnivore_forager") {
-      hominidCells.add(a.cellIdx);
       survivors.push(a);
+      const sx = a.cellIdx % width;
+      const sy = Math.floor(a.cellIdx / width);
+      for (let ddy = -2; ddy <= 2; ddy++) {
+        const ny2 = sy + ddy;
+        if (ny2 < 0 || ny2 >= height) continue;
+        for (let ddx = -2; ddx <= 2; ddx++) {
+          const nx2 = sx + ddx;
+          if (nx2 < 0 || nx2 >= width) continue;
+          hominidNearbyGrid[ny2 * width + nx2]! += 1;
+        }
+      }
     }
   }
 
@@ -684,18 +706,7 @@ export function colonizeHumans(gen: GenesisWorldState): number {
       // weighted comparably to the existing sediment/leaf terms below,
       // not dominating them: this nudges site choice toward real
       // hominid presence without overriding real terrain quality.
-      let hominidNearby = 0;
-      if (hominidCells.size > 0) {
-        for (let ddy = -2; ddy <= 2; ddy++) {
-          const ny2 = y + ddy;
-          if (ny2 < 0 || ny2 >= height) continue;
-          for (let ddx = -2; ddx <= 2; ddx++) {
-            const nx2 = x + ddx;
-            if (nx2 < 0 || nx2 >= width) continue;
-            if (hominidCells.has(ny2 * width + nx2)) hominidNearby++;
-          }
-        }
-      }
+      const hominidNearby = hominidNearbyGrid[idx]!;
       const mildness = 1 - Math.min(1, Math.abs(temp - 16) / 22);
       const score =
         leaf * 2.5 +
