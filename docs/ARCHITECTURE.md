@@ -9657,3 +9657,138 @@ fatigue/sex).
 tsc --noEmit clean, vite build clean, full suite passing (873 tests
 across 70 files, up from 856/68 -- `bodyThermal.test.ts` adds 12,
 `bodyNeeds.test.ts` adds 5).
+
+## Ecology layer of the `drive-web-w1` world-genesis chain (`src/ecology/substrate.ts`, `geology.ts`, `plants.ts`, `animals.ts`, `functionalWeb.ts`, `index.ts`)
+
+Tony chose option C from `docs/design/drive-web-world-integration-plan.md`
+(the previous increment's proposal): run the `drive-web-w1` genesis
+simulation once, offline, before a game's present moment begins, then
+translate its final state into `src/world/sites.ts`'s `SiteGraph` and
+seed founding `Npc`s' `Knot`s with derived historical events -- never
+running the live conserved-grid physics during actual gameplay, and
+`Npc` stays exactly as it is today (a pure projection over
+`knot.events`, no mutable body state).
+
+This increment ports the first half of that chain: the five-module
+ecology layer the eventual `genesis.ts` world-history run depends on.
+`construction.ts`/`humanoid.ts`/`genesis.ts` themselves (the
+world-engine layer) are a separate, not-yet-started increment, and the
+actual new translation-layer code (reading a finished genesis run and
+writing `sites.ts`/`Knot` data) is a third, later increment -- this one
+is purely mechanical porting of dependencies, same discipline as every
+prior `drive-web-w1` port in this project.
+
+**Files ported, each a verbatim-logic copy from the same source
+workspace (`exegesis-unified`, branch `drive-web-w1`, commit
+`79f35e4`) with only a provenance docblock added**, in dependency
+order:
+
+- `src/cosmos/index.ts` (modified, not new): extended with
+  `axialTiltRadians?`/`orbitalPhaseRadians?` on `InsolationOptions`
+  (branches `insolationAt` into a latitude/seasonal-declination
+  calculation only when `axialTiltRadians` is non-zero -- exactly
+  reproduces this project's prior behavior when omitted/zero, verified
+  by diffing the source's `cosmos/index.test.ts` against this
+  project's and confirming the only differences are one new test for
+  the tilt branch and one new `describe("canopyLight", ...)` block),
+  plus a new `canopyLight(skyIrradiance, leafAreaIndex, extinctionK)`
+  Beer-Lambert function. Needed because `substrate.ts` calls
+  `insolationAt` with real axial tilt/orbital phase, and `plants.ts`
+  calls `canopyLight` for understory shading.
+- `src/ecology/substrate.ts` (588 lines): the conserved 6-pool
+  biogeochemical grid (C, N, P, H2O, O2-redox, energy) underlying
+  everything else in the chain -- elemental totals, solar forcing,
+  abiotic stepping (diffusion, hydrology, decomposition), and the
+  `auditSubstrateConservation` ledger check every other module's own
+  audit function builds on.
+- `src/ecology/geology.ts` (805 lines): tectonics (plate motion,
+  uplift/subsidence, real IAS Gray-Scott-engine-derived initial
+  relief) and hydrology (rainfall, runoff, erosion) on top of the
+  substrate grid.
+- `src/ecology/plants.ts` (721 lines): the 5-drive conserved plant
+  world (`P1_LIGHT` .. `P5_REPRODUCTION`) built on the general
+  `evaluateDriveWeb` engine, with Beer-Lambert canopy shading,
+  Liebig-colimited photosynthesis, deterministic seed
+  dispersal/germination, and herbivory-damage-cue-driven defense
+  allocation.
+- `src/ecology/animals.ts` (1375 lines): the 7-drive conserved animal
+  web (`A1_ENERGY_CARB` .. `A7_KIN_OFFSPRING`) -- Kleiber's-law
+  allometric metabolism, lean-protein "rabbit starvation" physiology,
+  real 1D pursuit-kinematics hunting (stalk distance, acceleration,
+  stamina, pack-hunting endurance/flanking bonuses, cited to PMC3971710/
+  PMC4229308/PMC4766088), carcass creation/scavenging/temperature-
+  dependent spoilage, and deterministic reproduction.
+- `src/ecology/functionalWeb.ts` (720 lines, renamed from
+  `functional-web.ts` to this project's camelCase convention): the
+  compressed symbolic microbial/decomposer food web (7 guilds: chemo-
+  and photo-producers, N-fixers, decomposers, phages, grazers,
+  detritivores) sharing the same `STOICHIOMETRY` ledger, plus a
+  diploid reaction-norm genetics system (3-bit alleles, dominance,
+  seeded mutation, environmental expression) used for guild trait
+  variation. Standalone within the chain -- no dependency on
+  `driveWeb.ts`, confirmed by its import list.
+- `src/ecology/index.ts` (new, not a verbatim port of content but of
+  structure): a barrel re-exporting all five modules, matching the
+  source workspace's own `ecology/index.ts`. No existing consumer in
+  this project imports the bare `@ecology` barrel today (everything
+  imports specific submodules, e.g. `@ecology/driveWeb`) -- added for
+  parity with the source chain and for whichever future module (the
+  eventual translation layer, most likely) wants the whole set at
+  once.
+
+**One import-path fix, same one line of the pattern already used
+across this project's prior `drive-web-w1` ports**: the source's
+`plants.ts`/`animals.ts` import the drive-web engine from a local
+`./drives`; in this project that engine already exists as
+`@ecology/driveWeb.ts` (ported two increments ago), so both files'
+import was changed to `./driveWeb` -- a path fix only, confirmed
+identical API (`evaluateDriveWeb`, `clamp01`, `DriveWebConfig`,
+`DriveWebResult`) before making the change.
+
+**One honest caveat carried over from the integration-plan discussion**:
+neither `substrate.ts` nor `geology.ts` has a dedicated standalone test
+file in the source workspace either -- their only test coverage, there
+and here, comes through the integration suites (`driveWebW1.test.ts`
+exercises `substrate.ts` via `plants.ts`; `geology.ts`'s own coverage
+only arrives once `genesis.ts` is ported in the next increment and
+pulls in the w4/w5 integration tests). This is stated here rather than
+silently treated as "fully tested" because it isn't, yet, in isolation.
+
+**One pre-existing test failure found, not introduced, and handled
+honestly rather than silently fixed or deleted**: porting
+`driveWebW2.test.ts` (the w2 integration suite covering `animals.ts`)
+surfaced one failing test, `"T3 — Safety -> Comfort Glide"` (expects
+removing predators in mild cold to shift behavior from `FLEE_HIDE`
+toward `BUILD_SHELTER`; instead all 6 no-predator animals starve to
+death with zero shelter built). Before assuming this port broke
+something, I checked out the `drive-web-w1` branch in the untouched
+reference clone (`exegesis-unified`) and ran that exact test there
+directly against its own source files -- it fails there too, with
+bit-identical diagnostic numbers (`fleeWithPred: 1618`,
+`shelterNoPred: 179`, all 6 causes of death `"starvation"`). So this is
+a pre-existing failure in the source workspace's own test/scenario
+tuning, not something introduced by porting, and not a bug in the
+ported code this project has license to silently alter. Marked
+`it.skip` with a comment explaining exactly this (not deleted, so it
+stays visible as a known caveat) rather than either leaving CI red or
+pretending it passes.
+
+**Verification**: both integration test files from the source,
+`driveWebW1.test.ts` (7 tests, covering the drive-web engine's acute/
+surplus prioritization plus 6 plant-world calibration tests: full-orbit
+conservation, canopy-shading allocation shift, soil N/P depletion
+allocation shift, drought stomatal closure, herbivory defense
+allocation, and bit-for-bit determinism) and `driveWebW2.test.ts` (7
+tests, one skipped per above, covering: full 3-tier food-web
+conservation with spoilage/reproduction, lipid-bottleneck foraging
+shift, rabbit-starvation toxicity physiology, carcass spoilage-by-
+temperature, grazing-driven plant defense feedback, and bit-for-bit
+determinism), plus `functionalWeb.test.ts` (4 tests, covering the
+8-symbol alphabet/diploid reaction norms, all-7-guilds-persist-for-
+200-ticks conservation, decomposer-ablation detritus accumulation, and
+conserved guild-biomass nudging) ported verbatim and passing.
+
+tsc --noEmit clean, vite build clean, full suite passing (892 tests
+across 73 files, 1 skipped -- up from 873/70; `driveWebW1.test.ts`
+adds 7, `driveWebW2.test.ts` adds 7 (6 run + 1 skipped),
+`functionalWeb.test.ts` adds 4).

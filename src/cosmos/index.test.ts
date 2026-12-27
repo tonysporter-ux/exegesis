@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  canopyLight,
   circularOrbitVelocity,
   createCircularOrbit,
   distanceBetween,
@@ -175,9 +176,39 @@ describe("insolationAt", () => {
     expect(a).toBeCloseTo(b, 9);
   });
 
-  it("ignores y entirely (no axial tilt / latitude modeling, documented as a deliberate simplification)", () => {
+  it("ignores y entirely when axialTiltRadians is omitted (exact prior behavior preserved)", () => {
     const a = insolationAt(10, 0, baseOptions);
     const b = insolationAt(10, 69, baseOptions);
     expect(a).toBeCloseTo(b, 9);
+  });
+
+  it("models seasonal latitude differences when axialTiltRadians is non-zero", () => {
+    const tilt = 0.41; // ~23.5 deg
+    const subSolar = subSolarLongitude(0, 100, 70);
+    const northSummerNorth = insolationAt(subSolar, 58, {
+      ...baseOptions,
+      axialTiltRadians: tilt,
+      orbitalPhaseRadians: Math.PI / 2,
+    });
+    const northSummerSouth = insolationAt(subSolar, 11, {
+      ...baseOptions,
+      axialTiltRadians: tilt,
+      orbitalPhaseRadians: Math.PI / 2,
+    });
+    const northWinterNorth = insolationAt(subSolar, 58, {
+      ...baseOptions,
+      axialTiltRadians: tilt,
+      orbitalPhaseRadians: (3 * Math.PI) / 2,
+    });
+    expect(northSummerNorth).toBeGreaterThan(northSummerSouth);
+    expect(northSummerNorth).toBeGreaterThan(northWinterNorth);
+  });
+});
+
+describe("canopyLight", () => {
+  it("attenuates sky irradiance exponentially with leaf area index", () => {
+    expect(canopyLight(1.0, 0)).toBeCloseTo(1.0, 9);
+    expect(canopyLight(1.0, 2.0, 0.5)).toBeCloseTo(Math.exp(-1.0), 9);
+    expect(canopyLight(0.8, 4.0)).toBeLessThan(canopyLight(0.8, 1.0));
   });
 });

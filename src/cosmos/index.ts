@@ -201,6 +201,30 @@ export interface InsolationOptions {
    * day/night split, the simplest honest starting point, not a claim
    * that real planets have none. */
   readonly nightFloor?: number;
+  /** Optional planetary axial tilt (obliquity) in radians. When omitted
+   * or 0, `insolationAt` preserves the exact latitude-independent
+   * day/night cosine falloff used by all existing biology tests. When
+   * non-zero, `y` is mapped to latitude [-pi/2, +pi/2] and solar
+   * declination `axialTiltRadians * sin(orbitalPhaseRadians)` produces
+   * genuine seasonal irradiance and day-length shifts across latitudes.
+   *
+   * PROVENANCE: this field, `orbitalPhaseRadians` below, the branch in
+   * `insolationAt` that uses them, and `canopyLight` were all ported
+   * verbatim from the same source workspace as `@ecology/driveWeb.ts`
+   * (see that file's header) -- `cosmos/index.ts` on
+   * `exegesis-unified`'s `drive-web-w1` branch -- because
+   * `@ecology/substrate.ts` (part of the `drive-web-w1` world-genesis
+   * chain being ported for the "pre-game world-history generator"
+   * integration plan, `docs/design/drive-web-world-integration-plan.md`)
+   * calls `insolationAt` with real axial tilt and orbital phase to get
+   * latitude-dependent seasons for its climate model. Backward
+   * compatible by construction: both new fields are optional and the
+   * `tilt === 0` branch below reproduces the prior behavior exactly. */
+  readonly axialTiltRadians?: number;
+  /** Orbital phase in radians (0 = vernal equinox, pi/2 = northern
+   * summer solstice, pi = autumnal equinox, 3*pi/2 = northern winter).
+   * Used only when `axialTiltRadians` is non-zero. Defaults to 0. */
+  readonly orbitalPhaseRadians?: number;
 }
 
 /** The sub-solar longitude (the point on the field's x-axis directly
@@ -221,21 +245,58 @@ export function subSolarLongitude(tick: number, rotationPeriodTicks: number, res
  * standard simplified insolation-vs-angle model, not a Earth-specific
  * assumption. Brightness scales with the real inverse-square of
  * `distanceToStar`, so this number genuinely depends on the N-body
- * orbit's current state, not just on rotation. Deliberately ignores
- * `y` (no axial tilt / latitude effect, no seasons beyond the orbital
- * distance term) -- a real simplification, not an oversight: axial
- * tilt is a separate, later refinement if a world's narrative design
- * ever needs actual seasons distinct from "currently closer to the
- * star."
+ * orbit's current state, not just on rotation.
+ *
+ * When `axialTiltRadians` is omitted or 0, `y` is ignored (exact
+ * historical behavior -- no axial tilt / latitude effect, no seasons
+ * beyond the orbital distance term). When `axialTiltRadians` is
+ * non-zero, `y` maps to planetary latitude in [-pi/2, +pi/2] and
+ * spherical solar zenith geometry produces seasonal day-length and
+ * flux gradients. See `InsolationOptions.axialTiltRadians`'s own
+ * docblock for provenance.
  */
-export function insolationAt(x: number, _y: number, options: InsolationOptions): number {
+export function insolationAt(x: number, y: number, options: InsolationOptions): number {
   const { resolution, rotationPeriodTicks, tick, distanceToStar, referenceDistance } = options;
   const nightFloor = options.nightFloor ?? 0;
   const subSolar = subSolarLongitude(tick, rotationPeriodTicks, resolution);
   let delta = Math.abs(x - subSolar);
   if (delta > resolution / 2) delta = resolution - delta; // toroidal (shortest-path) angular distance
   const angleRadians = (delta / resolution) * 2 * Math.PI;
-  const dayNightFactor = Math.max(0, Math.cos(angleRadians));
+
+  const tilt = options.axialTiltRadians ?? 0;
+  let dayNightFactor: number;
+  if (tilt === 0) {
+    dayNightFactor = Math.max(0, Math.cos(angleRadians));
+  } else {
+    // Map y in [0, resolution) to latitude [-pi/2, +pi/2] (north at high y).
+    const latFrac = resolution > 1 ? (y + 0.5) / resolution - 0.5 : 0;
+    const latitude = latFrac * Math.PI;
+    const orbitalPhase = options.orbitalPhaseRadians ?? 0;
+    const declination = tilt * Math.sin(orbitalPhase);
+    const cosZenith =
+      Math.sin(latitude) * Math.sin(declination) +
+      Math.cos(latitude) * Math.cos(declination) * Math.cos(angleRadians);
+    dayNightFactor = Math.max(0, cosZenith);
+  }
+
   const distanceFactor = (referenceDistance / distanceToStar) ** 2;
   return Math.max(nightFloor, dayNightFactor * distanceFactor);
+}
+
+/**
+ * Beer-Lambert canopy light attenuation. Returns irradiance reaching
+ * below an overhead canopy of leaf-area index `leafAreaIndex` with
+ * extinction coefficient `extinctionK` (default 0.55, standard
+ * spherical-leaf-angle approximation).
+ *
+ * PROVENANCE: ported verbatim from the same source as
+ * `axialTiltRadians` above -- needed by `@ecology/plants.ts` (part of
+ * the `drive-web-w1` world-genesis chain) to compute how much light
+ * reaches understory plants beneath taller ones.
+ */
+export function canopyLight(skyIrradiance: number, leafAreaIndex: number, extinctionK = 0.55): number {
+  const sky = Math.max(0, skyIrradiance);
+  const lai = Math.max(0, leafAreaIndex);
+  const k = Math.max(0, extinctionK);
+  return sky * Math.exp(-k * lai);
 }
