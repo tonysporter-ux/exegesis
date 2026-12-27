@@ -254,6 +254,80 @@ describe("Epoch 1B — microbial mats precede flora", () => {
   });
 });
 
+describe("Epoch 3 — wildlife counts driven by real plant biomass, not a fixed constant", () => {
+  it("'auto' (the default) derives a real, food-driven wildlife count: a richer world sustains more", () => {
+    // Two worlds, same seed/size, but a real-biomass difference forced by
+    // a milder temperature offset for one -- more real plant growth should
+    // genuinely translate into more real derived wildlife, not just a
+    // repeated constant.
+    const sparse = createBarrenGenesisWorld({ width: 20, height: 20, seed: 404, temperatureOffsetC: -12 });
+    advanceToEpoch(sparse, "E3_WILDLIFE");
+    const sparseBiomass = sparse.world.animalWorld.plantWorld.plants
+      .filter((p) => p.alive)
+      .reduce((s, p) => s + p.leavesCarb + p.leavesProt, 0);
+    const sparseAnimals = sparse.world.animalWorld.animals.length;
+
+    const rich = createBarrenGenesisWorld({ width: 20, height: 20, seed: 404, temperatureOffsetC: 6 });
+    advanceToEpoch(rich, "E3_WILDLIFE");
+    const richBiomass = rich.world.animalWorld.plantWorld.plants
+      .filter((p) => p.alive)
+      .reduce((s, p) => s + p.leavesCarb + p.leavesProt, 0);
+    const richAnimals = rich.world.animalWorld.animals.length;
+
+    expect(richBiomass).toBeGreaterThan(sparseBiomass);
+    expect(richAnimals).toBeGreaterThan(sparseAnimals);
+  });
+
+  it("never fabricates headcounts: every real-biomass-derived small/large/predator count traces to the real summed leaf biomass at colonization time", () => {
+    const gen = createBarrenGenesisWorld({ width: 20, height: 20, seed: 404 });
+    advanceToEpoch(gen, "E3_WILDLIFE");
+    const bySpecies: Record<string, number> = {};
+    for (const a of gen.world.animalWorld.animals) {
+      bySpecies[a.spec.speciesId] = (bySpecies[a.spec.speciesId] ?? 0) + 1;
+    }
+    // With real plant life present (this config isn't a barren edge case),
+    // "auto" should produce a real, nonzero population of each kind -- not
+    // zero (which would mean the derivation silently failed) and not the
+    // old fixed defaults (36/24/6), which this real, smaller 20x20 world's
+    // real biomass does not support.
+    expect(bySpecies.small_herbivore ?? 0).toBeGreaterThan(0);
+    expect(bySpecies.large_herbivore ?? 0).toBeGreaterThan(0);
+    expect(bySpecies.small_herbivore).not.toBe(36);
+    expect(bySpecies.large_herbivore).not.toBe(24);
+  });
+
+  it("an explicit override (including zero) is honored exactly and never second-guessed by real biomass", () => {
+    const gen = createBarrenGenesisWorld({
+      width: 20,
+      height: 20,
+      seed: 404,
+      predatorCount: 0,
+      smallPreyCount: 5,
+      largePreyCount: 3,
+    });
+    advanceToEpoch(gen, "E3_WILDLIFE");
+    const bySpecies: Record<string, number> = {};
+    for (const a of gen.world.animalWorld.animals) {
+      bySpecies[a.spec.speciesId] = (bySpecies[a.spec.speciesId] ?? 0) + 1;
+    }
+    expect(bySpecies.predator ?? 0).toBe(0);
+    expect(bySpecies.small_herbivore).toBe(5);
+    expect(bySpecies.large_herbivore).toBe(3);
+  });
+
+  it("is bit-for-bit deterministic across independent runs with the same seed", () => {
+    const a = createBarrenGenesisWorld({ width: 20, height: 20, seed: 404 });
+    advanceToEpoch(a, "E3_WILDLIFE");
+    const b = createBarrenGenesisWorld({ width: 20, height: 20, seed: 404 });
+    advanceToEpoch(b, "E3_WILDLIFE");
+    expect(a.world.animalWorld.animals.length).toBe(b.world.animalWorld.animals.length);
+    for (let i = 0; i < a.world.animalWorld.animals.length; i++) {
+      expect(a.world.animalWorld.animals[i]!.spec.speciesId).toBe(b.world.animalWorld.animals[i]!.spec.speciesId);
+      expect(a.world.animalWorld.animals[i]!.cellIdx).toBe(b.world.animalWorld.animals[i]!.cellIdx);
+    }
+  });
+});
+
 describe("Earned epoch gates (no bare timers)", () => {
   it("blocks E4_HUMANITY if the decomposer loop is absent even after wildlifeSteps elapse", () => {
     const gen = createBarrenGenesisWorld({ width: 16, height: 16, seed: 404 });

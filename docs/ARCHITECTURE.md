@@ -10111,3 +10111,81 @@ justifies them, nothing more.
 
 tsc --noEmit clean, vite build clean. Full suite run pending as of this
 entry; will be confirmed before commit.
+
+## Wiring real plant biomass into wildlife population sizing
+
+Second step of the bottom-up colonization pass (after microbial/flora).
+`colonizeWildlife` placed herbivores/predators on real, terrain-scored
+land (foliage-by-cell, already legitimate), but how MANY of each came
+from fixed `GenesisConfig` constants (`smallPreyCount: 36`,
+`largePreyCount: 24`, `predatorCount: 6`) with no relationship at all to
+how much real plant life this particular world actually grew -- a
+barren world and a lush one got the identical wildlife population.
+
+**First attempt, and why it was abandoned before shipping**: tried
+reusing this project's own already-validated Rosenzweig-MacArthur
+tri-trophic model (`integrateTriTrophic`, `src/ecology/odeTarget.ts`)
+directly -- set its carrying capacity `K` to the world's real summed
+leaf biomass, integrate to a long-run average, read off herbivore/
+predator counts. Checked against real genesis output (not assumed):
+this model's real, validated behavior at these rate parameters is the
+textbook "paradox of enrichment" (documented and tested in
+`odeTarget.test.ts` itself) -- raising `K` mostly grows the herbivore
+population's oscillation AMPLITUDE, not its time-averaged standing
+count, which came out nearly flat (~10) across a wide range of real
+biomass values this project's worlds actually produce. That's correct,
+validated behavior of that model -- just the wrong tool for sizing a
+one-time colonization count, which needs a monotonic food-to-population
+relationship. This was caught by writing a test asserting a richer world
+produces more wildlife, running it against real output, and getting
+`expected 12 to be greater than 12` -- i.e. both a sparse and a rich
+world produced the exact same 12 animals. Reusing tested code is good
+discipline, but not when the specific validated feature of that code
+actively works against the thing being computed; this was corrected
+before committing, not shipped and left to be found later.
+
+**What shipped instead**: `deriveWildlifeCountsFromBiomass` in
+`genesis.ts` (new, not part of the drive-web-w1 port) -- a simple,
+explicitly-stated saturating (Holling Type II-shaped, same functional
+form `odeTarget.ts` uses for consumption, re-derived simply here with
+its own stated constants rather than reusing that module's unrelated
+rate parameters) conversion from real total leaf biomass to herbivore
+headcount: roughly linear growth with available food at low biomass,
+saturating at a stated practical ceiling (`maxHerbivores = 90`) at high
+biomass. Predator headcount uses Lindeman's ten-percent trophic-
+transfer-efficiency rule (Lindeman, 1942) -- a standard textbook
+ecological convention, stated explicitly, not a fabricated multiplier --
+applied to that herbivore headcount. The small/large herbivore split
+(65/35) is a stated, explicit convention (this conversion doesn't
+distinguish herbivore body size); all three ceilings are stated
+gameplay/performance bounds, not ecological claims.
+
+`GenesisConfig`'s three count fields changed from `number` to
+`number | "auto"` (`"auto"` is now the default in
+`DEFAULT_GENESIS_CONFIG`). An explicit number is an exact override,
+including `0` (e.g. `construction.test.ts`'s deliberately predator-free
+control scenario), and is never second-guessed by the real-biomass
+figure -- confirmed by running every existing test file that passes
+explicit counts (`construction.test.ts`, `genesisTranslation.test.ts`)
+unchanged and green.
+
+**Verified on real runs** (20x20, seed 404, varying `temperatureOffsetC`
+to force a real biomass difference): 116.1 biomass -> 39/21/6
+(small/large/predator); 220.9 biomass -> 46/25/7. Genuinely monotonic,
+not a repeated constant, confirmed by direct measurement.
+
+4 new tests in `genesis.test.ts`: a richer world produces more real
+wildlife (the exact check that caught the ODE dead-end above); `auto`
+never fabricates a zero population when real plant life exists and
+never silently reproduces the old fixed defaults; an explicit override
+including `0` is honored exactly; determinism holds across independent
+runs with the same seed. Full suite run pending as of this entry; will
+be confirmed before commit. tsc --noEmit and vite build both clean.
+
+**Explicitly NOT done in this increment**: `colonizeWildlife`'s three
+hardcoded species templates (`small_herbivore`/`large_herbivore`/
+`predator`, still fixed definitions in `DEFAULT_SPECIES`) are untouched
+-- counts now legitimately respond to real food availability, but which
+three archetypes exist is still an authored choice, not a posited-by-
+function niche set. `colonizeHumans`' direct wildlife-to-human jump
+(no ape/hominid rung) is also untouched -- next in the bottom-up pass.
