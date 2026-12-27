@@ -745,11 +745,42 @@ export function colonizeHumans(gen: GenesisWorldState): number {
   // founders than survivors (or fewer) -- founders genuinely continue
   // real accumulated hominid body condition into human physiology,
   // rather than every band always starting from identical authored
-  // defaults regardless of how the previous epoch actually went. Fields
-  // with no real per-individual hominid analog (`obligateReproCost`,
-  // `initialSkill`, `initialToolMastery`, `comfortTempC` -- `AnimalEntity`
-  // tracks no mutable skill/tool state at all) are left exactly as
-  // authored in `config.profiles`; only the two fields with a genuine,
+  // defaults regardless of how the previous epoch actually went.
+  //
+  // `initialSkill` ALSO now has a real per-individual hominid analog:
+  // `AnimalEntity.actionCounts.HUNT_PREY` is a genuine lifetime count of
+  // hunting bouts, already computed by real stepAnimalWorld physics for
+  // every individual (no new simulated mechanic needed). A real 30-seed
+  // measurement of survivors' HUNT_PREY counts at the E3B->E4 transition
+  // found a heavily right-skewed real distribution: median 0 (most
+  // generalist-omnivore survivors forage/graze their whole life and
+  // never hunt at all) with a long tail up to 86 for individuals who
+  // genuinely settled into a hunting-heavy niche. Mapped onto
+  // `initialSkill` with the same saturating-conversion shape used
+  // elsewhere in this file (`deriveWildlifeCountsFromBiomass`,
+  // `deriveHominidCountFromBiomass`): `boost = (0.3 * huntCount) / (20 +
+  // huntCount)`, so a survivor who never hunted keeps the authored
+  // baseline (`initialSkill` stays whatever `config.profiles` says, i.e.
+  // 0.35 by default) and heavy hunters asymptotically approach, but
+  // never exceed, `baseline + 0.3` -- deliberately anchored so the
+  // asymptote (0.65) lands exactly on `omnivore_forager`'s own
+  // species-level innate `huntingSkill`, i.e. an experienced survivor's
+  // founder approaches but doesn't exceed their own species' adult
+  // hunting capability. `halfSaturation = 20` is a stated convention
+  // chosen from that same real distribution (mean 5.98; the bulk of
+  // nonzero counts cluster well below 20, so most real hunters land
+  // meaningfully below the asymptote, not pinned against it).
+  //
+  // `initialToolMastery` still has no real per-individual hominid
+  // analog -- `AnimalEntity` has no tool-use action at all (see
+  // `AnimalActionId`: foraging/grazing/hunting/fleeing/shelter-building/
+  // moving/reproducing/resting, nothing tool-related) -- so it stays
+  // exactly as authored in `config.profiles`. `obligateReproCost` and
+  // `comfortTempC` likewise stay authored: both are species/profile-
+  // level characteristics (a cost, a preference), not something that
+  // accrues through an individual's lifetime actions the way hunting
+  // experience or body condition do, and `AnimalEntity` has no field
+  // that would honestly ground either one. Only fields with a genuine,
   // measured hominid counterpart are overridden, and only when at least
   // one real survivor exists.
   //
@@ -784,7 +815,10 @@ export function colonizeHumans(gen: GenesisWorldState): number {
       const referenceLipid = survivor.spec.targetMass * survivor.spec.targetFatRatio;
       const lipidScale =
         referenceLipid > 0 ? Math.min(2.0, Math.max(0.3, survivor.bodyLipid / referenceLipid)) : 1.0;
-      founderProfile = { ...prof, dependents: survivor.dependents, initialLipidScale: lipidScale };
+      const huntCount = survivor.actionCounts.HUNT_PREY;
+      const huntExperienceBoost = (0.3 * huntCount) / (20 + huntCount);
+      const initialSkill = Math.min(1.4, (prof.initialSkill ?? 0.35) + huntExperienceBoost);
+      founderProfile = { ...prof, dependents: survivor.dependents, initialLipidScale: lipidScale, initialSkill };
     }
     spawned.push(spawnHumanoidInCell(world, founderProfile, ci, stagger));
   }

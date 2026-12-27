@@ -10528,3 +10528,53 @@ with the new, generally-smaller band size.
 
 Every test still green (932 passed, 2 pre-existing skips -- up from
 930 with the two new tests), `tsc`/build clean.
+
+**`initialSkill` now traces to a real per-individual hominid signal --
+`AnimalEntity`'s existing lifetime action histogram, not new simulated
+state**: the prior entry documented `obligateReproCost`/`initialSkill`/
+`initialToolMastery`/`comfortTempC` as all having "no real per-
+individual hominid analog" and staying authored. Re-examined `initialSkill`
+specifically: `AnimalEntity.actionCounts.HUNT_PREY` already exists --
+a genuine lifetime count of hunting bouts, incremented by real
+`stepAnimalWorld` physics for every individual -- and was simply never
+read by `colonizeHumans`. No new mutable state was needed.
+
+A real 30-seed measurement of survivors' `HUNT_PREY` counts at the
+E3B->E4 transition found a heavily right-skewed distribution: n=86
+survivors, median 0 (most generalist-omnivore survivors forage/graze
+their whole life and never hunt at all), mean 5.98, tail up to 86 for
+individuals who genuinely settled into a hunting-heavy niche.
+
+Mapped onto `initialSkill` with the same saturating-conversion shape
+used elsewhere in this file: `boost = (0.3 * huntCount) / (20 +
+huntCount)`, added to whatever `config.profiles` already authors (0.35
+by default). A survivor who never hunted keeps the authored baseline
+exactly; heavy hunters asymptotically approach, but never exceed,
+`baseline + 0.3` -- deliberately anchored so that asymptote (0.65)
+lands exactly on `omnivore_forager`'s own species-level innate
+`huntingSkill` constant: an experienced survivor's founder approaches
+but doesn't exceed their own species' adult hunting capability, a
+real, stated anchor rather than an arbitrary cap. `halfSaturation = 20`
+is a stated convention chosen from the measured distribution (mean
+5.98, most nonzero counts well below 20).
+
+`initialToolMastery` still has no real per-individual hominid analog --
+confirmed by checking `AnimalActionId` directly: no tool-use action
+exists at all (foraging/grazing/hunting/fleeing/shelter-building/
+moving/reproducing/resting, nothing tool-related) -- so it stays
+authored. `obligateReproCost` and `comfortTempC` also stay authored:
+both are species/profile-level characteristics, not something that
+accrues through an individual's actions the way hunting experience or
+body condition do, and no `AnimalEntity` field would honestly ground
+either.
+
+New test added verifying the exact formula against a real,
+found-by-search scenario (seed 27, `{width:20,height:20,hominidCount:6}`)
+whose survivors have a genuinely varied, nonzero spread of real hunting
+counts at the transition (the test asserts this spread is real before
+checking the derivation, so it can't pass vacuously on an all-zero
+case). The existing no-survivors fallback test was extended to also
+check `huntingSkill` stays exactly at the authored default.
+
+Every test green (933 passed, 2 pre-existing skips -- up from 932 with
+the new test), `tsc`/build clean.

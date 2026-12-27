@@ -445,6 +445,39 @@ describe("Epoch 4 — founding band genuinely continues real surviving hominids,
     }
   });
 
+  it("founders' initialSkill traces to a real survivor's own lifetime HUNT_PREY count, not just an authored default", () => {
+    // seed=27 on {width:20,height:20,hominidCount:6} is a real, found-by-
+    // search scenario whose survivors have a varied, nonzero spread of
+    // real hunting-bout counts at the exact transition moment (not
+    // forced to be nonzero via any override on the count itself).
+    const gen = createBarrenGenesisWorld({ width: 20, height: 20, seed: 27, hominidCount: 6 });
+    let survivorsAtTransition: typeof gen.world.animalWorld.animals = [];
+    while (gen.epoch !== "E4_HUMANITY") {
+      const wasE3B = gen.epoch === "E3B_HOMINID";
+      stepGenesis(gen, 1, true);
+      if (wasE3B && (gen.epoch as string) === "E4_HUMANITY") {
+        survivorsAtTransition = gen.world.animalWorld.animals.filter(
+          (a) => a.alive && a.spec.speciesId === "omnivore_forager",
+        );
+      }
+    }
+    // Confirms this scenario actually exercises a real, varied spread of
+    // hunting experience -- not a degenerate all-zero case that would
+    // make this test pass vacuously regardless of the real formula.
+    const huntCounts = survivorsAtTransition.map((s) => s.actionCounts.HUNT_PREY);
+    expect(huntCounts.some((h) => h > 0)).toBe(true);
+    expect(new Set(huntCounts).size).toBeGreaterThan(1);
+
+    for (let i = 0; i < gen.world.npcs.length; i++) {
+      const founder = gen.world.npcs[i]!;
+      const survivor = survivorsAtTransition[i % survivorsAtTransition.length]!;
+      const prof = gen.config.profiles[i % gen.config.profiles.length]!;
+      const expectedBoost = (0.3 * survivor.actionCounts.HUNT_PREY) / (20 + survivor.actionCounts.HUNT_PREY);
+      const expectedSkill = Math.min(1.4, (prof.initialSkill ?? 0.35) + expectedBoost);
+      expect(founder.huntingSkill).toBeCloseTo(expectedSkill, 9);
+    }
+  });
+
   it("falls back exactly to the authored profile defaults when the hominid rung left no real survivors", () => {
     const gen = createBarrenGenesisWorld({ width: 20, height: 20, seed: 404, hominidCount: 0 });
     advanceToEpoch(gen, "E3B_HOMINID");
@@ -456,6 +489,7 @@ describe("Epoch 4 — founding band genuinely continues real surviving hominids,
       const prof = gen.config.profiles[i]!;
       expect(founder.dependents).toBe(prof.dependents ?? 0);
       expect(founder.lipidPool).toBeCloseTo(0.22 * (prof.initialLipidScale ?? 1.0), 9);
+      expect(founder.huntingSkill).toBe(prof.initialSkill ?? 0.35);
     }
   });
 
