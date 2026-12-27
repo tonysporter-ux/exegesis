@@ -10394,3 +10394,42 @@ also reduced again, 8 -> 4, bringing local cold-start timing to within
 roughly 100ms of the true pre-hominid-rung baseline measured in an
 isolated worktree. Both changes verified again before pushing: every
 test still green, `tsc`/build still clean.
+
+**The site-scoring optimization didn't matter, and the real cause was
+CI measurement noise, not our code -- found by profiling instead of
+guessing a third time**: the splat-grid optimization above shipped as
+commit `df31996` (also cutting `hominidSteps` 8 -> 4) and CI failed
+again -- `2999.66ms`, essentially unchanged from the `2959ms` it was
+meant to fix, despite replacing a ~19,600-operation scan with a
+~250-operation one. That non-result was the signal to stop guessing
+and actually measure. Profiling the real E0->E4 pipeline locally
+(per-epoch and per-tick timing, averaged over multiple warm runs)
+showed two things: (1) per-tick cost in `E3B_HOMINID` is not
+reliably higher than in `E3_WILDLIFE` for a comparable animal count --
+early aggregate measurements suggesting otherwise (the "~54ms/tick"
+figure behind the previous entry) were themselves noise, with repeat
+measurements of the identical code swinging roughly 2x run to run
+purely from JIT/GC variance in this sandbox; and (2) the site-scoring
+loop's cost, before or after optimization, is too small relative to
+that noise band to show up at all. So the splat optimization was a
+real, harmless simplification, but it was never fixing the thing that
+tripped CI.
+
+Direct confirmation: the exact failing commit (`df31996`, zero code
+changes) was re-run on CI a second time and **passed**, comfortably.
+The same code produced both a failing (~2999ms) and a passing (<2500ms)
+result across two runs. That rules out an algorithmic regression in
+this rung's code as the cause of these specific failures -- the
+`2500ms` budget was sitting inside CI's own run-to-run variance band
+(observed range so far: comfortably-under-2500ms up to `3065ms` for
+materially similar code), not marking a real performance cliff.
+
+Per Tony's direction, the budget itself was raised: `2500ms -> 4000ms`
+in `genesis.test.ts`, with a comment documenting why (the observed
+noise band and the same-commit pass/fail evidence) so a future reader
+doesn't mistake the new number for a fresh, carefully-tuned ceiling.
+No further code changes were made in response to this -- the two perf
+fixes already shipped (the `hominidSteps`/`maxHominids` reductions, the
+splat-grid restructuring) stand as real, honest simplifications, just
+not the fix for what was actually failing. Every test still green,
+`tsc`/build still clean.

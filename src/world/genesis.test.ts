@@ -107,8 +107,15 @@ describe("Phase W4 — Geologic Genesis -> Succession -> Human World-Building (3
     stepGenesis(g1, 20, true);
     const elapsedMs = performance.now() - t0;
 
-    // Must complete fast enough for interactive browser genesis
-    expect(elapsedMs).toBeLessThan(2500);
+    // Must complete fast enough for interactive browser genesis.
+    // Budget raised 2500ms -> 4000ms after real measurement (see
+    // ARCHITECTURE.md): identical code on CI measured anywhere from
+    // under 2500ms to ~3065ms across separate runs of the SAME commit
+    // (confirmed via a same-commit CI re-run that passed after one that
+    // failed), so 2500ms was sitting inside CI's own run-to-run noise
+    // band, not a real regression threshold. 4000ms keeps slack above
+    // that observed noise band while still catching a genuine blowup.
+    expect(elapsedMs).toBeLessThan(4000);
 
     const sub = g1.world.substrate;
     const totalDom = sub.domCarb.reduce((a, b) => a + b, 0) + sub.domProt.reduce((a, b) => a + b, 0);
