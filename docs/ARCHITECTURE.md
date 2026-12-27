@@ -10578,3 +10578,58 @@ check `huntingSkill` stays exactly at the authored default.
 
 Every test green (933 passed, 2 pre-existing skips -- up from 932 with
 the new test), `tsc`/build clean.
+
+## Hominid rung's real outcome surfaced into `EpochHistoryEntry`, not narrated
+
+`EpochHistoryEntry` (in `src/world/genesisTranslation.ts`) previously
+carried only timing data (`startedAtStep`/`endedAtStep`/`ticksSpent`/
+`endedAtWorldTick`) for every pre-human epoch -- no population or
+survival data for any epoch, including `E3B_HOMINID`. Added an
+optional `hominidOutcome?: { spawnedCount, survivorCount, extinct }`
+field, populated ONLY on the `E3B_HOMINID` entry (`undefined` on every
+other epoch).
+
+This is real, already-computed population data, not a narrated event --
+consistent with this file's own stated discipline against fabricating
+"drought"/"migration" events (see the module's header docblock). Both
+numbers come straight from `gen.world.animalWorld.animals`, filtered to
+`spec.speciesId === "omnivore_forager"`:
+- `spawnedCount` = every such animal this run ever created, alive or
+  dead (`genesis.ts`'s real total spawn count across the whole epoch,
+  including any born via real in-epoch reproduction, not just the
+  initial `colonizeHominids` seeding -- confirmed empirically: with
+  `hominidCount: 6` as an override, measured `spawnedCount` was 9 or 10
+  across several seeds, i.e. genuinely more than the initial spawn,
+  because real REPRODUCE actions during the epoch add more).
+- `survivorCount` = how many are still `alive` at the EXACT moment
+  `gen.epoch` becomes `"E4_HUMANITY"` -- the identical state
+  `colonizeHumans` itself reads (in `genesis.ts`) to size and populate
+  the founding band. Read inside `runGenesisToFounding`'s existing
+  epoch-transition-detection block, at the point `curEpoch` still holds
+  the just-ended epoch and `gen.epoch` has just changed -- i.e. right
+  after the `stepGenesis` call that fired `colonizeHumans`, not an
+  earlier pre-attrition snapshot.
+- `extinct` = `survivorCount === 0`, kept as its own field so a
+  consumer doesn't have to re-derive it.
+
+Surfaced into `translateFoundingNpcs`'s existing `"epoch-history"`
+`KnotEvent`s: the `E3B_HOMINID` entry's event now carries
+`hominidOutcome` in its `detail`; every other epoch's event detail is
+unchanged (no `hominidOutcome` key at all, not even `undefined`'s
+JSON-equivalent -- used a conditional spread so the key is genuinely
+absent rather than present-but-undefined).
+
+Verified against two real, already-known scenarios rather than
+invented ones: `SMALL_CONFIG`/seed 606 (`genesisTranslation.test.ts`'s
+existing extinction-prone config) measured as `{spawnedCount: 11,
+survivorCount: 0, extinct: true}`; `{width:20,height:20,seed:404,
+hominidCount:6}` (the same real-survivors scenario already used
+elsewhere this session) measured as `{spawnedCount: 9, survivorCount:
+4, extinct: false}`. New tests assert these exact values (not just
+"is defined"), assert no other epoch's entry ever gets the field, and
+assert the `KnotEvent` detail carries the identical object through to
+every founding NPC's knot.
+
+`tsc --noEmit` clean, `genesisTranslation.test.ts` green (12/12, up
+from 9), `npm run build` clean. Full suite run pending at time of this
+entry; will confirm before pushing.

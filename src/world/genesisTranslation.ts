@@ -65,6 +65,10 @@
  *        world-tick the band arrived (the E3B_HOMINID -> E4_HUMANITY
  *        transition), recording the real chosen `foundingCell` and real
  *        band size/bandmates `colonizeHumans` actually used.
+ *    The `E3B_HOMINID` epoch-history event additionally carries a real
+ *    `hominidOutcome` (spawned/survivor counts, extinction) in its
+ *    `detail` -- see `EpochHistoryEntry`'s own doc comment. Numeric
+ *    population data `genesis.ts` already computes, not a narrated event.
  *    Deliberately NOT attempted: narrated "drought" or "migration"
  *    events. `genesis.ts` does not model either as a discrete, named
  *    phenomenon it tracks anywhere (there is no drought detector, and no
@@ -125,13 +129,31 @@ import type { Site, SiteGraph } from "./sites";
  * -- so `endedAtStep` and `endedAtWorldTick` permanently differ by a fixed
  * offset (the total `E0`+`E1` step count) from `E1B_MICROBIAL` onward. Use
  * `ticksSpent` for "how long did this take"; use `endedAtWorldTick` for
- * "when did this happen, on the clock real gameplay events share." */
+ * "when did this happen, on the clock real gameplay events share."
+ *
+ * `hominidOutcome` is present ONLY on the `E3B_HOMINID` entry (`undefined`
+ * on every other epoch) and is real, already-computed population data, not
+ * a narrated event -- consistent with this file's own stated discipline
+ * (see header: no invented "drought"/"migration" events). `spawnedCount`
+ * is every `omnivore_forager` this run ever created (alive or dead, i.e.
+ * `genesis.ts`'s own real spawn count from `colonizeHominids`);
+ * `survivorCount` is how many were still alive at the EXACT E3B->E4
+ * transition moment -- the same state `colonizeHumans` itself reads to
+ * size and populate the founding band (see that function's own comments
+ * in `genesis.ts`) -- not an earlier, pre-attrition snapshot. `extinct` is
+ * just `survivorCount === 0`, kept as its own field so a consumer doesn't
+ * have to re-derive it. */
 export interface EpochHistoryEntry {
   readonly epoch: GenesisEpoch;
   readonly startedAtStep: number;
   readonly endedAtStep: number;
   readonly ticksSpent: number;
   readonly endedAtWorldTick: number;
+  readonly hominidOutcome?: {
+    readonly spawnedCount: number;
+    readonly survivorCount: number;
+    readonly extinct: boolean;
+  };
 }
 
 /**
@@ -158,12 +180,27 @@ export function runGenesisToFounding(
     stepGenesis(gen, 1, true);
     stepCount += 1;
     if (gen.epoch !== curEpoch) {
+      // Read at this EXACT moment, before curEpoch is reassigned below:
+      // gen.epoch has just become the new epoch (the stepGenesis call
+      // above just fired colonizeHumans, if curEpoch was E3B_HOMINID),
+      // so the animal population here is precisely the state that
+      // function itself read to size and populate the founding band --
+      // not an earlier, pre-attrition snapshot.
+      const hominidOutcome =
+        curEpoch === "E3B_HOMINID"
+          ? (() => {
+              const foragers = gen.world.animalWorld.animals.filter((a) => a.spec.speciesId === "omnivore_forager");
+              const survivorCount = foragers.filter((a) => a.alive).length;
+              return { spawnedCount: foragers.length, survivorCount, extinct: survivorCount === 0 };
+            })()
+          : undefined;
       epochHistory.push({
         epoch: curEpoch,
         startedAtStep: curEpochStartStep,
         endedAtStep: stepCount,
         ticksSpent: stepCount - curEpochStartStep,
         endedAtWorldTick: gen.world.substrate.tick,
+        ...(hominidOutcome ? { hominidOutcome } : {}),
       });
       curEpoch = gen.epoch;
       curEpochStartStep = stepCount;
@@ -292,7 +329,11 @@ export function translateFoundingNpcs(
     at: e.endedAtWorldTick,
     kind: "epoch-history",
     participants: [],
-    detail: { epoch: e.epoch, ticksSpent: e.ticksSpent },
+    detail: {
+      epoch: e.epoch,
+      ticksSpent: e.ticksSpent,
+      ...(e.hominidOutcome ? { hominidOutcome: e.hominidOutcome } : {}),
+    },
   }));
 
   return gen.world.npcs.map((h) => {

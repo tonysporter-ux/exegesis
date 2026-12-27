@@ -66,6 +66,25 @@ describe("runGenesisToFounding — real observed epoch history", () => {
       b.gen.world.npcs.map((h) => ({ cell: h.cellIdx, action: h.lastAction })),
     );
   });
+
+  it("E3B_HOMINID's entry carries a real, already-computed extinction outcome (SMALL_CONFIG/seed 606 is a known extinction scenario) -- and no other epoch gets this field", () => {
+    const { epochHistory } = runGenesisToFounding(SMALL_CONFIG, 15);
+    const e3b = epochHistory.find((e) => e.epoch === "E3B_HOMINID")!;
+    expect(e3b.hominidOutcome).toEqual({ spawnedCount: 11, survivorCount: 0, extinct: true });
+    for (const e of epochHistory) {
+      if (e.epoch !== "E3B_HOMINID") expect(e.hominidOutcome).toBeUndefined();
+    }
+  });
+
+  it("E3B_HOMINID's entry reports a real, nonzero survivor count when the hominid rung actually leaves survivors", () => {
+    const { epochHistory } = runGenesisToFounding({ width: 20, height: 20, seed: 404, hominidCount: 6 }, 15);
+    const e3b = epochHistory.find((e) => e.epoch === "E3B_HOMINID")!;
+    // Exact numbers independently confirmed for this seed/config in
+    // genesis.test.ts's own Epoch 3B/4 tests -- spawnedCount can exceed
+    // the hominidCount:6 override because real in-epoch reproduction adds
+    // more individuals beyond the initial colonization.
+    expect(e3b.hominidOutcome).toEqual({ spawnedCount: 9, survivorCount: 4, extinct: false });
+  });
 });
 
 describe("translateGenesisToSiteGraph — real terrain adjacency", () => {
@@ -158,6 +177,24 @@ describe("translateFoundingNpcs — real Knot history, nothing fabricated", () =
     expect(npcsA.map((n) => n.id)).toEqual(npcsB.map((n) => n.id));
     expect(npcsA.map((n) => n.knot.events.length)).toEqual(npcsB.map((n) => n.knot.events.length));
     expect(npcsA.map((n) => n.knot.events)).toEqual(npcsB.map((n) => n.knot.events));
+  });
+
+  it("carries the real hominidOutcome into the E3B_HOMINID epoch-history event's detail, and no other epoch's", () => {
+    const { gen, epochHistory } = runGenesisToFounding(SMALL_CONFIG, 15);
+    const e3b = epochHistory.find((e) => e.epoch === "E3B_HOMINID")!;
+    expect(e3b.hominidOutcome).toBeDefined();
+    const npcs = translateFoundingNpcs(gen, epochHistory);
+    for (const npc of npcs) {
+      for (const ev of npc.knot.events) {
+        if (ev.kind !== "epoch-history") continue;
+        const detail = ev.detail as { epoch: string; hominidOutcome?: unknown };
+        if (detail.epoch === "E3B_HOMINID") {
+          expect(detail.hominidOutcome).toEqual(e3b.hominidOutcome);
+        } else {
+          expect(detail.hominidOutcome).toBeUndefined();
+        }
+      }
+    }
   });
 });
 
