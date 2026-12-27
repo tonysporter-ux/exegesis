@@ -10479,3 +10479,52 @@ Net change: `hominidSteps: 4 -> 16`. `maxHominids`/`halfSaturation`
 left at `10`/`50`. Every test still green (including the 25-seed sweep
 script, which was a throwaway measurement tool, not committed), `tsc`/
 build clean.
+
+**Founding band size derived from real hominid survivors, not fixed at
+`config.profiles.length`**: `colonizeHumans` previously spawned exactly
+`config.profiles.length` founders (8 on the default config) regardless
+of how the Epoch 3B hominid rung actually went -- the earlier increment
+made founders' individual TRAITS (dependents, lipid reserves) trace to
+real survivors, but band SIZE itself was never influenced by the real
+outcome at all.
+
+Changed to: `bandSize = survivors.length > 0 ? Math.max(2, survivors.length)
+: config.profiles.length`. The floor of 2 is a stated convention, not a
+derived ecological fact -- this project's humanoid design requires two
+sexes for reproduction, so a band of exactly one founder is degenerate
+regardless of what the hominid rung produced. No explicit ceiling: both
+`config.profiles` (the authored-template palette) and `terraceCells`
+are already cycled with modulo, so a band larger than either is handled
+correctly, and the real ceiling in practice comes from
+`deriveHominidCountFromBiomass`'s own `maxHominids`. Extinction
+(`survivors.length === 0`, whether from real ecological collapse or an
+explicit `hominidCount: 0`) falls back exactly to the prior behavior
+(`config.profiles.length` founders, all authored defaults) -- unchanged.
+
+Measured real impact before shipping: on the default 30x30 config,
+seed 404 (used by the W4 perf/determinism test) now produces exactly 2
+founders, down from the previous fixed 8 -- the real hominid rung for
+this seed leaves only 2 survivors by the E3B->E4 transition. A 40-seed
+sweep on the default config found survivor counts ranging 0-6 (mean
+3.0), with 17.5% of seeds landing on exactly 1 survivor (exercising the
+floor) and 2.5% going fully extinct (exercising the fallback) -- i.e.
+both new code paths are real, not theoretical edge cases.
+
+Two new tests added (`genesis.test.ts`, Epoch 4 describe block): band
+size exactly equals the real survivor count measured at the precise
+transition moment (not an earlier snapshot) for a `hominidCount: 6`
+scenario; and a real, found-by-seed-search (not forced via an explicit
+override) case producing exactly 1 survivor confirms the floor gives
+exactly 2 founders. The W4 test's previous `toBe(8)` assertion was
+replaced with `toBeGreaterThanOrEqual(2)` (the floor the code
+guarantees), since the real founder count for that seed is no longer a
+fixed authored number worth hardcoding -- the real derivation is what
+the two new tests check directly.
+
+One existing test ("founders' dependents and lipid reserves trace to a
+survivor...") already loops over `gen.world.npcs.length` dynamically
+rather than a hardcoded count, so it needed no changes and still passes
+with the new, generally-smaller band size.
+
+Every test still green (932 passed, 2 pre-existing skips -- up from
+930 with the two new tests), `tsc`/build clean.

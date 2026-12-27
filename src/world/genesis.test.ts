@@ -122,7 +122,15 @@ describe("Phase W4 — Geologic Genesis -> Succession -> Human World-Building (3
     expect(totalDom).toBeGreaterThan(1.0); // Pioneer flora built real organic topsoil from 0!
     expect(g1.world.animalWorld.plantWorld.plants.filter((p) => p.alive).length).toBeGreaterThan(100);
     expect(g1.world.animalWorld.animals.filter((a) => a.alive).length).toBeGreaterThan(20);
-    expect(g1.world.npcs.filter((h) => h.alive).length).toBe(8);
+    // Founding band size is no longer a fixed 8 (= config.profiles.length):
+    // it now derives from the real hominid survivor count at the E3B->E4
+    // transition (see colonizeHumans), floored at 2 so a single real
+    // survivor still founds a minimally viable two-person band. The real
+    // derivation (band size == survivor count, with that floor, and
+    // exact fallback to profiles.length on extinction) is covered
+    // directly by the "Epoch 4 — founding band genuinely continues real
+    // surviving hominids" tests below; this just asserts the floor holds.
+    expect(g1.world.npcs.filter((h) => h.alive).length).toBeGreaterThanOrEqual(2);
 
     // Founding cell must be habitable land (not deep submerged lake)
     expect(sub.h2oSoil[g1.foundingCell]!).toBeLessThan(15.0);
@@ -449,6 +457,47 @@ describe("Epoch 4 — founding band genuinely continues real surviving hominids,
       expect(founder.dependents).toBe(prof.dependents ?? 0);
       expect(founder.lipidPool).toBeCloseTo(0.22 * (prof.initialLipidScale ?? 1.0), 9);
     }
+  });
+
+  it("founding band SIZE is the real hominid survivor count at the E3B->E4 transition, not a fixed authored number", () => {
+    // Step manually (rather than advanceToEpoch twice) to snapshot the
+    // real survivor count at the EXACT transition moment -- the same
+    // state colonizeHumans itself reads -- rather than at E3B entry,
+    // which would be a pre-attrition count and not what band size
+    // actually derives from.
+    const gen = createBarrenGenesisWorld({ width: 20, height: 20, seed: 404, hominidCount: 6 });
+    let survivorsAtTransition = -1;
+    while (gen.epoch !== "E4_HUMANITY") {
+      const wasE3B = gen.epoch === "E3B_HOMINID";
+      stepGenesis(gen, 1, true);
+      if (wasE3B && (gen.epoch as string) === "E4_HUMANITY") {
+        survivorsAtTransition = gen.world.animalWorld.animals.filter(
+          (a) => a.alive && a.spec.speciesId === "omnivore_forager",
+        ).length;
+      }
+    }
+    expect(survivorsAtTransition).toBeGreaterThan(0); // this scenario is known to leave real survivors
+    expect(gen.world.npcs.length).toBe(Math.max(2, survivorsAtTransition));
+  });
+
+  it("a single real survivor still founds a minimally viable two-person band (stated floor, not an ecological claim)", () => {
+    // seed=1 on the default 30x30 config is a real, directly observed
+    // case of the hominid rung leaving exactly one survivor by E4 --
+    // found by scanning seeds, not chosen to force the outcome via an
+    // explicit hominidCount override.
+    const gen = createBarrenGenesisWorld({ width: 30, height: 30, seed: 1 });
+    let survivorsAtTransition = -1;
+    while (gen.epoch !== "E4_HUMANITY") {
+      const wasE3B = gen.epoch === "E3B_HOMINID";
+      stepGenesis(gen, 1, true);
+      if (wasE3B && (gen.epoch as string) === "E4_HUMANITY") {
+        survivorsAtTransition = gen.world.animalWorld.animals.filter(
+          (a) => a.alive && a.spec.speciesId === "omnivore_forager",
+        ).length;
+      }
+    }
+    expect(survivorsAtTransition).toBe(1);
+    expect(gen.world.npcs.length).toBe(2);
   });
 
   it("is bit-for-bit deterministic across independent runs with the same seed", () => {

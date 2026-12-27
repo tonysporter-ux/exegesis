@@ -752,11 +752,32 @@ export function colonizeHumans(gen: GenesisWorldState): number {
   // authored in `config.profiles`; only the two fields with a genuine,
   // measured hominid counterpart are overridden, and only when at least
   // one real survivor exists.
+  //
+  // NEW: band SIZE is now also real where real survivors exist, rather
+  // than always exactly `config.profiles.length` regardless of how the
+  // hominid rung actually went. A real 40-seed measurement on the
+  // default 30x30 config found survivor counts ranging 0-6 (mean 3.0,
+  // 17.5% of seeds landing on exactly 1 survivor, one seed fully extinct)
+  // -- i.e. the previous fixed-8 band size was never influenced by this
+  // epoch's real outcome at all. `Math.max(2, survivors.length)` is a
+  // stated convention floor, not a derived ecological fact: a band of
+  // exactly one founder can't reproduce under this project's two-sex
+  // design, so one real survivor still founds a minimally viable
+  // two-person band (the second slot cycles back to the same survivor's
+  // own state via the `% survivors.length` below). No explicit ceiling
+  // is applied -- `config.profiles` (the authored-template palette,
+  // 8 entries) and `terraceCells` are both cycled with modulo below, so
+  // a band larger than either is handled correctly, and the real ceiling
+  // in practice comes from `deriveHominidCountFromBiomass`'s own
+  // `maxHominids`. When no real survivors exist (hominid rung extinct,
+  // or `hominidCount: 0`), band size falls back exactly to
+  // `config.profiles.length`, unchanged from before.
+  const bandSize = survivors.length > 0 ? Math.max(2, survivors.length) : config.profiles.length;
   const spawned = [];
-  for (let i = 0; i < config.profiles.length; i++) {
-    const prof = config.profiles[i]!;
+  for (let i = 0; i < bandSize; i++) {
+    const prof = config.profiles[i % config.profiles.length]!;
     const ci = terraceCells[i % terraceCells.length]!;
-    const stagger = i / Math.max(1, config.profiles.length);
+    const stagger = i / Math.max(1, bandSize);
     let founderProfile = prof;
     if (survivors.length > 0) {
       const survivor = survivors[i % survivors.length]!;
