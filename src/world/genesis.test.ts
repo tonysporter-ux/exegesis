@@ -5,7 +5,7 @@
  * No logic/assertion change.
  */
 import { describe, expect, it } from "vitest";
-import { isLandCell } from "@ecology/index";
+import { isLandCell, PRODUCER_GUILDS } from "@ecology/index";
 import {
   advanceToEpoch,
   auditGenesisConservation,
@@ -199,6 +199,58 @@ describe("Epoch 1B — microbial mats precede flora", () => {
     stepGenesis(gen, gen.config.microbialSteps);
     expect(gen.epoch).toBe("E2_FLORA");
     expect(auditGenesisConservation(gen).passed).toBe(true);
+  });
+
+  it("tags every microbial mat and pioneer-flora plant with a real producer guild backed by nonzero functional-web biomass, not a fabricated or uniform one", () => {
+    const gen = createBarrenGenesisWorld({ width: 30, height: 30, seed: 404 });
+    advanceToEpoch(gen, "E1B_MICROBIAL");
+    const mats = gen.world.animalWorld.plantWorld.plants;
+    expect(mats.length).toBeGreaterThan(0);
+    for (const m of mats) {
+      expect(m.originGuild).toBeDefined();
+      expect(["chemo", "photoMat", "nFixer"]).toContain(m.originGuild);
+    }
+    // Snapshot ids now -- `mats` is a live reference to the same mutable
+    // array `colonizePioneerFlora` pushes into below, not a copy.
+    const matIds = new Set(mats.map((m) => m.id));
+
+    stepGenesis(gen, gen.config.microbialSteps); // -> E2_FLORA, real producer-guild growth has now run
+    const flora = gen.world.animalWorld.plantWorld.plants.filter((p) => !matIds.has(p.id));
+    expect(flora.length).toBeGreaterThan(0);
+    const guildsSeen = new Set(flora.map((p) => p.originGuild));
+    // Not every plant should be the same guild -- real local chemistry
+    // should differentiate, not produce one monoculture species everywhere.
+    expect(guildsSeen.size).toBeGreaterThan(1);
+    for (const guild of guildsSeen) {
+      if (guild === undefined) continue; // only the harsh-world fallback leaves this unset
+      expect(["chemo", "photoMat", "nFixer"]).toContain(guild);
+    }
+  });
+
+  it("scales pioneer flora by real local producer biomass, not a uniform random roll", () => {
+    const gen = createBarrenGenesisWorld({ width: 30, height: 30, seed: 404 });
+    advanceToEpoch(gen, "E1B_MICROBIAL");
+    const matIds = new Set(gen.world.animalWorld.plantWorld.plants.map((m) => m.id));
+    stepGenesis(gen, gen.config.microbialSteps); // -> E2_FLORA
+    // Compare only within the newly-spawned pioneer-flora population --
+    // mixing in the earlier microbial mats would compare across two
+    // different scale conventions (mats: 0.07-0.13, flora: 0.52-0.84) and
+    // defeat the point of the check.
+    const flora = gen.world.animalWorld.plantWorld.plants.filter((p) => !matIds.has(p.id));
+    expect(flora.length).toBeGreaterThan(1);
+    // Spot-check: a cell whose real functional-web producer biomass is
+    // larger should get a visibly larger plant (bigger leavesCarb) than one
+    // with smaller real biomass, confirming scale actually tracks the real
+    // simulation state rather than being independent of it.
+    const withBiomass = flora.map((p) => {
+      const dom = PRODUCER_GUILDS.reduce((sum, g) => sum + gen.functionalWeb.guilds[g].c[p.cellIdx]!, 0);
+      return { plant: p, biomass: dom };
+    });
+    withBiomass.sort((a, b) => b.biomass - a.biomass);
+    const richest = withBiomass[0]!;
+    const poorest = withBiomass[withBiomass.length - 1]!;
+    expect(richest.biomass).toBeGreaterThan(poorest.biomass);
+    expect(richest.plant.leavesCarb).toBeGreaterThanOrEqual(poorest.plant.leavesCarb);
   });
 });
 

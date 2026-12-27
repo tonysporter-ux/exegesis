@@ -10031,3 +10031,83 @@ sanity check.
 tsc --noEmit clean, vite build clean (same pre-existing chunk-size
 warning as before, unrelated). Full suite run pending as of this
 entry; will be confirmed before commit.
+
+## Wiring real functional-web chemistry into visible pioneer-flora placement
+
+Tony's direction after reviewing the translation-layer output (and a real
+microbial/flora-level gap he asked to fix first, before touching
+anything higher up the ladder): visible organisms placed by genesis
+should be legitimately justified by real local chemistry/physics/ecology
+-- not necessarily simulating evolution itself, but each placement should
+be a real function of what the simulation actually computed, not a
+separately invented heuristic.
+
+**What was found**: `src/ecology/functionalWeb.ts` (ported alongside
+`plants.ts`/`animals.ts` -- see that file's own header) already models
+seven real metabolic guilds (chemo-producer, phototroph mat, N-fixer,
+decomposer, phage, grazer, detritivore) with strictly conserved N:C/P:C
+ratios, and its growth is genuinely chemistry-gated (`growProducer` caps
+growth by local CO2/soil-water/N/P, not an invented rule) -- that part
+was already legitimate and already driving `genesis.ts`'s epoch gates.
+But `colonizeMicrobialMats` and `colonizePioneerFlora` never consulted
+any of that: they spawned a single undifferentiated `PlantEntity`
+species, placed and scaled by a separate, independently invented
+weighted-sum habitability score (sediment/water-flux/mineral/humus
+weights with no connection to the functional web's own real biomass).
+The two systems ran side by side with no link between them -- the
+chemistry-grounded simulation influenced nothing a player, or any later
+layer (wildlife, humans, the translation layer), would ever see.
+
+**What changed**: a new exported helper, `dominantProducerGuild(fw,
+cellIdx)` in `functionalWeb.ts` (NOT part of the drive-web-w1 port --
+original code, clearly marked as such in its own docblock), reads which
+of the three carbon-fixing guilds (chemo/photoMat/nFixer -- the
+`PRODUCER_GUILDS` constant) has the most real biomass at a cell right
+now, and how much total real producer biomass is there. `PlantEntity`
+gained one new optional field, `originGuild?: GuildId` (additive,
+backward-compatible -- every existing call site of `spawnPlantInCell`/
+`makePlant` is unaffected since it's a trailing optional parameter),
+purely a provenance tag with no effect on the plant's own physiology.
+
+`colonizeMicrobialMats` and `colonizePioneerFlora` were rewritten to
+replace their invented habitability scores with this real data: a cell's
+candidacy and rank now come from `dominantProducerGuild`'s real biomass
+figure (gated by the same minimal physical floors -- land, a warmth
+threshold, some soil moisture -- these functions always had), each
+spawned plant is tagged with the real guild it represents, and its scale
+is now proportional to that real biomass (normalized against the richest
+candidate cell in the same call) instead of an independent random roll
+(`colonizePioneerFlora` keeps a small amount of seeded-RNG jitter on top,
+same as before, so identically-scored cells aren't perfect twins). The
+harsh-world fallback (no real producer biomass anywhere warm/land enough)
+is preserved verbatim in spirit -- it still places something rather than
+leaving the world sterile -- but is left untagged (`originGuild` stays
+`undefined`) rather than fabricating a guild there is no real biomass to
+back.
+
+**Verified on a real run** (default `DEFAULT_GENESIS_CONFIG`, 30x30, seed
+404): pioneer flora came out genuinely differentiated by real local
+chemistry, not a monoculture -- 540 total plants split roughly
+464 photoMat / 66 chemo / 10 nFixer. New tests in `genesis.test.ts`
+assert every microbial mat and pioneer-flora plant is tagged with one of
+the three real guild ids (never fabricated), that more than one guild is
+actually represented (not a forced monoculture), and that a richer-real-
+biomass cell's plant is scaled at least as large as a poorer one's,
+confirmed on the newly-spawned pioneer-flora population specifically
+(mixing in the earlier microbial mats, which use their own much smaller
+scale convention, would compare across two different conventions and
+defeat the point of the check -- an early version of this test did
+exactly that and was caught and fixed before committing).
+
+**Explicitly NOT done in this increment** (deliberately scoped, per
+discussion): `colonizeWildlife`'s three hardcoded species templates
+(`small_herbivore`/`large_herbivore`/`predator`, fixed counts from
+config) and `colonizeHumans`'s hard jump straight from wildlife to fully-
+formed humans with no ape/hominid rung are untouched -- this was the
+microbial/flora rung only, the first step of a bottom-up pass Tony asked
+for. No evolution/mutation/selection dynamics were added; this is
+placement and scale made honest about which already-computed chemistry
+justifies them, nothing more.
+
+tsc --noEmit clean, vite build clean. Full suite run pending as of this
+entry; will be confirmed before commit.

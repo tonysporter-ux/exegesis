@@ -78,6 +78,7 @@ import {
   createFunctionalWeb,
   DEFAULT_GEOLOGY_CONFIG,
   DEFAULT_SPECIES,
+  dominantProducerGuild,
   seedFunctionalWeb,
   spawnAnimalInCell,
   spawnPlantInCell,
@@ -95,6 +96,7 @@ import {
   type GeologyAudit,
   type GeologyConfig,
   type GeologyState,
+  type GuildId,
 } from "@ecology/index";
 export { triggerGeologicEvent, type GeologicEventKind };
 import {
@@ -288,21 +290,40 @@ export function colonizeMicrobialMats(gen: GenesisWorldState): number {
   const { world } = gen;
   const sub = world.substrate;
   const pw = world.animalWorld.plantWorld;
-  const rng = createRng(gen.config.seed).child("genesis-microbial-mats");
   const fwAdded = seedFunctionalWeb(gen.functionalWeb, sub, gen.config.seed);
   addColonistMassToLedger(world, fwAdded);
-  const cands: { idx: number; score: number }[] = [];
+
+  // Candidate land cells, gated by the same minimal physical habitability
+  // floor this function always used (some warmth, some soil moisture).
+  // Which of those cells gets a visible pioneer mat, which producer
+  // guild it represents, and how much biomass it's scaled to, now comes
+  // from the functional web's own just-seeded producer-guild biomass
+  // (real, habitat-conditioned -- wet cells seed chemo/photoMat/nFixer,
+  // damp land gets a smaller photoMat/nFixer top-up; see
+  // `seedFunctionalWeb`) instead of a separately invented habitability
+  // score. See docs/ARCHITECTURE.md for the full rationale.
+  const cands: { idx: number; guild: GuildId; biomass: number }[] = [];
   for (let i = 0; i < sub.size; i++) {
     if (!isLandCell(sub, i)) continue;
     const temp = sub.temperatureC[i]! + world.animalWorld.temperatureOffsetC;
     if (temp < -4 || sub.h2oSoil[i]! < 1.2) continue;
-    cands.push({ idx: i, score: sub.h2oSoil[i]! + (sub.n[i]! + sub.p[i]! * 2) * 0.5 + gen.geology.waterFlux[i]! * 0.2 });
+    const dom = dominantProducerGuild(gen.functionalWeb, i);
+    if (dom) cands.push({ idx: i, guild: dom.guild, biomass: dom.totalBiomass });
   }
-  cands.sort((a, b) => b.score - a.score || a.idx - b.idx);
+  cands.sort((a, b) => b.biomass - a.biomass || a.idx - b.idx);
   const count = Math.min(cands.length, Math.max(3, Math.floor(sub.size * 0.24)));
+  const maxBiomass = cands.length > 0 ? cands[0]!.biomass : 0;
   const spawned = [];
   for (let k = 0; k < count; k++) {
-    spawned.push(spawnPlantInCell(pw, cands[k]!.idx, 0.07 + rng.next() * 0.06));
+    const c = cands[k]!;
+    // Real producer biomass drives scale, not a random roll: a cell with
+    // twice the real biomass of another gets a visibly larger pioneer
+    // mat. The 0.07-0.13 range is a stated, explicit convention matching
+    // this function's pre-existing tiny-pioneer-mat magnitude -- not
+    // derived from any physical constant.
+    const frac = maxBiomass > 0 ? c.biomass / maxBiomass : 0;
+    const scale = 0.07 + frac * 0.06;
+    spawned.push(spawnPlantInCell(pw, c.idx, scale, c.guild));
   }
   if (spawned.length > 0) addColonistMassToLedger(world, computePlantTotals(spawned));
   return spawned.length;
@@ -312,43 +333,57 @@ export function colonizeMicrobialMats(gen: GenesisWorldState): number {
 export function colonizePioneerFlora(gen: GenesisWorldState): number {
   if (gen.floraColonized) return 0;
   gen.floraColonized = true;
-  const { geology: geo, world } = gen;
+  const { world } = gen;
   const sub = world.substrate;
   const pw = world.animalWorld.plantWorld;
   const rng = createRng(gen.config.seed).child("genesis-pioneer-flora");
 
-  // Rank cells by alluvial habitability (liquid water + weathered sediment/minerals + mild temp, not submerged lake)
-  const candidates: { idx: number; score: number }[] = [];
+  // By this point real, chemistry-gated growth (`stepFunctionalWeb`,
+  // itself gated on local CO2/soil-water/N/P -- see `growProducer` in
+  // functionalWeb.ts) has had `microbialSteps` real ticks to run since
+  // `colonizeMicrobialMats` seeded the functional web, so producer-guild
+  // biomass now meaningfully differs cell to cell, reflecting which real
+  // local chemistry actually supports more primary production. This
+  // replaces the separately invented alluvial-habitability score
+  // (sediment/water-flux/mineral/humus weighted sum) this function used
+  // before. See docs/ARCHITECTURE.md for the full rationale.
+  const candidates: { idx: number; guild?: GuildId; biomass: number }[] = [];
   for (let i = 0; i < sub.size; i++) {
-    const water = sub.h2oSoil[i]!;
     const temp = sub.temperatureC[i]! + world.animalWorld.temperatureOffsetC;
-    const sed = geo.sediment[i]!;
-    const minerals = sub.n[i]! + sub.p[i]! * 2;
-    const flux = geo.waterFlux[i]!;
-    if (!isLandCell(sub, i) || temp < 3.5 || water < 5.6) continue;
-    const score =
-      Math.min(2.0, sed * 25) +
-      Math.min(2.0, flux * 0.45) +
-      Math.min(2.0, minerals * 0.65) +
-      Math.min(1.5, (water - 5.2) * 0.25) +
-      Math.min(1.5, (sub.domCarb[i]! + sub.domProt[i]!) * 4); // microbial-made humus
-    if (score > 0.45) candidates.push({ idx: i, score });
+    if (!isLandCell(sub, i) || temp < 3.5) continue;
+    const dom = dominantProducerGuild(gen.functionalWeb, i);
+    if (dom) candidates.push({ idx: i, guild: dom.guild, biomass: dom.totalBiomass });
   }
 
   if (candidates.length === 0) {
-    // Harsh world: pioneers (lichen/moss-like) take any land cell holding some moisture.
+    // Harsh world: real producer-guild biomass never took hold anywhere
+    // warm enough for land plants. Pioneers (lichen/moss-like) still take
+    // any land cell holding some moisture -- same fallback this function
+    // always had -- left untagged (no `guild`): there is no real biomass
+    // here to honestly attribute a guild to.
     for (let i = 0; i < sub.size; i++) {
-      if (isLandCell(sub, i) && sub.h2oSoil[i]! > 1) candidates.push({ idx: i, score: sub.h2oSoil[i]! });
+      if (isLandCell(sub, i) && sub.h2oSoil[i]! > 1) candidates.push({ idx: i, biomass: sub.h2oSoil[i]! });
     }
   }
-  candidates.sort((a, b) => b.score - a.score);
-  // Seed pioneer vegetation across the top ~36% of habitable valley cells so succession spreads outward organically
+
+  candidates.sort((a, b) => b.biomass - a.biomass || a.idx - b.idx);
+  // Seed pioneer vegetation across the top ~36% of candidate cells --
+  // same coverage convention this function used before this change (a
+  // stated, explicit convention, not derived from any real ecological
+  // constant) -- so succession still spreads outward organically.
   const targetCount = Math.min(candidates.length, Math.max(4, Math.floor(sub.size * 0.36)));
+  const maxBiomass = candidates.length > 0 ? candidates[0]!.biomass : 0;
   const spawned = [];
   for (let k = 0; k < targetCount; k++) {
-    const cellIdx = candidates[k]!.idx;
-    const scale = 0.52 + rng.next() * 0.32;
-    spawned.push(spawnPlantInCell(pw, cellIdx, scale));
+    const c = candidates[k]!;
+    // Real producer biomass drives scale (a cell with twice the real
+    // biomass of another gets a visibly larger stand), with a little
+    // residual jitter so equally-scored cells aren't identical twins --
+    // the 0.52-0.84 range matches this function's pre-existing scale
+    // convention.
+    const frac = maxBiomass > 0 ? c.biomass / maxBiomass : 0;
+    const scale = 0.52 + frac * 0.26 + rng.next() * 0.06;
+    spawned.push(spawnPlantInCell(pw, c.idx, scale, c.guild));
   }
 
   addColonistMassToLedger(world, computePlantTotals(spawned));

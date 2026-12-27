@@ -734,3 +734,41 @@ function stepFunctionalWebSubStep(fw: FunctionalWebState, sub: SubstrateState, d
     }
   }
 }
+
+/**
+ * NEW (not part of the drive-web-w1 port above): which real, already-
+ * simulated producer guild (chemo-producer, phototroph mat, or N-fixer --
+ * the guilds that actually fix carbon, as opposed to consumers/
+ * decomposers) dominates a cell's real biomass right now, and how much
+ * total producer biomass is there. Built to let visible, game-facing
+ * organisms (`PlantEntity` in `plants.ts`) be placed and scaled from this
+ * real, chemistry-gated simulation state instead of a separately invented
+ * habitability heuristic -- see `genesis.ts`'s `colonizeMicrobialMats`/
+ * `colonizePioneerFlora` for the call sites and
+ * `docs/ARCHITECTURE.md` for the full rationale. Returns `null` only when
+ * every producer guild's biomass is exactly zero at this cell (nothing to
+ * report, not even a trace amount) -- never fabricates a guild.
+ */
+export const PRODUCER_GUILDS: readonly GuildId[] = ["chemo", "photoMat", "nFixer"];
+
+export interface DominantProducer {
+  readonly guild: GuildId;
+  /** Summed real biomass (C-equivalent units) across all producer guilds at this cell. */
+  readonly totalBiomass: number;
+}
+
+export function dominantProducerGuild(fw: FunctionalWebState, cellIdx: number): DominantProducer | null {
+  let best: GuildId | null = null;
+  let bestC = 0;
+  let total = 0;
+  for (const g of PRODUCER_GUILDS) {
+    const c = fw.guilds[g].c[cellIdx]!;
+    total += c;
+    if (c > bestC) {
+      bestC = c;
+      best = g;
+    }
+  }
+  if (best === null || total <= 0) return null;
+  return { guild: best, totalBiomass: total };
+}

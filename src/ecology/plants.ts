@@ -52,6 +52,7 @@ import {
   type SubstrateState,
   isLandCell,
 } from "./substrate";
+import type { GuildId } from "./functionalWeb";
 
 export type PlantDriveId =
   | "P1_LIGHT"
@@ -111,6 +112,14 @@ export interface PlantEntity {
   seedProt: number;
   /** Herbivory damage cue in [0, 1] (decays over time). */
   damageCue: number;
+  /** NEW, optional (not part of the drive-web-w1 port): which real,
+   * already-simulated functional-web producer guild (see
+   * `functionalWeb.ts`'s `dominantProducerGuild`) this plant was placed
+   * to represent, if its spawn site was chosen that way. `undefined`
+   * for plants spawned before that real biomass data existed to consult
+   * (e.g. the very first microbial-mat seeding tick) -- never a
+   * fabricated guess. */
+  readonly originGuild?: GuildId;
   /** Diagnostics from most recent tick. */
   lastLight: number;
   lastStomatalOpen: number;
@@ -229,7 +238,13 @@ export function computePlantTotals(plants: readonly PlantEntity[]): ElementalTot
   };
 }
 
-function makePlant(id: number, cellIdx: number, scale: number, driveWeb: DriveWebConfig<PlantDriveId>): PlantEntity {
+function makePlant(
+  id: number,
+  cellIdx: number,
+  scale: number,
+  driveWeb: DriveWebConfig<PlantDriveId>,
+  originGuild?: GuildId,
+): PlantEntity {
   const initialMargins: Record<PlantDriveId, number> = {
     P1_LIGHT: 0.7,
     P2_HYDRATION: 0.8,
@@ -241,6 +256,7 @@ function makePlant(id: number, cellIdx: number, scale: number, driveWeb: DriveWe
     id,
     cellIdx,
     alive: true,
+    ...(originGuild !== undefined ? { originGuild } : {}),
     carbPool: 0.35 * scale,
     waterPool: 0.9 * scale,
     nPool: 0.12 * scale,
@@ -263,13 +279,17 @@ function makePlant(id: number, cellIdx: number, scale: number, driveWeb: DriveWe
   };
 }
 
-/** Spawns a new living plant entity in `cellIdx` (used by Epoch 2 primary succession). */
+/** Spawns a new living plant entity in `cellIdx` (used by Epoch 2 primary succession).
+ * `originGuild`, if given, records which real functional-web producer guild
+ * (see `dominantProducerGuild` in `functionalWeb.ts`) this plant represents --
+ * purely a provenance tag, no effect on this plant's own physiology. */
 export function spawnPlantInCell(
   world: PlantWorldState,
   cellIdx: number,
   scale = 0.65,
+  originGuild?: GuildId,
 ): PlantEntity {
-  const plant = makePlant(world.nextPlantId++, cellIdx, scale, world.driveWeb);
+  const plant = makePlant(world.nextPlantId++, cellIdx, scale, world.driveWeb, originGuild);
   world.plants.push(plant);
   return plant;
 }
