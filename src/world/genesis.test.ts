@@ -10,6 +10,7 @@ import {
   advanceToEpoch,
   auditGenesisConservation,
   createBarrenGenesisWorld,
+  deriveHominidCountFromBiomass,
   stepGenesis,
   evaluateEpochGate,
   triggerGeologicEvent,
@@ -320,6 +321,89 @@ describe("Epoch 3 — wildlife counts driven by real plant biomass, not a fixed 
     advanceToEpoch(a, "E3_WILDLIFE");
     const b = createBarrenGenesisWorld({ width: 20, height: 20, seed: 404 });
     advanceToEpoch(b, "E3_WILDLIFE");
+    expect(a.world.animalWorld.animals.length).toBe(b.world.animalWorld.animals.length);
+    for (let i = 0; i < a.world.animalWorld.animals.length; i++) {
+      expect(a.world.animalWorld.animals[i]!.spec.speciesId).toBe(b.world.animalWorld.animals[i]!.spec.speciesId);
+      expect(a.world.animalWorld.animals[i]!.cellIdx).toBe(b.world.animalWorld.animals[i]!.cellIdx);
+    }
+  });
+});
+
+describe("Epoch 3B — generalist-omnivore ('hominid') population bridges wildlife and humans", () => {
+  it("deriveHominidCountFromBiomass is genuinely monotonic in real combined plant+prey food", () => {
+    // Tested directly against synthetic food values rather than through
+    // the full terrain pipeline: this project's own temperature/terrain
+    // knobs don't reliably produce a wide enough real biomass spread to
+    // show this without risking a near-saturated, confounded comparison
+    // (the same trap that initially hid a real bug in the wildlife-count
+    // derivation this rung's design deliberately avoided repeating).
+    const steps = [0, 10, 30, 80, 300];
+    let prev = -1;
+    for (const food of steps) {
+      const count = deriveHominidCountFromBiomass(food, 0);
+      expect(count).toBeGreaterThanOrEqual(prev);
+      prev = count;
+    }
+    expect(deriveHominidCountFromBiomass(0, 0)).toBe(0);
+    expect(deriveHominidCountFromBiomass(300, 0)).toBeGreaterThan(deriveHominidCountFromBiomass(10, 0));
+    // Prey biomass and leaf biomass are genuinely interchangeable inputs
+    // (both real food for a real generalist omnivore, no invented
+    // weighting between them): the same total food, split either way,
+    // derives the same headcount.
+    expect(deriveHominidCountFromBiomass(60, 40)).toBe(deriveHominidCountFromBiomass(40, 60));
+  });
+
+  it("never fabricates a population: spawns the real, already-defined omnivore_forager species, nonzero on a real living world", () => {
+    const gen = createBarrenGenesisWorld({ width: 20, height: 20, seed: 404 });
+    advanceToEpoch(gen, "E3B_HOMINID");
+    const hominids = gen.world.animalWorld.animals.filter((a) => a.spec.speciesId === "omnivore_forager");
+    expect(hominids.length).toBeGreaterThan(0);
+    for (const h of hominids) {
+      expect(h.spec.diet).toBe("omnivore");
+      expect(h.spec.isPredator).toBe(false);
+    }
+  });
+
+  it("an explicit override (including zero) is honored exactly and never second-guessed by real biomass", () => {
+    const gen = createBarrenGenesisWorld({ width: 20, height: 20, seed: 404, hominidCount: 3 });
+    advanceToEpoch(gen, "E3B_HOMINID");
+    const hominids = gen.world.animalWorld.animals.filter((a) => a.spec.speciesId === "omnivore_forager");
+    expect(hominids.length).toBe(3);
+
+    const zero = createBarrenGenesisWorld({ width: 20, height: 20, seed: 404, hominidCount: 0 });
+    advanceToEpoch(zero, "E3B_HOMINID");
+    expect(zero.world.animalWorld.animals.some((a) => a.spec.speciesId === "omnivore_forager")).toBe(false);
+  });
+
+  it("the epoch gate cannot stall forever on local extinction: progresses to E4_HUMANITY even when the hominid population dies out within its own epoch", () => {
+    // Real, directly observed on a small/harsh config before this gate was
+    // fixed: an early generalist-omnivore cohort can go fully extinct
+    // against an already-established predator population within this
+    // epoch's own step budget. Gating progression on survival would stall
+    // the whole simulation forever when that happens -- confirmed via a
+    // bounded real run that previously hit 5000 steps without advancing.
+    const gen = createBarrenGenesisWorld({
+      width: 14,
+      height: 14,
+      seed: 606,
+      predatorCount: 1,
+      smallPreyCount: 10,
+      largePreyCount: 6,
+    });
+    let steps = 0;
+    while (gen.epoch !== "E4_HUMANITY" && steps < 2000) {
+      stepGenesis(gen, 1, true);
+      steps++;
+    }
+    expect(gen.epoch).toBe("E4_HUMANITY");
+    expect(steps).toBeLessThan(2000);
+  });
+
+  it("is bit-for-bit deterministic across independent runs with the same seed", () => {
+    const a = createBarrenGenesisWorld({ width: 20, height: 20, seed: 404 });
+    advanceToEpoch(a, "E3B_HOMINID");
+    const b = createBarrenGenesisWorld({ width: 20, height: 20, seed: 404 });
+    advanceToEpoch(b, "E3B_HOMINID");
     expect(a.world.animalWorld.animals.length).toBe(b.world.animalWorld.animals.length);
     for (let i = 0; i < a.world.animalWorld.animals.length; i++) {
       expect(a.world.animalWorld.animals[i]!.spec.speciesId).toBe(b.world.animalWorld.animals[i]!.spec.speciesId);

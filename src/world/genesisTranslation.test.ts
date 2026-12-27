@@ -27,7 +27,7 @@ const SMALL_CONFIG = {
 };
 
 describe("runGenesisToFounding — real observed epoch history", () => {
-  it("records exactly the 5 pre-human epochs, chained and each with positive real duration", () => {
+  it("records exactly the 6 pre-human epochs, chained and each with positive real duration", () => {
     const { epochHistory } = runGenesisToFounding(SMALL_CONFIG, 15);
     const preHuman = EPOCH_ORDER.filter((e) => e !== "E4_HUMANITY");
     expect(epochHistory.map((e) => e.epoch)).toEqual(preHuman);
@@ -49,7 +49,7 @@ describe("runGenesisToFounding — real observed epoch history", () => {
     expect(byEpoch["E1B_MICROBIAL"]!.endedAtWorldTick).toBeGreaterThan(0);
     expect(byEpoch["E2_FLORA"]!.endedAtWorldTick).toBeGreaterThan(byEpoch["E1B_MICROBIAL"]!.endedAtWorldTick);
     const lastPreHuman = epochHistory[epochHistory.length - 1]!;
-    expect(lastPreHuman.epoch).toBe("E3_WILDLIFE");
+    expect(lastPreHuman.epoch).toBe("E3B_HOMINID");
     // The real substrate clock humanoid gameplay Knot events share: this
     // transition's endedAtWorldTick is strictly less than the current
     // substrate.tick, since 15 further ticks of real E4 gameplay ran after it.

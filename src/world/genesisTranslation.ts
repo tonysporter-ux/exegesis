@@ -20,7 +20,7 @@
  *    which internally does the same thing but discards the information),
  *    externally observing when `gen.epoch` changes to build an
  *    `EpochHistoryEntry[]` -- how many world-ticks each pre-human epoch
- *    (E0_TECTONICS .. E3_WILDLIFE) actually took THIS run, not the
+ *    (E0_TECTONICS .. E3B_HOMINID) actually took THIS run, not the
  *    configured minimum step budget (`evaluateEpochGate` can hold an
  *    epoch open well past its configured minimum if the real ecological
  *    condition isn't met yet, so the configured minimums are not an
@@ -62,7 +62,7 @@
  *      - one `"epoch-history"` event per entry in `EpochHistoryEntry[]`
  *        (the real, observed per-epoch duration from step 1 above);
  *      - one `"founding-arrival"` event per NPC, timestamped at the real
- *        world-tick the band arrived (the E3_WILDLIFE -> E4_HUMANITY
+ *        world-tick the band arrived (the E3B_HOMINID -> E4_HUMANITY
  *        transition), recording the real chosen `foundingCell` and real
  *        band size/bandmates `colonizeHumans` actually used.
  *    Deliberately NOT attempted: narrated "drought" or "migration"

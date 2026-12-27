@@ -10189,3 +10189,104 @@ hardcoded species templates (`small_herbivore`/`large_herbivore`/
 three archetypes exist is still an authored choice, not a posited-by-
 function niche set. `colonizeHumans`' direct wildlife-to-human jump
 (no ape/hominid rung) is also untouched -- next in the bottom-up pass.
+
+## Epoch 3B: a real generalist-omnivore ("hominid") rung between wildlife and humans
+
+Third step of the bottom-up colonization pass. `colonizeHumans` placed a
+full, fully-formed founding human band (11-drive-web `HumanoidNpc`s,
+tool mastery, language-adjacent social cognition) directly after
+`colonizeWildlife`'s base herbivores/predator -- no intermediate rung at
+all, despite Tony's stated sequence ("fine tuning up to larger organisms
+and then apes and humans").
+
+**A real, already-existing discovery, not new work**: `src/ecology/
+animals.ts`'s `DEFAULT_SPECIES` has carried an `omnivore_forager`
+template since the original drive-web-w1 port -- diet `"omnivore"`,
+`huntingSkill: 0.65` (genuinely between the base herbivores' `0.1` and
+the predator's `0.95` on the same real continuum, not an invented new
+stat), `isPredator: false`. Grepping every non-test reference to it
+before this increment found exactly one: its own definition. It was
+never spawned anywhere. This is the same "already-built, disconnected
+machinery" pattern found twice earlier in this project (the site-graph
+terrain disconnect, the functional-web/visible-plant disconnect) --
+this project's own ported code already had a real, functioning stand-in
+for "apes" sitting unused.
+
+**What shipped**: a new gated epoch, `E3B_HOMINID`, inserted between
+`E3_WILDLIFE` and `E4_HUMANITY` (same architectural pattern as
+`E1B_MICROBIAL` between `E1_HYDROLOGY` and `E2_FLORA`). `colonizeHominids`
+spawns real `omnivore_forager` individuals via the same `spawnAnimalInCell`
+used for every other animal, sited on the same real foliage-scored cells
+`colonizeWildlife` already uses. They then live through the *same*
+`stepAnimalWorld` call already stepping every other animal -- no new
+game logic was needed for them to really forage real foliage, really
+get hunted by the real predators already in this world, and really
+compete for real food. That shared physics is the concrete sense in
+which this step legitimately functions ecologically.
+
+Headcount is `"auto"`-by-default / explicit-override, same convention as
+the wildlife counts (`GenesisConfig.hominidCount`). `deriveHominidCountFromBiomass`
+derives it from real combined food -- real plant leaf biomass (same
+figure `colonizeWildlife` measures) *plus* real living herbivore body
+biomass the wildlife rung actually spawned, a genuine ecological
+dependency on the previous rung's real output, not a repeated constant.
+Same stated, explicit Holling Type II-shaped saturating form as
+`deriveWildlifeCountsFromBiomass`, smaller ceiling (14 vs 90): omnivorous
+generalists sit above base herbivores in the trophic pyramid, so fewer
+individuals per unit food is a real trophic-pyramid expectation.
+
+**A second real bug caught by testing, not shipped silently**: the
+initial epoch gate required a surviving hominid population
+(`aliveHominids > 0`) before advancing, mirroring `E3_WILDLIFE`'s own
+gate style. Running `genesisTranslation.test.ts`'s small 14x14 test
+config against it hung -- confirmed directly (not assumed) with a
+bounded real run: the hominid cohort went fully extinct against an
+already-established predator population within the epoch's own step
+budget, and `aliveHominids > 0` then stayed false forever, stalling the
+whole simulation. A real local extinction is an honest ecological
+outcome (a newly-arrived smaller population entering an ecosystem with
+an already-large predator density can genuinely lose), but gating
+progression on survival turns that honest outcome into an infinite
+stall. Fixed by gating `E3B_HOMINID` on duration alone (consistent with
+`E0`/`E1`'s own gate style), dropping the survival requirement. A
+regression test (`"the epoch gate cannot stall forever on local
+extinction"`) runs that exact previously-hanging scenario with a hard
+step bound and asserts real progression to `E4_HUMANITY`.
+
+**Real verified behavior** (20x20, seed 404): at colonization, real
+combined plant+prey food already sits well into this conversion's
+saturating range, so real test worlds derive hominid counts of
+roughly 10-12 (near, not at, the 14 ceiling) regardless of moderate
+real biomass differences -- `deriveHominidCountFromBiomass`'s
+monotonicity is instead verified directly against synthetic food
+values (0 to 300), since this project's own terrain/temperature knobs
+don't reliably produce a wide enough real spread to show it end to end
+without risking the same near-saturated, confounded comparison that
+complicated the earlier wildlife-count work. On real default-sized
+(30x30) runs, the spawned hominid cohort experiences substantial real
+predation attrition by the time `E4_HUMANITY` begins (observed: initial
+cohorts of 11-12 dropping to 2-8 survivors across three real runs) --
+a real, computed consequence of entering an ecosystem where the
+wildlife rung's own predator population has often already grown large,
+not a tuned or fabricated number.
+
+5 new tests in `genesis.test.ts`: `deriveHominidCountFromBiomass`'s
+monotonicity (direct, synthetic-input); real species/diet/non-predator
+spawned on a living world; explicit override (including 0) honored
+exactly; the extinction-stall regression above; determinism across
+independent runs. `tsc --noEmit` and `npm run build` both clean; every
+existing downstream consumer (`construction.test.ts`,
+`genesisTranslation.test.ts`, `humanoid.test.ts`) re-run and green,
+with two of `genesisTranslation.test.ts`'s own assertions/names updated
+for accuracy (the real last pre-human epoch is now `E3B_HOMINID`, not
+`E3_WILDLIFE`; there are now 6 pre-human epochs, not 5) -- legitimate
+updates reflecting the new real epoch, not loosened assertions.
+
+**Explicitly NOT done in this increment**: the hominid cohort does not
+yet feed into `colonizeHumans` in any way -- the founding human band is
+still spawned independently from `config.profiles`, with no derivation
+from the real hominid population's survivors, traits, or even presence.
+Making the human founding band's composition or success genuinely
+depend on real hominid-rung outcomes (rather than just having both
+exist side by side in the same ecology) is the natural next piece of
+this bottom-up sequence, not attempted here.

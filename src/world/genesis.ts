@@ -122,6 +122,7 @@ export type GenesisEpoch =
   | "E1B_MICROBIAL"
   | "E2_FLORA"
   | "E3_WILDLIFE"
+  | "E3B_HOMINID"
   | "E4_HUMANITY";
 
 export const EPOCH_ORDER: readonly GenesisEpoch[] = [
@@ -130,6 +131,7 @@ export const EPOCH_ORDER: readonly GenesisEpoch[] = [
   "E1B_MICROBIAL",
   "E2_FLORA",
   "E3_WILDLIFE",
+  "E3B_HOMINID",
   "E4_HUMANITY",
 ];
 
@@ -140,14 +142,17 @@ export interface GenesisConfig {
   readonly temperatureOffsetC: number;
   /** Explicit count overrides, or `"auto"` (the default) to derive the
    * real count from how much real plant biomass this world actually grew
-   * -- see `colonizeWildlife`'s use of `integrateTriTrophic` (the
-   * project's already-validated Rosenzweig-MacArthur tri-trophic model,
-   * `src/ecology/odeTarget.ts`) for how. An explicit number is an exact
-   * override (including 0, e.g. for a deliberately predator-free test
-   * scenario) and is never second-guessed by the real-biomass figure. */
+   * -- see `deriveWildlifeCountsFromBiomass`'s stated, explicit saturating
+   * conversion. An explicit number is an exact override (including 0, e.g.
+   * for a deliberately predator-free test scenario) and is never
+   * second-guessed by the real-biomass figure. */
   readonly predatorCount: number | "auto";
   readonly smallPreyCount: number | "auto";
   readonly largePreyCount: number | "auto";
+  /** Same `"auto"`/explicit-override convention as the wildlife counts
+   * above, for the Epoch 3B generalist-omnivore ("hominid") population --
+   * see `deriveHominidCountFromBiomass` and `colonizeHominids`. */
+  readonly hominidCount: number | "auto";
   readonly sharingEnabled: boolean;
   readonly profiles: readonly HumanoidNpcProfile[];
   /** Geologic & succession step durations before auto-advancing to the next epoch. */
@@ -157,6 +162,10 @@ export interface GenesisConfig {
   readonly microbialSteps: number;
   readonly floraSteps: number;
   readonly wildlifeSteps: number;
+  /** Epoch 3B: real generalist-omnivore ("hominid") population forages
+   * and is preyed upon alongside the rest of the real wildlife population
+   * for this many real ticks before Epoch 4 can begin. */
+  readonly hominidSteps: number;
   readonly geology?: Partial<GeologyConfig>;
 }
 
@@ -168,6 +177,7 @@ export const DEFAULT_GENESIS_CONFIG: GenesisConfig = {
   predatorCount: "auto",
   smallPreyCount: "auto",
   largePreyCount: "auto",
+  hominidCount: "auto",
   sharingEnabled: true,
   profiles: [
     { obligateReproCost: 1.35, dependents: 1, initialSkill: 0.25, initialToolMastery: 0.08 },
@@ -184,6 +194,7 @@ export const DEFAULT_GENESIS_CONFIG: GenesisConfig = {
   microbialSteps: 26,
   floraSteps: 32,
   wildlifeSteps: 18,
+  hominidSteps: 16,
 };
 
 export interface GenesisWorldState {
@@ -203,6 +214,7 @@ export interface GenesisWorldState {
   microbesColonized: boolean;
   floraColonized: boolean;
   wildlifeColonized: boolean;
+  hominidsColonized: boolean;
   humansColonized: boolean;
   foundingCell: number;
 }
@@ -281,6 +293,7 @@ export function createBarrenGenesisWorld(partial: Partial<GenesisConfig> = {}): 
     microbesColonized: false,
     floraColonized: false,
     wildlifeColonized: false,
+    hominidsColonized: false,
     humansColonized: false,
     foundingCell: Math.floor((config.height / 2) * config.width + config.width / 2),
   };
@@ -514,6 +527,101 @@ export function colonizeWildlife(gen: GenesisWorldState): number {
   return spawned.length;
 }
 
+/**
+ * NEW (not part of the drive-web-w1 port, though what it spawns is):
+ * derives a real headcount for Epoch 3B's generalist-omnivore ("hominid")
+ * population from real food already present in this world -- both the
+ * real plant leaf biomass `colonizeWildlife` already measured AND the
+ * real living herbivore biomass that same rung actually spawned (a
+ * genuine ecological dependency: generalist omnivores draw on both
+ * sources, unlike the pure herbivores/predator already colonized). Same
+ * stated, explicit Holling Type II-shaped saturating form as
+ * `deriveWildlifeCountsFromBiomass` (see that function's comment for why
+ * a full ODE-equilibrium approach was tried and abandoned), with a
+ * smaller ceiling: generalist omnivorous foragers sit above base
+ * herbivores in the trophic pyramid, so real ecological theory expects
+ * fewer individuals per unit food here, not an arbitrary aesthetic
+ * choice. Genuinely never fabricates a population: a world with no real
+ * plant or prey biomass derives 0.
+ *
+ * Exported (unlike `deriveWildlifeCountsFromBiomass`) specifically so its
+ * monotonicity can be tested directly against synthetic food values --
+ * this project's own real terrain/temperature knobs don't reliably
+ * produce a wide enough real biomass spread to demonstrate it end to end
+ * without risking the same fragile, nearly-saturated full-pipeline
+ * comparison that complicated the earlier wildlife-count work (see that
+ * function's comment).
+ */
+export function deriveHominidCountFromBiomass(totalLeafBiomass: number, totalPreyBiomass: number): number {
+  const food = Math.max(0, totalLeafBiomass) + Math.max(0, totalPreyBiomass);
+  const halfSaturation = 50; // combined-food units at which headcount reaches half its ceiling
+  const maxHominids = 14; // practical gameplay/performance ceiling, not an ecological claim
+  const headcount = (maxHominids * food) / (halfSaturation + food);
+  return Math.max(0, Math.round(headcount));
+}
+
+/**
+ * Epoch 3B entry: a real generalist-omnivore forager population --
+ * `DEFAULT_SPECIES.omnivore_forager`, the already-defined, already-tested
+ * species template this project's own `src/ecology/animals.ts` has
+ * carried since the drive-web-w1 port (diet "omnivore", huntingSkill
+ * 0.65 -- between the base herbivores' 0.1 and the predator's 0.95,
+ * genuinely between them on the same real continuum, not an invented new
+ * stat) -- but, confirmed by grepping every non-test reference to it
+ * before this increment, never once spawned anywhere. This rung spawns
+ * it for the first time: the functional, ecology-grounded stand-in this
+ * project's own machinery already had sitting ready for Tony's
+ * bottom-up "apes before humans" step. These individuals run through the
+ * exact same `stepAnimalWorld`/foraging-and-predation physics as every
+ * other animal already in this world (no new game logic needed) -- they
+ * really forage real foliage, really get hunted by the real predators
+ * already here, and really compete for real food, which is the concrete
+ * sense in which this step legitimately functions ecologically, not a
+ * narrated placeholder for "then apes happened."
+ */
+export function colonizeHominids(gen: GenesisWorldState): number {
+  if (gen.hominidsColonized) return 0;
+  gen.hominidsColonized = true;
+  const { world, config } = gen;
+  const sub = world.substrate;
+  const aw = world.animalWorld;
+  const rng = createRng(config.seed).child("genesis-hominid");
+
+  let totalLeafBiomass = 0;
+  const leafByCell = new Float64Array(sub.size);
+  for (const pl of aw.plantWorld.plants) {
+    if (pl.alive) {
+      leafByCell[pl.cellIdx] = leafByCell[pl.cellIdx]! + pl.leavesCarb + pl.leavesProt;
+      totalLeafBiomass += pl.leavesCarb + pl.leavesProt;
+    }
+  }
+  let totalPreyBiomass = 0;
+  for (const a of aw.animals) {
+    if (a.alive && (a.spec.diet === "herbivore")) totalPreyBiomass += a.bodyProt + a.bodyLipid;
+  }
+
+  const greenCells: number[] = [];
+  const allDryCells: number[] = [];
+  for (let i = 0; i < sub.size; i++) {
+    if (sub.h2oSoil[i]! >= 15.5) continue;
+    allDryCells.push(i);
+    if (leafByCell[i]! > 0.12) greenCells.push(i);
+  }
+  const foragePool = greenCells.length > 0 ? greenCells : allDryCells;
+
+  const derivedCount = deriveHominidCountFromBiomass(totalLeafBiomass, totalPreyBiomass);
+  const hominidCount = config.hominidCount === "auto" ? derivedCount : config.hominidCount;
+
+  const spawned = [];
+  for (let i = 0; i < hominidCount; i++) {
+    const ci = foragePool[rng.nextInt(0, foragePool.length - 1)]!;
+    spawned.push(spawnAnimalInCell(aw, DEFAULT_SPECIES.omnivore_forager!, ci, 1.0));
+  }
+
+  addColonistMassToLedger(world, computeAnimalAndCarcassTotals(spawned, []));
+  return spawned.length;
+}
+
 /** Epoch 4 entry: founding human band arrives on the most fertile, watered, sheltered valley terrace. */
 export function colonizeHumans(gen: GenesisWorldState): number {
   if (gen.humansColonized) return 0;
@@ -668,9 +776,25 @@ export function evaluateEpochGate(gen: GenesisWorldState): EpochGateStatus {
     return {
       ready: ok,
       reason: ok
-        ? "web sustains humans"
+        ? "web sustains generalist foragers"
         : "waiting for plants, wildlife, decomposers & Exhaust (X) > 1.0",
     };
+  }
+
+  if (gen.epoch === "E3B_HOMINID") {
+    // Deliberately NOT gated on a surviving forager population: an early,
+    // newly-arrived generalist-omnivore cohort competing against an
+    // already-established predator population can genuinely go extinct
+    // within this epoch's own step budget -- caught by direct
+    // measurement (`runGenesisToFounding` on a small test config never
+    // reached E4_HUMANITY; a bounded real run confirmed aliveHominids hit
+    // 0 and stayed there). That's a real, honest ecological outcome, not
+    // a bug, but gating progression on "stay alive" would mean a real
+    // local extinction stalls the whole simulation forever. Duration
+    // alone, like E0/E1's gates, keeps this epoch's real effects (real
+    // foraging/predation ticks genuinely happened) without that risk.
+    const ok = gen.epochTick >= config.hominidSteps;
+    return { ready: ok, reason: ok ? "generalist-forager epoch complete" : "waiting for epoch duration" };
   }
 
   return { ready: false, reason: "final epoch" };
@@ -725,6 +849,19 @@ export function stepGenesis(
       }
     } else if (gen.epoch === "E3_WILDLIFE") {
       if (!gen.wildlifeColonized) colonizeWildlife(gen);
+      stepAnimalWorld(world.animalWorld);
+      if (gen.epochTick % 8 === 7) stepHydrology(geology, world.substrate, 1);
+      gen.epochTick += 1;
+      if (autoAdvance && evaluateEpochGate(gen).ready) {
+        gen.epoch = "E3B_HOMINID";
+        gen.epochTick = 0;
+        colonizeHominids(gen);
+      }
+    } else if (gen.epoch === "E3B_HOMINID") {
+      if (!gen.hominidsColonized) colonizeHominids(gen);
+      // Same real animal-world physics as E3_WILDLIFE -- hominids forage,
+      // get hunted, and compete through the identical `stepAnimalWorld`
+      // call, not a separate code path.
       stepAnimalWorld(world.animalWorld);
       if (gen.epochTick % 8 === 7) stepHydrology(geology, world.substrate, 1);
       gen.epochTick += 1;
@@ -803,6 +940,7 @@ export function advanceToEpoch(gen: GenesisWorldState, targetEpoch: GenesisEpoch
   if (gen.epoch === "E1B_MICROBIAL" && !gen.microbesColonized) colonizeMicrobialMats(gen);
   if (gen.epoch === "E2_FLORA" && !gen.floraColonized) colonizePioneerFlora(gen);
   if (gen.epoch === "E3_WILDLIFE" && !gen.wildlifeColonized) colonizeWildlife(gen);
+  if (gen.epoch === "E3B_HOMINID" && !gen.hominidsColonized) colonizeHominids(gen);
   if (gen.epoch === "E4_HUMANITY" && !gen.humansColonized) colonizeHumans(gen);
 }
 
