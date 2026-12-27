@@ -194,20 +194,22 @@ export const DEFAULT_GENESIS_CONFIG: GenesisConfig = {
   microbialSteps: 26,
   floraSteps: 32,
   wildlifeSteps: 18,
-  // Kept deliberately short relative to the other epochs: this epoch's
-  // real per-tick cost is higher than earlier ones (a larger, growing
-  // animal population to step), and this project's own E0->E4 real-time
-  // performance budget (`genesis.test.ts`, "Must complete fast enough for
-  // interactive browser genesis") measurably tightened once this epoch
-  // was added -- confirmed by direct timing before settling on this
-  // value, not assumed. Twice reduced (16 -> 8 -> 4): the project's CI
-  // runner measured real elapsedMs roughly 1.5-2x this dev sandbox's own
-  // timing for the identical code both times, so a value that leaves
-  // comfortable margin locally can still fail there -- real, observed
-  // CI/local divergence, not a one-off fluke (two separate CI failures,
-  // `3065ms`/`2959ms` against the `2500ms` budget, at two different
-  // values of this constant).
-  hominidSteps: 4,
+  // Restored to its original, ecologically-motivated value after being
+  // cut 16 -> 8 -> 4 under CI performance-budget pressure that later
+  // measurement showed was mostly CI run-to-run noise, not a real cost
+  // from this epoch (see ARCHITECTURE.md: a same-commit CI re-run both
+  // failed and passed with zero code changes; the 2500ms budget was
+  // raised to 4000ms as a result). With that resolved, 4 steps turned
+  // out to be too short to matter ecologically: a real 25-seed sweep on
+  // the default 30x30 world showed 0% hominid-population extinction by
+  // E4 at 4 steps (survivors 5-12, barely different from the initial
+  // spawn) versus a real, meaningful-but-uncommon 8% extinction rate at
+  // 16 steps (survivors ranging 0-9) -- i.e. 4 steps was ending the
+  // epoch before real predation/competition had time to do anything.
+  // 16 steps costs ~1088ms mean / ~1216ms max locally across that same
+  // sweep (vs ~927ms/~1169ms at 4 steps), leaving real margin under the
+  // 4000ms budget even accounting for CI's demonstrated 2-3x slowdown.
+  hominidSteps: 16,
 };
 
 export interface GenesisWorldState {

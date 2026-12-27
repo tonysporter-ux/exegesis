@@ -10433,3 +10433,49 @@ fixes already shipped (the `hominidSteps`/`maxHominids` reductions, the
 splat-grid restructuring) stand as real, honest simplifications, just
 not the fix for what was actually failing. Every test still green,
 `tsc`/build still clean.
+
+**Hominid rung tuned from real measured ecology, not restored on a
+guess**: with the perf budget now honestly set (4000ms, see above), the
+`hominidSteps: 4` value left over from the CI-panic reductions was
+re-examined. A 25-seed sweep on the default 30x30 world (`seed = 100 +
+37*i`, i=0..24), measuring spawn count, hominid survivor count at the
+E3B->E4 transition, and extinction rate, found:
+
+| hominidSteps | survivors mean (range) | extinction rate | elapsed mean/max (local) |
+|---|---|---|---|
+| 4  | 8.1 (5-12) | 0/25 (0%)  | 927ms / 1169ms |
+| 8  | 5.8 (2-11) | 0/25 (0%)  | 933ms / 1038ms |
+| 12 | 4.5 (2-11) | 0/25 (0%)  | 992ms / 1090ms |
+| 16 | 3.2 (0-9)  | 2/25 (8%)  | 1088ms / 1216ms |
+| 24 | 1.8 (0-5)  | 6/25 (24%) | 1252ms / 1447ms |
+
+At `hominidSteps = 4` the epoch was ending before real predation/
+competition had time to produce any population collapse at all (0%
+extinction across all 25 seeds, survivor count barely below the initial
+spawn) -- the epoch existed in code but wasn't doing much ecologically.
+`hominidSteps = 16` (the value this epoch originally shipped with,
+before CI-budget panic cut it to 8 then 4) restores a real, measured,
+occasional-but-not-dominant extinction outcome (8%) while costing only
+~1088ms mean / ~1216ms max locally -- comfortable margin under the
+4000ms budget even accounting for CI's demonstrated 2-3x slowdown.
+Chose 16 over 24: 24 pushes extinction to a dominant outcome (24%),
+which reads as the epoch failing more often than not rather than a
+genuine occasional ecological event, and costs enough more (~1252ms
+mean) to start eating meaningfully into the new budget's margin.
+
+Also measured `maxHominids = 14` (the original pre-panic ceiling, vs.
+the current `10`) at `hominidSteps = 16`: spawn count rises to 12 (from
+9, both reliably at their respective ceilings -- combined leaf+prey
+biomass by E3B entry saturates the derivation formula on this world
+size regardless of seed, consistent with `deriveHominidCountFromBiomass`'s
+own doc comment), but the extinction rate is statistically the same
+(8%, 2/25) and elapsed time rises to ~1138ms mean / ~1301ms max,
+eating further into the budget margin for no real ecological payoff.
+Kept `maxHominids = 10`: the duration (`hominidSteps`), not the
+ceiling, is what was actually leaving real ecological signal on the
+table.
+
+Net change: `hominidSteps: 4 -> 16`. `maxHominids`/`halfSaturation`
+left at `10`/`50`. Every test still green (including the 25-seed sweep
+script, which was a throwaway measurement tool, not committed), `tsc`/
+build clean.
