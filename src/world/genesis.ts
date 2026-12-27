@@ -194,7 +194,14 @@ export const DEFAULT_GENESIS_CONFIG: GenesisConfig = {
   microbialSteps: 26,
   floraSteps: 32,
   wildlifeSteps: 18,
-  hominidSteps: 16,
+  // Kept deliberately short relative to the other epochs: this epoch's
+  // real per-tick cost is higher than earlier ones (a larger, growing
+  // animal population to step), and this project's own E0->E4 real-time
+  // performance budget (`genesis.test.ts`, "Must complete fast enough for
+  // interactive browser genesis") measurably tightened once this epoch
+  // was added -- confirmed by direct timing before settling on this
+  // value, not assumed.
+  hominidSteps: 8,
 };
 
 export interface GenesisWorldState {
@@ -555,7 +562,7 @@ export function colonizeWildlife(gen: GenesisWorldState): number {
 export function deriveHominidCountFromBiomass(totalLeafBiomass: number, totalPreyBiomass: number): number {
   const food = Math.max(0, totalLeafBiomass) + Math.max(0, totalPreyBiomass);
   const halfSaturation = 50; // combined-food units at which headcount reaches half its ceiling
-  const maxHominids = 14; // practical gameplay/performance ceiling, not an ecological claim
+  const maxHominids = 10; // practical gameplay/performance ceiling, not an ecological claim
   const headcount = (maxHominids * food) / (halfSaturation + food);
   return Math.max(0, Math.round(headcount));
 }

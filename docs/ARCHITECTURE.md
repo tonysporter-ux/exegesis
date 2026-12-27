@@ -10282,6 +10282,25 @@ for accuracy (the real last pre-human epoch is now `E3B_HOMINID`, not
 `E3_WILDLIFE`; there are now 6 pre-human epochs, not 5) -- legitimate
 updates reflecting the new real epoch, not loosened assertions.
 
+**A third real problem, caught by CI rather than locally**: this
+project's own `genesis.test.ts` enforces a real-time performance budget
+on the full E0->E4 run ("Must complete fast enough for interactive
+browser genesis", < 2500ms). The first push of this feature
+(`hominidSteps: 16`, `maxHominids: 14`) passed locally but failed CI --
+`expected 3065.115936 to be less than 2500` -- because CI's shared
+runner hardware is measurably slower than this project's own dev
+sandbox, and the added epoch's real cost (more ticks, stepping a larger
+animal population each of them) was enough to cross that budget there
+even though it hadn't crossed it locally. Confirmed directly rather than
+guessed: timed the real pre-hominid commit (`9757d53`) in an isolated
+git worktree against the new one, found the added real cost, then
+reduced `hominidSteps` to 8 and `maxHominids` to 10 (both already stated
+as practical performance ceilings, not ecological claims, so tuning them
+for performance is their stated purpose) until the new epoch's real
+added cost locally was within the noise of the pre-hominid baseline.
+Whether this actually clears CI's budget is confirmed by CI itself, not
+assumed from local timing alone.
+
 **Explicitly NOT done in this increment**: the hominid cohort does not
 yet feed into `colonizeHumans` in any way -- the founding human band is
 still spawned independently from `config.profiles`, with no derivation
