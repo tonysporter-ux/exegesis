@@ -7,6 +7,7 @@ const labs = [
   ["Chemical Field", "chemical-field"], ["Compartment", "compartment"],
   ["Chemistry", "chemistry"], ["Planet", "planet"],
   ["Protocell", "protocell"], ["Collision", "collision"], ["Surface", "surface"],
+  ["World", "world"],
 ] as const;
 const experiment = new URLSearchParams(window.location.search).get("experiment") ?? "";
 const nav = document.createElement("nav");
@@ -47,6 +48,8 @@ if (experiment === "gravity") {
   void import("./collision/view");
 } else if (experiment === "surface") {
   void import("./surface/view");
+} else if (experiment === "world") {
+  void import("./world/view");
 } else {
   void import("./cloud");
 }

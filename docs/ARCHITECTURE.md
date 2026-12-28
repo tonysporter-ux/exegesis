@@ -10715,3 +10715,72 @@ behavioral diversity changing population dynamics:
 
 Every test green (936 passed + new additions, 1 pre-existing skip --
 full count confirmed before commit), `tsc`/build clean.
+
+## First visual surface for the genesis/ecology/npc layer: a spectator lab, not a game
+
+Every view this project has ever built (`gravity/view.ts`, `chemistry/view.ts`,
+`planet/view.ts`, `protocell/view.ts`, `surface/view.ts`, etc.) covers only
+the earliest physics/chemistry/protocell substrate. Nothing past that --
+the biology ladder, genesis epochs, ecology drive-web, or any of the
+hominid/NPC work from this and prior sessions -- has ever had any
+rendering or interaction surface at all. Added `src/world/view.ts`, a new
+lab (wired into `src/main.ts`'s nav as "World") that is the first visual
+window into that layer.
+
+This is explicitly a SPECTATOR view, not a step toward a playable game:
+it steps the real `createBarrenGenesisWorld`/`stepGenesis` pipeline (the
+exact same functions every genesis test calls) and renders the ACTUAL
+current position of every real animal and founding human on a top-down
+grid, with play/pause/step/reset controls in the same idiom this
+project's other labs already use (`surface/view.ts`'s
+canvas+requestAnimationFrame+play/pause pattern, reused directly rather
+than reinvented). There is no player-controlled entity, no verbs, no
+input that changes simulation outcomes -- clicking only selects an
+individual to inspect, it never acts on the world. Making the sim
+visible and making it playable are two different, sequential pieces of
+work; this is only the first one.
+
+Entity positions come from each entity's own already-real `cellIdx`
+(`cellIdx % width`, `Math.floor(cellIdx / width)`) -- nothing invented,
+the same field `colonizeHominids`/`colonizeHumans` already read. Species
+are color-coded (the two real hominid niches, herbivores, predator,
+founding humans drawn distinctly). Terrain cell color is a stated,
+explicit display convenience derived from real `h2oSoil`/`temperatureC`/
+local leaf biomass (the same per-cell leaf-biomass computation
+`colonizeHominids` already does, read-only here) -- the comment in the
+file and a line in its own UI say plainly that the color mapping is for
+legibility, not a precise measurement, so nobody reads more into a color
+than it means.
+
+Click-to-inspect surfaces real per-individual state that was otherwise
+only ever visible by reading test assertions: `lastAction`, the lifetime
+`actionCounts` histogram, `huntingSkill`/`toolMastery` for humans,
+`smallKillsCount`/`largeKillsCount`, `sharesGivenCount`/
+`sharesReceivedCount` (real social behavior already tracked), and
+`knot.events.length` (real accumulated history). Selecting a dead
+individual still works (entities are never removed from their arrays,
+only marked `alive: false`) and shows `causeOfDeath` for animals --
+genuinely confirmed by the verification run below.
+
+Verified by running the actual pipeline through the exact same data-
+access patterns the view uses (a throwaway, never-committed script, not
+part of this repo): 400 steps from a fresh `seed: 404` world reached
+`E4_HUMANITY` with `epochTick: 239`/`worldTick: 331`; every alive animal's
+derived (x, y) stayed in the real grid bounds (0 out-of-bounds, checked
+against all 33 alive individuals at that point); a sampled real NPC's
+fields were all populated and sane (`huntingSkill: 0.31`, 38 real knot
+events, a real non-degenerate `actionCounts` histogram with 84
+`GATHER_PLANTS`, 34 `BUILD_SHELTER`, 3 `HUNT_SMALL`, etc.); a sampled real
+animal showed a real `causeOfDeath`-capable shape and a non-degenerate
+action histogram (2093 `FORAGE_SEEDS`, 2181 `MOVE`). Honest note: both
+founding humans in that particular 400-step run had died by the time of
+inspection (`npcs total/alive: 2 0`) -- a real outcome, not suppressed or
+reseeded to look nicer.
+
+`tsc --noEmit` and `npm run build` both clean. `src/world/view.ts` has no
+dedicated test file (it is UI/rendering code with no return value to
+assert on, same as every other `*/view.ts` in this project, none of
+which have tests) -- correctness here rests on the throwaway verification
+run above plus the fact that every data-access pattern it uses is
+already exercised by `genesis.test.ts`'s and `genesisTranslation.test.ts`'s
+own real assertions.
