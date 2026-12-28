@@ -11,6 +11,7 @@ import {
   auditGenesisConservation,
   createBarrenGenesisWorld,
   deriveHominidCountFromBiomass,
+  isHominidAnimal,
   stepGenesis,
   evaluateEpochGate,
   triggerGeologicEvent,
@@ -368,10 +369,10 @@ describe("Epoch 3B — generalist-omnivore ('hominid') population bridges wildli
     expect(deriveHominidCountFromBiomass(60, 40)).toBe(deriveHominidCountFromBiomass(40, 60));
   });
 
-  it("never fabricates a population: spawns the real, already-defined omnivore_forager species, nonzero on a real living world", () => {
+  it("never fabricates a population: spawns real, already-defined hominid-niche species, nonzero on a real living world", () => {
     const gen = createBarrenGenesisWorld({ width: 20, height: 20, seed: 404 });
     advanceToEpoch(gen, "E3B_HOMINID");
-    const hominids = gen.world.animalWorld.animals.filter((a) => a.spec.speciesId === "omnivore_forager");
+    const hominids = gen.world.animalWorld.animals.filter(isHominidAnimal);
     expect(hominids.length).toBeGreaterThan(0);
     for (const h of hominids) {
       expect(h.spec.diet).toBe("omnivore");
@@ -382,12 +383,38 @@ describe("Epoch 3B — generalist-omnivore ('hominid') population bridges wildli
   it("an explicit override (including zero) is honored exactly and never second-guessed by real biomass", () => {
     const gen = createBarrenGenesisWorld({ width: 20, height: 20, seed: 404, hominidCount: 3 });
     advanceToEpoch(gen, "E3B_HOMINID");
-    const hominids = gen.world.animalWorld.animals.filter((a) => a.spec.speciesId === "omnivore_forager");
+    const hominids = gen.world.animalWorld.animals.filter(isHominidAnimal);
     expect(hominids.length).toBe(3);
 
     const zero = createBarrenGenesisWorld({ width: 20, height: 20, seed: 404, hominidCount: 0 });
     advanceToEpoch(zero, "E3B_HOMINID");
-    expect(zero.world.animalWorld.animals.some((a) => a.spec.speciesId === "omnivore_forager")).toBe(false);
+    expect(zero.world.animalWorld.animals.some(isHominidAnimal)).toBe(false);
+  });
+
+  it("real species diversity: a genuine mix of forager- and hunter-niche individuals appears on a real seed, not one uniform species", () => {
+    // seed=27 on {width:20,height:20,hominidCount:6} is the same real,
+    // found-by-search scenario already used for the initialSkill tests
+    // below -- independently confirmed (by direct measurement) to
+    // produce a real, nonzero split of both niches, not an all-one-kind
+    // degenerate case that would make this test pass vacuously.
+    const gen = createBarrenGenesisWorld({ width: 20, height: 20, seed: 27, hominidCount: 6 });
+    advanceToEpoch(gen, "E3B_HOMINID");
+    const hominids = gen.world.animalWorld.animals.filter(isHominidAnimal);
+    const foragers = hominids.filter((h) => h.spec.speciesId === "hominid_forager");
+    const hunters = hominids.filter((h) => h.spec.speciesId === "hominid_hunter");
+    expect(foragers.length).toBeGreaterThan(0);
+    expect(hunters.length).toBeGreaterThan(0);
+    // The two niches really do differ only in huntingSkill, on the
+    // stated +-0.15 convention around the shared omnivore_forager
+    // baseline (0.65) -- not some other invented, unrelated stat.
+    for (const h of foragers) {
+      expect(h.spec.huntingSkill).toBe(0.5);
+      expect(h.spec.diet).toBe("omnivore");
+    }
+    for (const h of hunters) {
+      expect(h.spec.huntingSkill).toBe(0.8);
+      expect(h.spec.diet).toBe("omnivore");
+    }
   });
 
   it("the epoch gate cannot stall forever on local extinction: progresses to E4_HUMANITY even when the hominid population dies out within its own epoch", () => {
@@ -431,7 +458,7 @@ describe("Epoch 4 — founding band genuinely continues real surviving hominids,
   it("founders' dependents and lipid reserves trace to a real surviving hominid's own physiological state when hominids exist", () => {
     const gen = createBarrenGenesisWorld({ width: 20, height: 20, seed: 404, hominidCount: 6 });
     advanceToEpoch(gen, "E3B_HOMINID");
-    const survivors = gen.world.animalWorld.animals.filter((a) => a.spec.speciesId === "omnivore_forager");
+    const survivors = gen.world.animalWorld.animals.filter(isHominidAnimal);
     expect(survivors.length).toBeGreaterThan(0);
     advanceToEpoch(gen, "E4_HUMANITY");
 
@@ -446,18 +473,22 @@ describe("Epoch 4 — founding band genuinely continues real surviving hominids,
   });
 
   it("founders' initialSkill traces to a real survivor's own lifetime HUNT_PREY count, not just an authored default", () => {
-    // seed=27 on {width:20,height:20,hominidCount:6} is a real, found-by-
+    // seed=14 on {width:20,height:20,hominidCount:6} is a real, found-by-
     // search scenario whose survivors have a varied, nonzero spread of
     // real hunting-bout counts at the exact transition moment (not
-    // forced to be nonzero via any override on the count itself).
-    const gen = createBarrenGenesisWorld({ width: 20, height: 20, seed: 27, hominidCount: 6 });
+    // forced to be nonzero via any override on the count itself). Not
+    // seed=27 (used elsewhere in this file for the species-diversity
+    // test): re-searched after the hominid-niche species split changed
+    // real per-individual hunting behavior enough that seed=27's own
+    // survivors here now hunt zero times each.
+    const gen = createBarrenGenesisWorld({ width: 20, height: 20, seed: 14, hominidCount: 6 });
     let survivorsAtTransition: typeof gen.world.animalWorld.animals = [];
     while (gen.epoch !== "E4_HUMANITY") {
       const wasE3B = gen.epoch === "E3B_HOMINID";
       stepGenesis(gen, 1, true);
       if (wasE3B && (gen.epoch as string) === "E4_HUMANITY") {
         survivorsAtTransition = gen.world.animalWorld.animals.filter(
-          (a) => a.alive && a.spec.speciesId === "omnivore_forager",
+          (a) => a.alive && isHominidAnimal(a),
         );
       }
     }
@@ -472,8 +503,10 @@ describe("Epoch 4 — founding band genuinely continues real surviving hominids,
       const founder = gen.world.npcs[i]!;
       const survivor = survivorsAtTransition[i % survivorsAtTransition.length]!;
       const prof = gen.config.profiles[i % gen.config.profiles.length]!;
-      const expectedBoost = (0.3 * survivor.actionCounts.HUNT_PREY) / (20 + survivor.actionCounts.HUNT_PREY);
-      const expectedSkill = Math.min(1.4, (prof.initialSkill ?? 0.35) + expectedBoost);
+      const baselineSkill = prof.initialSkill ?? 0.35;
+      const ceilingDelta = Math.max(0, survivor.spec.huntingSkill - baselineSkill);
+      const expectedBoost = (ceilingDelta * survivor.actionCounts.HUNT_PREY) / (20 + survivor.actionCounts.HUNT_PREY);
+      const expectedSkill = Math.min(1.4, baselineSkill + expectedBoost);
       expect(founder.huntingSkill).toBeCloseTo(expectedSkill, 9);
     }
   });
@@ -481,7 +514,7 @@ describe("Epoch 4 — founding band genuinely continues real surviving hominids,
   it("falls back exactly to the authored profile defaults when the hominid rung left no real survivors", () => {
     const gen = createBarrenGenesisWorld({ width: 20, height: 20, seed: 404, hominidCount: 0 });
     advanceToEpoch(gen, "E3B_HOMINID");
-    expect(gen.world.animalWorld.animals.some((a) => a.spec.speciesId === "omnivore_forager")).toBe(false);
+    expect(gen.world.animalWorld.animals.some(isHominidAnimal)).toBe(false);
     advanceToEpoch(gen, "E4_HUMANITY");
 
     for (let i = 0; i < gen.world.npcs.length; i++) {
@@ -506,7 +539,7 @@ describe("Epoch 4 — founding band genuinely continues real surviving hominids,
       stepGenesis(gen, 1, true);
       if (wasE3B && (gen.epoch as string) === "E4_HUMANITY") {
         survivorsAtTransition = gen.world.animalWorld.animals.filter(
-          (a) => a.alive && a.spec.speciesId === "omnivore_forager",
+          (a) => a.alive && isHominidAnimal(a),
         ).length;
       }
     }
@@ -526,7 +559,7 @@ describe("Epoch 4 — founding band genuinely continues real surviving hominids,
       stepGenesis(gen, 1, true);
       if (wasE3B && (gen.epoch as string) === "E4_HUMANITY") {
         survivorsAtTransition = gen.world.animalWorld.animals.filter(
-          (a) => a.alive && a.spec.speciesId === "omnivore_forager",
+          (a) => a.alive && isHominidAnimal(a),
         ).length;
       }
     }

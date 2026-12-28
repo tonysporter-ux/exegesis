@@ -67,10 +67,19 @@ describe("runGenesisToFounding — real observed epoch history", () => {
     );
   });
 
-  it("E3B_HOMINID's entry carries a real, already-computed extinction outcome (SMALL_CONFIG/seed 606 is a known extinction scenario) -- and no other epoch gets this field", () => {
-    const { epochHistory } = runGenesisToFounding(SMALL_CONFIG, 15);
+  it("E3B_HOMINID's entry carries a real, already-computed extinction outcome -- and no other epoch gets this field", () => {
+    // SMALL_CONFIG/seed 606 itself stopped being an extinction case once
+    // the hominid rung's species-diversity split (hominid_forager/
+    // hominid_hunter, with genuinely different huntingSkill) was added --
+    // a real behavioral change, not a bug: individual-level diversity
+    // shifts this scenario's real population dynamics (measured: now
+    // {spawnedCount: 10, survivorCount: 2, extinct: false}). seed=1 on
+    // the SAME config is a real, found-by-search case that still goes
+    // fully extinct under the new dynamics, so it's used here instead to
+    // keep real coverage of the extinct===true path.
+    const { epochHistory } = runGenesisToFounding({ ...SMALL_CONFIG, seed: 1 }, 15);
     const e3b = epochHistory.find((e) => e.epoch === "E3B_HOMINID")!;
-    expect(e3b.hominidOutcome).toEqual({ spawnedCount: 11, survivorCount: 0, extinct: true });
+    expect(e3b.hominidOutcome).toEqual({ spawnedCount: 6, survivorCount: 0, extinct: true });
     for (const e of epochHistory) {
       if (e.epoch !== "E3B_HOMINID") expect(e.hominidOutcome).toBeUndefined();
     }

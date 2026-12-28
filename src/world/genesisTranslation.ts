@@ -94,6 +94,7 @@ import { isLandCell, type SubstrateState } from "@ecology/index";
 import type { WorldState } from "./index";
 import {
   createBarrenGenesisWorld,
+  isHominidAnimal,
   stepGenesis,
   type GenesisConfig,
   type GenesisEpoch,
@@ -135,7 +136,8 @@ import type { Site, SiteGraph } from "./sites";
  * on every other epoch) and is real, already-computed population data, not
  * a narrated event -- consistent with this file's own stated discipline
  * (see header: no invented "drought"/"migration" events). `spawnedCount`
- * is every `omnivore_forager` this run ever created (alive or dead, i.e.
+ * is every real hominid (either of `genesis.ts`'s two niche species --
+ * see `isHominidAnimal`) this run ever created (alive or dead, i.e.
  * `genesis.ts`'s own real spawn count from `colonizeHominids`);
  * `survivorCount` is how many were still alive at the EXACT E3B->E4
  * transition moment -- the same state `colonizeHumans` itself reads to
@@ -189,7 +191,7 @@ export function runGenesisToFounding(
       const hominidOutcome =
         curEpoch === "E3B_HOMINID"
           ? (() => {
-              const foragers = gen.world.animalWorld.animals.filter((a) => a.spec.speciesId === "omnivore_forager");
+              const foragers = gen.world.animalWorld.animals.filter(isHominidAnimal);
               const survivorCount = foragers.filter((a) => a.alive).length;
               return { spawnedCount: foragers.length, survivorCount, extinct: survivorCount === 0 };
             })()

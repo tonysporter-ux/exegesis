@@ -576,23 +576,39 @@ export function deriveHominidCountFromBiomass(totalLeafBiomass: number, totalPre
 }
 
 /**
- * Epoch 3B entry: a real generalist-omnivore forager population --
- * `DEFAULT_SPECIES.omnivore_forager`, the already-defined, already-tested
- * species template this project's own `src/ecology/animals.ts` has
- * carried since the drive-web-w1 port (diet "omnivore", huntingSkill
- * 0.65 -- between the base herbivores' 0.1 and the predator's 0.95,
- * genuinely between them on the same real continuum, not an invented new
- * stat) -- but, confirmed by grepping every non-test reference to it
- * before this increment, never once spawned anywhere. This rung spawns
- * it for the first time: the functional, ecology-grounded stand-in this
- * project's own machinery already had sitting ready for Tony's
- * bottom-up "apes before humans" step. These individuals run through the
- * exact same `stepAnimalWorld`/foraging-and-predation physics as every
- * other animal already in this world (no new game logic needed) -- they
- * really forage real foliage, really get hunted by the real predators
- * already here, and really compete for real food, which is the concrete
- * sense in which this step legitimately functions ecologically, not a
- * narrated placeholder for "then apes happened."
+ * Every real species id this project's hominid rung ever spawns.
+ * Centralized here (rather than scattering `speciesId === "..."` string
+ * literals across `genesis.ts`/`genesisTranslation.ts`/tests) because
+ * there are now genuinely two templates (see `colonizeHominids`'s own
+ * comment for why) and every "is this a real surviving hominid" check
+ * elsewhere needs to recognize both.
+ */
+export const HOMINID_SPECIES_IDS: ReadonlySet<string> = new Set(["hominid_forager", "hominid_hunter"]);
+export function isHominidAnimal(a: { readonly spec: { readonly speciesId: string } }): boolean {
+  return HOMINID_SPECIES_IDS.has(a.spec.speciesId);
+}
+
+/**
+ * Epoch 3B entry: a real generalist-omnivore forager population, split
+ * across two real behavioral niches -- `DEFAULT_SPECIES.hominid_forager`
+ * and `DEFAULT_SPECIES.hominid_hunter` (`src/ecology/animals.ts`), both
+ * derivations of this project's existing `omnivore_forager` template
+ * (diet "omnivore", huntingSkill 0.65 -- between the base herbivores'
+ * 0.1 and the predator's 0.95, genuinely between them on the same real
+ * continuum, not an invented new stat) differing only in `huntingSkill`,
+ * nudged +-0.15 along that same continuum (see that file's comment for
+ * the full rationale). Which niche a given individual gets is NOT a coin
+ * flip: it's read directly from the real local plant-vs-prey biomass
+ * dominance at its own spawn cell (see the spawn loop below) -- the same
+ * kind of already-computed, per-cell real signal `leafByCell` already
+ * uses to decide *where* hominids settle at all, just applied to *which
+ * template* each one gets too. These individuals run through the exact
+ * same `stepAnimalWorld`/foraging-and-predation physics as every other
+ * animal already in this world (no new game logic needed) -- they really
+ * forage real foliage, really get hunted by the real predators already
+ * here, and really compete for real food, which is the concrete sense in
+ * which this step legitimately functions ecologically, not a narrated
+ * placeholder for "then apes happened."
  */
 export function colonizeHominids(gen: GenesisWorldState): number {
   if (gen.hominidsColonized) return 0;
@@ -610,9 +626,17 @@ export function colonizeHominids(gen: GenesisWorldState): number {
       totalLeafBiomass += pl.leavesCarb + pl.leavesProt;
     }
   }
+  // Per-cell, not just the world-total `totalPreyBiomass` below: grounds
+  // each spawned individual's own real local niche (see the species
+  // assignment in the spawn loop), the same way `leafByCell` already
+  // grounds *where* hominids settle at all.
   let totalPreyBiomass = 0;
+  const preyByCell = new Float64Array(sub.size);
   for (const a of aw.animals) {
-    if (a.alive && (a.spec.diet === "herbivore")) totalPreyBiomass += a.bodyProt + a.bodyLipid;
+    if (a.alive && a.spec.diet === "herbivore") {
+      preyByCell[a.cellIdx] = preyByCell[a.cellIdx]! + a.bodyProt + a.bodyLipid;
+      totalPreyBiomass += a.bodyProt + a.bodyLipid;
+    }
   }
 
   const greenCells: number[] = [];
@@ -630,7 +654,18 @@ export function colonizeHominids(gen: GenesisWorldState): number {
   const spawned = [];
   for (let i = 0; i < hominidCount; i++) {
     const ci = foragePool[rng.nextInt(0, foragePool.length - 1)]!;
-    spawned.push(spawnAnimalInCell(aw, DEFAULT_SPECIES.omnivore_forager!, ci, 1.0));
+    // Real per-individual niche split, grounded in which food source
+    // actually dominates at THIS spawn's own cell (not a coin flip, and
+    // not the world-wide totals above, which would make every individual
+    // in a run share one undifferentiated label): a cell where real
+    // local huntable prey biomass exceeds real local plant biomass gets
+    // a hunting-leaning forager; otherwise (plant dominance, or a tie --
+    // including the degenerate all-dry/all-zero fallback case) gets a
+    // foraging-leaning one. See `DEFAULT_SPECIES.hominid_forager`/
+    // `hominid_hunter` in `animals.ts` for what the two templates are and
+    // why they differ only in `huntingSkill`.
+    const species = preyByCell[ci]! > leafByCell[ci]! ? DEFAULT_SPECIES.hominid_hunter! : DEFAULT_SPECIES.hominid_forager!;
+    spawned.push(spawnAnimalInCell(aw, species, ci, 1.0));
   }
 
   addColonistMassToLedger(world, computeAnimalAndCarcassTotals(spawned, []));
@@ -669,7 +704,7 @@ export function colonizeHumans(gen: GenesisWorldState): number {
   const hominidNearbyGrid = new Int32Array(sub.size);
   const survivors = [];
   for (const a of world.animalWorld.animals) {
-    if (a.alive && a.spec.speciesId === "omnivore_forager") {
+    if (a.alive && isHominidAnimal(a)) {
       survivors.push(a);
       const sx = a.cellIdx % width;
       const sy = Math.floor(a.cellIdx / width);
@@ -758,18 +793,25 @@ export function colonizeHumans(gen: GenesisWorldState): number {
   // genuinely settled into a hunting-heavy niche. Mapped onto
   // `initialSkill` with the same saturating-conversion shape used
   // elsewhere in this file (`deriveWildlifeCountsFromBiomass`,
-  // `deriveHominidCountFromBiomass`): `boost = (0.3 * huntCount) / (20 +
-  // huntCount)`, so a survivor who never hunted keeps the authored
-  // baseline (`initialSkill` stays whatever `config.profiles` says, i.e.
-  // 0.35 by default) and heavy hunters asymptotically approach, but
-  // never exceed, `baseline + 0.3` -- deliberately anchored so the
-  // asymptote (0.65) lands exactly on `omnivore_forager`'s own
-  // species-level innate `huntingSkill`, i.e. an experienced survivor's
-  // founder approaches but doesn't exceed their own species' adult
-  // hunting capability. `halfSaturation = 20` is a stated convention
-  // chosen from that same real distribution (mean 5.98; the bulk of
-  // nonzero counts cluster well below 20, so most real hunters land
-  // meaningfully below the asymptote, not pinned against it).
+  // `deriveHominidCountFromBiomass`): `boost = (ceilingDelta * huntCount)
+  // / (20 + huntCount)`, so a survivor who never hunted keeps the
+  // authored baseline (`initialSkill` stays whatever `config.profiles`
+  // says, i.e. 0.35 by default) and heavy hunters asymptotically
+  // approach, but never exceed, `baseline + ceilingDelta`. Since the
+  // hominid rung's two real niche species (see `colonizeHominids`) now
+  // have genuinely different `huntingSkill` constants (`hominid_forager`
+  // 0.5, `hominid_hunter` 0.8), `ceilingDelta` is computed per-survivor
+  // from THEIR OWN species' real constant (`survivor.spec.huntingSkill -
+  // baselineSkill`, floored at 0 so a species whose cap already sits at
+  // or below the authored baseline simply shows no further growth),
+  // rather than one hardcoded number for every survivor regardless of
+  // which real niche they settled into: an experienced survivor's
+  // founder approaches but doesn't exceed their own species' real adult
+  // hunting capability, whichever niche that happens to be. `halfSaturation
+  // = 20` is a stated convention chosen from that same real distribution
+  // (mean 5.98; the bulk of nonzero counts cluster well below 20, so most
+  // real hunters land meaningfully below the asymptote, not pinned
+  // against it).
   //
   // `initialToolMastery` still has no real per-individual hominid
   // analog -- `AnimalEntity` has no tool-use action at all (see
@@ -816,8 +858,10 @@ export function colonizeHumans(gen: GenesisWorldState): number {
       const lipidScale =
         referenceLipid > 0 ? Math.min(2.0, Math.max(0.3, survivor.bodyLipid / referenceLipid)) : 1.0;
       const huntCount = survivor.actionCounts.HUNT_PREY;
-      const huntExperienceBoost = (0.3 * huntCount) / (20 + huntCount);
-      const initialSkill = Math.min(1.4, (prof.initialSkill ?? 0.35) + huntExperienceBoost);
+      const baselineSkill = prof.initialSkill ?? 0.35;
+      const ceilingDelta = Math.max(0, survivor.spec.huntingSkill - baselineSkill);
+      const huntExperienceBoost = (ceilingDelta * huntCount) / (20 + huntCount);
+      const initialSkill = Math.min(1.4, baselineSkill + huntExperienceBoost);
       founderProfile = { ...prof, dependents: survivor.dependents, initialLipidScale: lipidScale, initialSkill };
     }
     spawned.push(spawnHumanoidInCell(world, founderProfile, ci, stagger));

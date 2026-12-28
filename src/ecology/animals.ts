@@ -217,6 +217,59 @@ export const DEFAULT_SPECIES: Readonly<Record<string, AnimalSpeciesSpec>> = {
     staminaSec: 90, // [T]
     escapeDistM: 220, // [T]
   },
+  // Two real behavioral niches within the same generalist-omnivore
+  // physiology, for `genesis.ts`'s hominid rung (see `colonizeHominids`
+  // there for how a given individual is assigned one or the other --
+  // from the REAL local plant-vs-prey biomass dominance at its own spawn
+  // cell, not a coin flip). Both are `omnivore_forager` with every field
+  // identical EXCEPT `huntingSkill` -- the one field that actually
+  // operationalizes "pursuit/handling specialization" on this species'
+  // own already-established continuum (herbivores 0.1 -> omnivore_forager
+  // 0.65 -> predator 0.95). Every other field (mass, fat ratio,
+  // metabolism, comfort temperature, speed/stamina) has no principled
+  // reason to differ between the two: they are the same physiology, just
+  // behaviorally specialized by where they actually settled, so varying
+  // those too would be exactly the kind of arbitrary, unmotivated stat
+  // variation this split is meant to avoid. The +-0.15 nudge is a
+  // stated, explicit convention (not derived from further data), chosen
+  // so both variants sit clearly between the base generalist (0.65) and
+  // the dedicated predator (0.95) without ever reaching or exceeding it
+  // -- these remain generalists, not obligate carnivores, whichever way
+  // they lean.
+  hominid_forager: {
+    speciesId: "hominid_forager",
+    diet: "omnivore",
+    targetMass: 1.8,
+    targetFatRatio: 0.2,
+    comfortTempC: 21,
+    obligateReproCost: 0.65,
+    assimilationEfficiency: 0.82,
+    huntingSkill: 0.5,
+    isPredator: false,
+    sizeClass: "large",
+    detectionRangeM: 50,
+    topSpeedMS: 11.5,
+    accelMS2: 3.8,
+    staminaSec: 90,
+    escapeDistM: 220,
+  },
+  hominid_hunter: {
+    speciesId: "hominid_hunter",
+    diet: "omnivore",
+    targetMass: 1.8,
+    targetFatRatio: 0.2,
+    comfortTempC: 21,
+    obligateReproCost: 0.65,
+    assimilationEfficiency: 0.82,
+    huntingSkill: 0.8,
+    isPredator: false,
+    sizeClass: "large",
+    detectionRangeM: 50,
+    topSpeedMS: 11.5,
+    accelMS2: 3.8,
+    staminaSec: 90,
+    escapeDistM: 220,
+  },
   predator: {
     speciesId: "predator",
     diet: "carnivore",
