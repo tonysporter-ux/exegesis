@@ -4,19 +4,32 @@
  * Steps the real `createBarrenGenesisWorld`/`stepGenesis` pipeline (the
  * same functions every genesis test in this project calls) and renders
  * the ACTUAL current position of every real animal and founding human on
- * a top-down grid, plus a click-to-inspect panel showing each entity's
+ * an isometric grid, plus a click-to-inspect panel showing each entity's
  * real internal state (last action, lifetime action counts, hunting
  * skill, knot history length, etc.) -- all fields this project's own
  * simulation already computes, nothing added for display purposes.
+ *
+ * The isometric projection itself lives in `./isometric.ts` (pure
+ * geometry, unit-tested there) -- this file only decides WHAT to draw
+ * and WHERE in grid space, not the screen-space math. Tile height comes
+ * from this project's own real `geology.elevation` field, normalized to
+ * whatever elevation range is actually visible in the current viewport.
+ * Terrain color is still the same display convenience as before
+ * (h2oSoil/temperatureC/leaf-biomass), just painted onto diamonds
+ * instead of squares. Animals, founding humans, and structures are drawn
+ * as small procedurally-built shapes (no external art assets) -- stated
+ * plainly as placeholders: they're built with the same anchor/compositing
+ * convention (ground-contact point, species/material-keyed coloring)
+ * that real sprite art would need, so if real segmented art is supplied
+ * later it drops into the same slots rather than requiring a rewrite.
  *
  * "Skip to founding" fast-forwards (no rendering, no animation delay)
  * until `gen.epoch === "E4_HUMANITY"`, then zooms the viewport to a
  * window centered on the founding band so individual humans are big
  * enough to actually watch, rather than making someone sit through
- * E0-E3B at playback speed first. The "recent interactions" feed and
- * structure markers surface real recorded events (`windfall-shared`,
- * `hunt-success`, `component-placed`) and real built structures
- * (`gen.structures`) -- this project's own existing "manipulating the
+ * E0-E3B at playback speed first. The "recent interactions" feed
+ * surfaces real recorded events (`windfall-shared`, `hunt-success`,
+ * `component-placed`) -- this project's own existing "manipulating the
  * environment" and "interacting with each other" data, not anything
  * invented for this view.
  *
@@ -33,9 +46,11 @@ import {
   EPOCH_ORDER,
   type GenesisWorldState,
 } from "./genesis";
+import { computeIsoProjection, isoDepth, projectIso, unprojectIso, type IsoProjection } from "./isometric";
 import type { AnimalEntity } from "@ecology/animals";
 import type { HumanoidNpc } from "@npc/humanoid";
 import type { KnotEvent } from "@core/types";
+import type { BuildingMaterial, StructureSite } from "./construction";
 
 const app = document.querySelector<HTMLDivElement>("#app");
 if (!app) throw new Error("Missing app container");
@@ -48,7 +63,7 @@ app.innerHTML = `
     </header>
     <div class="layout">
       <section class="view" aria-label="Genesis world grid">
-        <canvas class="surface-grid" aria-label="Top-down grid of the genesis world, colored by terrain, with animals, founding humans and built structures drawn as markers"></canvas>
+        <canvas class="surface-grid" aria-label="Isometric view of the genesis world, colored by terrain with real elevation, with animals, founding humans and built structures drawn as markers"></canvas>
         <p class="hint">Click a marker to inspect that individual's real, already-computed state (action history, skills, knot events).</p>
       </section>
       <aside>
@@ -93,7 +108,7 @@ app.innerHTML = `
           <dl id="inspector"><dt>Nothing selected</dt><dd>Click a marker on the grid.</dd></dl>
         </section>
         <section>
-          <p class="hint">Cell color is a display convenience (wetter/warmer/greener), not a precise measurement. Square markers are real built structures (hearths, walls, etc.). Nothing here is narrated: every value shown is read directly from the running simulation.</p>
+          <p class="hint">Tile color is a display convenience (wetter/warmer/greener); tile height comes from this world's real elevation data, normalized to what's currently visible. Blocky markers are real built structures (hearths, walls, etc.) -- their shapes are simple placeholders, not finished art. Nothing here is narrated: every value shown is read directly from the running simulation.</p>
         </section>
       </aside>
     </div>
@@ -145,8 +160,17 @@ const SPECIES_COLOR: Record<string, string> = {
   hominid_hunter: "#e0a33a",
   omnivore_forager: "#8fd6c8", // generic template, not actually spawned by this rung, kept for completeness
 };
-const NPC_COLOR = "#f4f7ff";
-const STRUCTURE_COLOR = "#9a8466";
+const NPC_BODY_COLOR = "#dfe7f5";
+const NPC_HEAD_COLOR = "#caa27a";
+// Real BuildingMaterial values (construction.ts) mapped to a representative
+// display color -- a stated convention, not a measurement.
+const MATERIAL_COLOR: Record<BuildingMaterial, string> = {
+  wood: "#8a6238",
+  fiber: "#b7a15c",
+  stone: "#8a8f98",
+  clay: "#a2654a",
+  hide: "#c9a888",
+};
 
 function findAnimal(id: number): AnimalEntity | undefined {
   return gen.world.animalWorld.animals.find((a) => a.id === id);
@@ -189,12 +213,27 @@ function getViewport(): Viewport {
   return { x0, y0, w: win, h: win };
 }
 
+/** A representative material for a built structure -- the most
+ * recently placed real component's material, since that's the one
+ * actually visible on top. Falls back to "wood" only for the
+ * pathological case of a site with zero components (shouldn't happen
+ * in practice; every site is created by placing one). */
+function representativeMaterial(site: StructureSite): BuildingMaterial {
+  const last = site.components[site.components.length - 1];
+  return last?.material ?? "wood";
+}
+
+type DrawFn = () => void;
+interface Drawable {
+  readonly depth: number;
+  readonly draw: DrawFn;
+}
+
 function render(): void {
   const sub = gen.world.substrate;
   const vp = getViewport();
-  const cellW = canvasWidth / vp.w;
-  const cellH = canvasHeight / vp.h;
   const gw = gridSize().w;
+  const proj = computeIsoProjection(vp.w, vp.h, canvasWidth, canvasHeight);
 
   // Real per-cell leaf biomass, for a green tint -- same computation
   // `colonizeHominids`/`colonizeWildlife` already do, read-only here.
@@ -203,37 +242,68 @@ function render(): void {
     if (pl.alive) leafByCell[pl.cellIdx] = leafByCell[pl.cellIdx]! + pl.leavesCarb + pl.leavesProt;
   }
 
-  ctx.clearRect(0, 0, canvasWidth, canvasHeight);
+  // Normalize the real elevation range to whatever's actually visible in
+  // this viewport (not the whole grid), so a zoomed-in view still shows
+  // local relief instead of flattening out near a world-wide mean.
+  let elevMin = Infinity;
+  let elevMax = -Infinity;
   for (let y = vp.y0; y < vp.y0 + vp.h; y++) {
     for (let x = vp.x0; x < vp.x0 + vp.w; x++) {
+      const e = gen.geology.elevation[y * gw + x] ?? 0;
+      if (e < elevMin) elevMin = e;
+      if (e > elevMax) elevMax = e;
+    }
+  }
+  const elevRange = elevMax - elevMin || 1;
+  function elevationFracAt(cellIdx: number): number {
+    const e = gen.geology.elevation[cellIdx] ?? elevMin;
+    return (e - elevMin) / elevRange;
+  }
+
+  ctx.clearRect(0, 0, canvasWidth, canvasHeight);
+
+  const drawables: Drawable[] = [];
+
+  for (let y = vp.y0; y < vp.y0 + vp.h; y++) {
+    for (let x = vp.x0; x < vp.x0 + vp.w; x++) {
+      const lx = x - vp.x0;
+      const ly = y - vp.y0;
       const i = y * gw + x;
       const water = sub.h2oSoil[i] ?? 0;
       const tempC = sub.temperatureC[i] ?? 20;
       const wetness = Math.min(1, Math.max(0, water / 20));
       const warmth = Math.min(1, Math.max(0, (tempC + 10) / 40));
       const greenness = Math.min(1, (leafByCell[i] ?? 0) / 2);
-      const red = Math.round(35 + 55 * warmth + 15 * (1 - wetness));
-      const green = Math.round(35 + 85 * greenness + 25 * wetness);
-      const blue = Math.round(45 + 85 * wetness - 15 * warmth);
-      ctx.fillStyle = `rgb(${Math.max(0, red)}, ${Math.max(0, green)}, ${Math.max(0, blue)})`;
-      ctx.fillRect((x - vp.x0) * cellW, (y - vp.y0) * cellH, Math.ceil(cellW), Math.ceil(cellH));
+      const red = Math.max(0, Math.round(35 + 55 * warmth + 15 * (1 - wetness)));
+      const green = Math.max(0, Math.round(35 + 85 * greenness + 25 * wetness));
+      const blue = Math.max(0, Math.round(45 + 85 * wetness - 15 * warmth));
+      const elevationFrac = elevationFracAt(i);
+      // Tiles are drawn fractionally "before" entities/structures at the
+      // same depth so a creature standing on a tile overdraws it.
+      drawables.push({
+        depth: isoDepth(lx, ly) - 0.4,
+        draw: () => drawTerrainTile(lx, ly, elevationFrac, proj, red, green, blue),
+      });
     }
   }
 
   // Real built structures (hearths, walls, wells, etc.) -- `gen.structures`
-  // is keyed by cellIdx; marker size scales with real component count.
+  // is keyed by cellIdx; block size/height scales with real component
+  // count, material color comes from the real most-recently-placed
+  // component.
   for (const [cellIdx, site] of gen.structures) {
     const { x, y } = cellXY(cellIdx);
     if (x < vp.x0 || x >= vp.x0 + vp.w || y < vp.y0 || y >= vp.y0 + vp.h) continue;
+    const lx = x - vp.x0;
+    const ly = y - vp.y0;
+    const elevationFrac = elevationFracAt(cellIdx);
+    const material = representativeMaterial(site);
     const scale = Math.min(1, site.components.length / 6);
-    const size = Math.max(3, Math.min(cellW, cellH) * (0.35 + 0.35 * scale));
-    ctx.fillStyle = STRUCTURE_COLOR;
-    ctx.fillRect(
-      (x - vp.x0) * cellW + cellW / 2 - size / 2,
-      (y - vp.y0) * cellH + cellH / 2 - size / 2,
-      size,
-      size,
-    );
+    const hasRoof = site.roofStyle !== "none";
+    drawables.push({
+      depth: isoDepth(lx, ly) - 0.1,
+      draw: () => drawStructure(lx, ly, elevationFrac, proj, material, scale, hasRoof),
+    });
   }
 
   const counts: Record<string, number> = {};
@@ -242,22 +312,16 @@ function render(): void {
     counts[a.spec.speciesId] = (counts[a.spec.speciesId] ?? 0) + 1;
     const { x, y } = cellXY(a.cellIdx);
     if (x < vp.x0 || x >= vp.x0 + vp.w || y < vp.y0 || y >= vp.y0 + vp.h) continue;
+    const lx = x - vp.x0;
+    const ly = y - vp.y0;
+    const elevationFrac = elevationFracAt(a.cellIdx);
     const isSelected = selected?.kind === "animal" && selected.id === a.id;
-    ctx.fillStyle = SPECIES_COLOR[a.spec.speciesId] ?? "#999999";
-    ctx.beginPath();
-    ctx.arc(
-      (x - vp.x0) * cellW + cellW / 2,
-      (y - vp.y0) * cellH + cellH / 2,
-      Math.max(2, Math.min(cellW, cellH) * 0.3),
-      0,
-      Math.PI * 2,
-    );
-    ctx.fill();
-    if (isSelected) {
-      ctx.strokeStyle = "#ffffff";
-      ctx.lineWidth = 2;
-      ctx.stroke();
-    }
+    const color = SPECIES_COLOR[a.spec.speciesId] ?? "#999999";
+    const moving = a.lastAction === "MOVE";
+    drawables.push({
+      depth: isoDepth(lx, ly) + 0.2,
+      draw: () => drawCreature(lx, ly, elevationFrac, proj, color, "#d8d2c0", a.id, moving, isSelected, 1),
+    });
   }
 
   let npcAlive = 0;
@@ -266,21 +330,19 @@ function render(): void {
     npcAlive += 1;
     const { x, y } = cellXY(h.cellIdx);
     if (x < vp.x0 || x >= vp.x0 + vp.w || y < vp.y0 || y >= vp.y0 + vp.h) continue;
+    const lx = x - vp.x0;
+    const ly = y - vp.y0;
+    const elevationFrac = elevationFracAt(h.cellIdx);
     const isSelected = selected?.kind === "npc" && selected.id === h.id;
-    ctx.fillStyle = NPC_COLOR;
-    ctx.beginPath();
-    ctx.arc(
-      (x - vp.x0) * cellW + cellW / 2,
-      (y - vp.y0) * cellH + cellH / 2,
-      Math.max(3, Math.min(cellW, cellH) * 0.42),
-      0,
-      Math.PI * 2,
-    );
-    ctx.fill();
-    ctx.strokeStyle = isSelected ? "#ffd95c" : "#101b2c";
-    ctx.lineWidth = isSelected ? 2.5 : 1;
-    ctx.stroke();
+    const moving = h.lastAction === "MOVE";
+    drawables.push({
+      depth: isoDepth(lx, ly) + 0.3,
+      draw: () => drawCreature(lx, ly, elevationFrac, proj, NPC_BODY_COLOR, NPC_HEAD_COLOR, h.numericId, moving, isSelected, 1.25),
+    });
   }
+
+  drawables.sort((a, b) => a.depth - b.depth);
+  for (const d of drawables) d.draw();
 
   const epochLabel = `${gen.epoch} (${EPOCH_ORDER.indexOf(gen.epoch) + 1}/${EPOCH_ORDER.length + 1})`;
   diagnostics.innerHTML = `
@@ -299,6 +361,179 @@ function render(): void {
 
   renderFeed();
   renderInspector();
+}
+
+/** A single isometric terrain tile: a flat-shaded top diamond at its
+ * real elevation, plus a darker "skirt" below its two front-facing edges
+ * so raised ground reads as raised rather than just a color change
+ * (the skirt's height is exactly how far this tile's real elevation
+ * sits above the lowest real elevation currently visible). */
+function drawTerrainTile(
+  lx: number,
+  ly: number,
+  elevationFrac: number,
+  proj: IsoProjection,
+  red: number,
+  green: number,
+  blue: number,
+): void {
+  const { x: cx, y: cy } = projectIso(lx, ly, elevationFrac, proj);
+  const hw = proj.tileW / 2;
+  const hh = proj.tileH / 2;
+  const top = { x: cx, y: cy - hh };
+  const right = { x: cx + hw, y: cy };
+  const bottom = { x: cx, y: cy + hh };
+  const left = { x: cx - hw, y: cy };
+
+  const skirtH = Math.max(0, elevationFrac * proj.maxElevationPx);
+  if (skirtH > 0.5) {
+    ctx.fillStyle = `rgb(${Math.round(red * 0.55)}, ${Math.round(green * 0.55)}, ${Math.round(blue * 0.55)})`;
+    ctx.beginPath();
+    ctx.moveTo(right.x, right.y);
+    ctx.lineTo(bottom.x, bottom.y);
+    ctx.lineTo(bottom.x, bottom.y + skirtH);
+    ctx.lineTo(right.x, right.y + skirtH);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  ctx.fillStyle = `rgb(${red}, ${green}, ${blue})`;
+  ctx.beginPath();
+  ctx.moveTo(top.x, top.y);
+  ctx.lineTo(right.x, right.y);
+  ctx.lineTo(bottom.x, bottom.y);
+  ctx.lineTo(left.x, left.y);
+  ctx.closePath();
+  ctx.fill();
+}
+
+/** A real built structure drawn as a simple iso block -- a stated
+ * placeholder shape, not finished art: a small top diamond, two darker
+ * side faces for a block of fixed real-material color, and a triangular
+ * cap when the site's real `roofStyle` isn't "none". Height/footprint
+ * scale with the real component count (more components = a bigger,
+ * taller block), capped at the tile's own footprint. */
+function drawStructure(
+  lx: number,
+  ly: number,
+  elevationFrac: number,
+  proj: IsoProjection,
+  material: BuildingMaterial,
+  scale: number,
+  hasRoof: boolean,
+): void {
+  const { x: cx, y: cy } = projectIso(lx, ly, elevationFrac, proj);
+  const footprint = 0.45 + 0.25 * scale;
+  const hw = (proj.tileW / 2) * footprint;
+  const hh = (proj.tileH / 2) * footprint;
+  const blockH = proj.tileH * (0.8 + 0.8 * scale);
+  const color = MATERIAL_COLOR[material];
+
+  const top = { x: cx, y: cy - hh - blockH };
+  const right = { x: cx + hw, y: cy - blockH };
+  const bottom = { x: cx, y: cy + hh - blockH };
+  const left = { x: cx - hw, y: cy - blockH };
+
+  // Darker side faces (right-facing and front-facing), for a 3D block.
+  ctx.fillStyle = shade(color, 0.6);
+  ctx.beginPath();
+  ctx.moveTo(right.x, right.y);
+  ctx.lineTo(bottom.x, bottom.y);
+  ctx.lineTo(bottom.x, cy + hh);
+  ctx.lineTo(right.x, cy);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = shade(color, 0.75);
+  ctx.beginPath();
+  ctx.moveTo(left.x, left.y);
+  ctx.lineTo(bottom.x, bottom.y);
+  ctx.lineTo(bottom.x, cy + hh);
+  ctx.lineTo(left.x, cy);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(top.x, top.y);
+  ctx.lineTo(right.x, right.y);
+  ctx.lineTo(bottom.x, bottom.y);
+  ctx.lineTo(left.x, left.y);
+  ctx.closePath();
+  ctx.fill();
+
+  if (hasRoof) {
+    ctx.fillStyle = "#6b4530";
+    ctx.beginPath();
+    ctx.moveTo(top.x, top.y - hh * 1.1);
+    ctx.lineTo(right.x, right.y);
+    ctx.lineTo(left.x, left.y);
+    ctx.closePath();
+    ctx.fill();
+  }
+}
+
+function shade(hex: string, factor: number): string {
+  const n = parseInt(hex.slice(1), 16);
+  const r = Math.round(((n >> 16) & 0xff) * factor);
+  const g = Math.round(((n >> 8) & 0xff) * factor);
+  const b = Math.round((n & 0xff) * factor);
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
+/** A stylized placeholder creature sprite -- a drop shadow, a body
+ * (ellipse), and a head (circle), in the real entity's species/role
+ * color. These are deliberately simple geometric shapes, not art: the
+ * ground-contact anchor and the single body/head split are the same
+ * convention real segmented sprite art would need, so swapping in real
+ * art later means replacing these draw calls, not re-deriving the
+ * layout. The small vertical bob when `moving` is true is keyed to the
+ * entity's own numeric id (so different individuals don't bob in
+ * lockstep) and to the real world tick, purely a display animation --
+ * it has no effect on anything the simulation computes. */
+function drawCreature(
+  lx: number,
+  ly: number,
+  elevationFrac: number,
+  proj: IsoProjection,
+  bodyColor: string,
+  headColor: string,
+  idForPhase: number,
+  moving: boolean,
+  isSelected: boolean,
+  sizeMul: number,
+): void {
+  const { x: cx, y: groundY } = projectIso(lx, ly, elevationFrac, proj);
+  const scale = Math.min(proj.tileW, proj.tileH * 2) * 0.22 * sizeMul;
+  const tick = gen.world.substrate.tick;
+  const bob = moving ? (Math.floor((tick + idForPhase * 3) / 3) % 2 === 0 ? -1 : 1) * scale * 0.08 : 0;
+
+  // Drop shadow at true ground level.
+  ctx.fillStyle = "rgba(0, 0, 0, 0.35)";
+  ctx.beginPath();
+  ctx.ellipse(cx, groundY, scale * 0.9, scale * 0.35, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  const bodyTopY = groundY - scale * 1.3 + bob;
+  const bodyBottomY = groundY - scale * 0.1 + bob;
+
+  if (isSelected) {
+    ctx.strokeStyle = "#ffd95c";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(cx, groundY, scale * 1.15, scale * 0.45, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  ctx.fillStyle = bodyColor;
+  ctx.beginPath();
+  ctx.ellipse(cx, (bodyTopY + bodyBottomY) / 2, scale * 0.55, (bodyBottomY - bodyTopY) / 2, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = headColor;
+  ctx.beginPath();
+  ctx.arc(cx, bodyTopY - scale * 0.15, scale * 0.42, 0, Math.PI * 2);
+  ctx.fill();
 }
 
 /** Real recorded interactions: food-sharing and successful hunts (from
@@ -484,14 +719,16 @@ element<HTMLButtonElement>("#skip-founding").addEventListener("click", () => {
 canvas.addEventListener("click", (event) => {
   const bounds = canvas.getBoundingClientRect();
   const vp = getViewport();
-  const cellW = bounds.width / vp.w;
-  const cellH = bounds.height / vp.h;
-  const clickX = vp.x0 + Math.max(0, Math.min(vp.w - 1, Math.floor((event.clientX - bounds.left) / cellW)));
-  const clickY = vp.y0 + Math.max(0, Math.min(vp.h - 1, Math.floor((event.clientY - bounds.top) / cellH)));
+  const proj = computeIsoProjection(vp.w, vp.h, bounds.width, bounds.height);
+  const local = unprojectIso(event.clientX - bounds.left, event.clientY - bounds.top, proj);
+  const clickX = vp.x0 + Math.max(0, Math.min(vp.w - 1, Math.round(local.x)));
+  const clickY = vp.y0 + Math.max(0, Math.min(vp.h - 1, Math.round(local.y)));
 
-  // Nearest living entity (by cell distance), NPCs preferred on a tie
-  // since they're drawn on top and are usually what someone meant to
-  // click when markers overlap.
+  // Nearest living entity (by real cell distance), NPCs preferred on a
+  // tie since they're drawn on top and are usually what someone meant to
+  // click when markers overlap. The iso inverse above ignores elevation
+  // (stated in isometric.ts), so this nearest-within-tolerance search is
+  // what actually absorbs that small ambiguity, same as before.
   let best: Selection | null = null;
   let bestDist = Infinity;
   for (const h of gen.world.npcs) {

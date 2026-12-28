@@ -10859,3 +10859,88 @@ correctness rests on the throwaway verification runs above plus the fact
 that every data field read here is already exercised by `genesis.test.ts`
 and `genesisTranslation.test.ts`'s own assertions. A new `.feed` CSS rule
 was added to `src/style.css` (scrollable list, no new layout primitives).
+
+## World lab: isometric projection, real-elevation tiles, procedural sprites
+
+Direct feedback on the top-down spectator lab: flat colored dots on a
+square grid read as a data visualization, not "a fully realized
+environment" -- the request was for an isometric view, closer to an
+RPG's presentation. Important scoping distinction made explicit before
+building: this project can produce a real isometric rendering engine
+driven by real simulation data, but it cannot produce hand-painted,
+studio-quality character art (the "Final Fantasy"/"Sea of Stars"
+reference) -- that's illustrated by professional pixel artists, a
+different kind of work entirely. Confirmed the direction with the user
+before building: a true isometric projection with clean procedural
+placeholder sprites now, structured so real segmented sprite art (body/
+head/limb pieces, not whole-creature or whole-building sprites -- this
+matches how the sim itself already composes humans from real per-
+individual state and buildings component-by-component) could be dropped
+into the same slots later without a rewrite.
+
+**`src/world/isometric.ts`** (new file) -- the screen-space math only,
+deliberately kept free of any DOM/canvas dependency so it's directly
+unit-testable (`isometric.test.ts`, 9 tests) rather than only eyeballed
+through a rendered canvas:
+- `computeIsoProjection(vpW, vpH, canvasWidth, canvasHeight)`: picks a
+  tile size from whichever of the width or height constraint is
+  tighter (not assuming one always binds), reserving real headroom for
+  elevation extrusion and standing sprites.
+- `projectIso(lx, ly, elevationFrac, proj)`: the standard 2:1 diamond
+  projection, with `elevationFrac` (0..1, supplied by the caller)
+  shifting a tile upward -- driven by this project's own real
+  `geology.elevation` field (already computed by every genesis world),
+  nothing invented.
+- `unprojectIso` (inverse, ignoring elevation -- a stated
+  simplification, since click hit-testing already searches for the
+  nearest real entity within a small tolerance rather than expecting a
+  pixel-exact match) and `isoDepth` (painter's-algorithm sort key).
+
+A real bug was caught by the tests before being committed: the first
+`originY` formula reserved sprite headroom in the height-budget
+calculation used to size tiles, but didn't actually place that headroom
+anywhere, so a fully-elevated corner tile's projected point could sit
+above where a standing sprite's space was supposedly reserved (the
+`fits every real grid cell's projected point...` test failed with the
+projected y running past its own margin by exactly 1.5x tileH). Fixed by
+using the same reserved-headroom constant for both the budget
+calculation and `originY`'s placement, re-verified by the same test.
+
+**`src/world/view.ts`** -- rendering rewritten around the projection
+module: every visible terrain cell, built structure, animal, and
+founding human becomes a `Drawable` with a real depth key (`isoDepth`,
+offset slightly by role so tiles/structures/entities at the same cell
+draw in the right order), sorted once per frame and drawn back-to-front
+(standard iso painter's algorithm) rather than drawn in arbitrary
+iteration order as before. Elevation is normalized to whatever range is
+actually visible in the CURRENT viewport (not the whole grid), so a
+zoomed-in view still shows local relief rather than flattening out.
+Terrain tiles get a darker "skirt" scaled to their real elevation
+(reads as raised ground, not just a color change). Structures are drawn
+as simple iso blocks colored by the real most-recently-placed
+component's material (`representativeMaterial`, reading
+`StructureSite.components`), sized by real component count, with a
+roof cap when the site's real `roofStyle !== "none"`. Animals/humans are
+drawn as a shadow + body ellipse + head circle (explicitly stated as
+placeholder geometry, not art), with a small vertical bob keyed to the
+entity's own real `lastAction === "MOVE"` and numeric id (so individuals
+don't bob in lockstep) -- a display animation only, it reads real state
+but doesn't feed back into the simulation. The click handler now goes
+through `unprojectIso` before the same nearest-real-entity search used
+before.
+
+Verified directly (throwaway, never-committed script) across three
+seeds (404, 100, 137) after founding + 200 further steps: real elevation
+ranges were genuinely different per seed (e.g. 0.096-0.989 vs
+0.135-0.749), every real structure's most-recently-placed material was a
+valid `BuildingMaterial`, every alive NPC's real position projected to a
+finite screen point, and the depth-sort ordering was confirmed correct
+at both grid corners.
+
+`tsc --noEmit` and `npm run build` both clean. Full suite: 78 files
+passed (946 passed, 2 skipped -- the 9 new isometric tests plus every
+prior test, no regressions). `src/world/view.ts` itself still has no
+dedicated test file (same reasoning as before: it's rendering/DOM code
+with no return value to assert on), but the previously-untestable
+screen-space math now lives in a pure module that IS tested, which is
+real coverage this view didn't have before.
