@@ -10784,3 +10784,78 @@ which have tests) -- correctness here rests on the throwaway verification
 run above plus the fact that every data-access pattern it uses is
 already exercised by `genesis.test.ts`'s and `genesisTranslation.test.ts`'s
 own real assertions.
+
+## World lab: skip-to-founding, zoom-on-humans, and a real interactions feed
+
+Extended the spectator lab (`src/world/view.ts`) per direct feedback that
+watching E0-E3B play out at 150ms/tick before any humans exist, on a
+whole-grid view where individuals are a few pixels across, made it hard
+to actually see humanoid interactions. Three additions, each built from
+data this project already computes -- nothing new simulated, only new
+ways of looking at the same real state:
+
+**Skip to founding.** A new button calls `stepGenesis(gen, 1, true)` in a
+tight loop with NO rendering and no animation-frame delay (a genuinely
+different operation from "play fast") until `gen.epoch === "E4_HUMANITY"`,
+capped at 20,000 steps as a safety bound only -- the epoch-gate
+non-stalling guarantee already relied on elsewhere in this project's own
+test suite (`genesis.test.ts`) means this cap is not expected to bind.
+Verified directly (throwaway, never-committed script): seed 404 reached
+`E4_HUMANITY` in exactly 161 real steps. On reaching founding it leaves
+the simulation paused and auto-enables the zoom (below), so pressing Play
+starts right at the moment humans exist rather than requiring someone to
+watch the pre-human epochs first.
+
+**Zoom on founding humans.** A `getViewport()` function computes either
+the whole grid (unchanged default) or a window centered on the real
+centroid of alive `gen.world.npcs`' own `cellIdx`-derived positions,
+clamped to stay inside the real grid bounds, with a user-adjustable
+radius (3-15 cells). All rendering (terrain, structures, animals, NPCs)
+and the click-to-inspect hit-test were rewritten to go through this same
+viewport transform, so zoomed-in markers are both visually larger and
+still correctly clickable. Verified directly: at seed 404's founding
+moment, both real alive NPCs (at grid positions (21,7) and (22,7)) fell
+inside the computed zoom window.
+
+**Real interactions feed.** A new panel surfaces, in plain formatted
+text (no invented narrative), the project's own already-recorded
+interaction and construction events:
+- `"windfall-shared"` knot events (real two-person food-sharing,
+  `detail: {donorId, recipientId, protShared, lipidShared}`)
+- `"hunt-success"` knot events (real witnessed hunts,
+  `detail: {hunterId, sizeClass, prot, lipid}`)
+- `gen.recentPlacements` (real built structures -- already deduped and
+  capped at 36 entries by `genesis.ts` itself, so no extra bookkeeping
+  needed on that side)
+
+`Knot.events` (confirmed via `src/knot/index.ts`'s `recordEvent`) is a
+plain unbounded append with no cap, so scanning full history every
+render would grow unboundedly over a long session. The feed instead
+scans only the last 6 events per alive NPC's own knot (events are
+recorded into every participant's/observer's knot identically, so the
+same event shows up under multiple NPCs) and dedupes by a
+`(tick, kind, participants)` signature within a 60-tick recency window --
+bounded cost regardless of total run length, at the cost of not showing
+an interaction from longer ago than that window (an explicit, stated
+trade-off, not an oversight).
+
+Real built structures are also now drawn directly on the grid as square
+markers at their real `cellIdx` (from `gen.structures`), sized by each
+site's real `components.length`.
+
+Verified directly (throwaway, never-committed scripts) across six seeds
+after 300 post-founding steps: founding-band sizes and interaction counts
+varied genuinely by seed (e.g. seed 100: 6-person band, 0 windfalls, 46
+hunts, 47 structures; seed 137: 5-person band, 4 windfalls, 34 hunts, 34
+structures; seed 404: 2-person band, 1 windfall, 4 hunts, 17 structures)
+-- confirming the detection logic fires on real recorded events rather
+than only ever returning empty, and that the small founding bands some
+seeds produce genuinely do yield little sharing (not a bug in the feed).
+
+`tsc --noEmit` and `npm run build` both clean. Full suite unchanged at
+937 passed / 2 skipped (77 files) -- this is UI/rendering code with no
+dedicated test file, same as every other `*/view.ts` in this project;
+correctness rests on the throwaway verification runs above plus the fact
+that every data field read here is already exercised by `genesis.test.ts`
+and `genesisTranslation.test.ts`'s own assertions. A new `.feed` CSS rule
+was added to `src/style.css` (scrollable list, no new layout primitives).

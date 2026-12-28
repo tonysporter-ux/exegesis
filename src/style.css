@@ -54,3 +54,6 @@ details summary { cursor: pointer; color: #aab9ce; font-size: 0.9rem; margin-bot
 .tree-of-life svg { display: block; }
 .experiments { flex-wrap: wrap; }
 .geo-canvas { width: 100%; height: auto; min-height: 0; aspect-ratio: 9 / 8; max-height: 85vh; cursor: pointer; }
+.feed { margin: 0; padding: 0; list-style: none; display: grid; gap: 0.4rem; font-size: 0.82rem; max-height: 220px; overflow: auto; }
+.feed li { padding: 0.35rem 0.5rem; background: #141f32; border-radius: 4px; }
+.feed li.hint { background: none; padding: 0; color: #aab9ce; }
